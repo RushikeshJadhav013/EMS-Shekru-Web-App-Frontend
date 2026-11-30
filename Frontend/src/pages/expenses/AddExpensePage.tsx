@@ -85,10 +85,16 @@ export default function AddExpensePage() {
   const [isFormOpen, setIsFormOpen] = useState<boolean>(true);
 
   // Form State
+  const localToday = (() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  })();
+
   const [expenseTitle, setExpenseTitle] = useState<string>('');
-  const [expenseDate, setExpenseDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [expenseDate, setExpenseDate] = useState<string>(localToday);
   const [selectedCategory, setSelectedCategory] = useState<string>('');
   const [selectedSubCategory, setSelectedSubCategory] = useState<string>('');
   const [description, setDescription] = useState<string>('');
@@ -244,6 +250,16 @@ export default function AddExpensePage() {
 
     if (!expenseDate) {
       errors.expenseDate = 'Expense date is required.';
+    } else if (expenseDate > localToday) {
+      errors.expenseDate = 'Future dates are not allowed. Please select today or a past date.';
+    }
+
+    if (invoiceDate && invoiceDate > localToday) {
+      errors.invoiceDate = 'Future dates are not allowed. Please select today or a past date.';
+    }
+
+    if (paymentDate && paymentDate > localToday) {
+      errors.paymentDate = 'Future dates are not allowed. Please select today or a past date.';
     }
 
     if (!selectedCategory) {
@@ -285,6 +301,48 @@ export default function AddExpensePage() {
       toast({
         title: 'Validation Error',
         description: 'Please correct the highlighted fields before submitting.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (expenseDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        expenseDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Expense Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (invoiceDate && invoiceDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        invoiceDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Invoice Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (paymentDate && paymentDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        paymentDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Payment Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
         variant: 'destructive',
       });
       return;
@@ -629,6 +687,7 @@ export default function AddExpensePage() {
                     <Input
                       id="expenseDate"
                       type="date"
+                      max={localToday}
                       value={expenseDate}
                       onChange={(e) => setExpenseDate(e.target.value)}
                       className={`border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px] font-medium ${formErrors.expenseDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
@@ -892,10 +951,15 @@ export default function AddExpensePage() {
                   <Input
                     id="invoiceDate"
                     type="date"
+                    max={localToday}
                     value={invoiceDate}
                     onChange={(e) => setInvoiceDate(e.target.value)}
-                    className="border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px]"
+                    className={`border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px] ${formErrors.invoiceDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
+                      }`}
                   />
+                  {formErrors.invoiceDate && (
+                    <p className="text-xs font-semibold text-rose-500">{formErrors.invoiceDate}</p>
+                  )}
                 </div>
 
                 {/* GST Details */}
@@ -1009,10 +1073,15 @@ export default function AddExpensePage() {
                   <Input
                     id="paymentDate"
                     type="date"
+                    max={localToday}
                     value={paymentDate}
                     onChange={(e) => setPaymentDate(e.target.value)}
-                    className="border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px]"
+                    className={`border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px] ${formErrors.paymentDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
+                      }`}
                   />
+                  {formErrors.paymentDate && (
+                    <p className="text-xs font-semibold text-rose-500">{formErrors.paymentDate}</p>
+                  )}
                 </div>
 
                 {/* Transaction Number */}

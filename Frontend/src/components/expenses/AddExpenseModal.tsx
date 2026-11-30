@@ -98,10 +98,16 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const supportingFileInputRef = useRef<HTMLInputElement>(null);
 
   // Form State
+  const localToday = (() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  })();
+
   const [expenseTitle, setExpenseTitle] = useState<string>('');
-  const [expenseDate, setExpenseDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [expenseDate, setExpenseDate] = useState<string>(localToday);
   const [selectedCategory, setSelectedCategory] = useState<string>('');
   const [selectedSubCategory, setSelectedSubCategory] = useState<string>('');
   const [description, setDescription] = useState<string>('');
@@ -357,6 +363,16 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
     if (!expenseDate) {
       errors.expenseDate = 'Expense date is required.';
+    } else if (expenseDate > localToday) {
+      errors.expenseDate = 'Future dates are not allowed. Please select today or a past date.';
+    }
+
+    if (invoiceDate && invoiceDate > localToday) {
+      errors.invoiceDate = 'Future dates are not allowed. Please select today or a past date.';
+    }
+
+    if (paymentDate && paymentDate > localToday) {
+      errors.paymentDate = 'Future dates are not allowed. Please select today or a past date.';
     }
 
     if (!selectedCategory) {
@@ -388,7 +404,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
   const resetForm = () => {
     setExpenseTitle('');
-    setExpenseDate(new Date().toISOString().split('T')[0]);
+    setExpenseDate(localToday);
     setSelectedCategory('');
     setSelectedSubCategory('');
     setDescription('');
@@ -418,6 +434,48 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (expenseDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        expenseDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Expense Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (invoiceDate && invoiceDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        invoiceDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Invoice Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (paymentDate && paymentDate > localToday) {
+      setFormErrors((prev) => ({
+        ...prev,
+        paymentDate: 'Future dates are not allowed. Please select today or a past date.',
+      }));
+
+      toast({
+        title: 'Invalid Payment Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
 
     if (!validateForm()) {
       toast({
@@ -791,6 +849,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                     <Input
                       id="modalExpenseDate"
                       type="date"
+                      max={localToday}
                       disabled={isEditingAsAdmin}
                       value={expenseDate}
                       onChange={(e) => setExpenseDate(e.target.value)}
@@ -979,11 +1038,16 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                     <Input
                       id="modalInvoiceDate"
                       type="date"
+                      max={localToday}
                       disabled={isEditingAsAdmin}
                       value={invoiceDate}
                       onChange={(e) => setInvoiceDate(e.target.value)}
-                      className="border border border-black dark:border-slate-700 rounded-[12px] h-[42px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed"
+                      className={`border border border-black dark:border-slate-700 rounded-[12px] h-[42px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.invoiceDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
+                        }`}
                     />
+                    {formErrors.invoiceDate && (
+                      <p className="text-xs font-semibold text-rose-500">{formErrors.invoiceDate}</p>
+                    )}
                   </div>
 
                   {/* GST Number */}
@@ -1125,11 +1189,16 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                     <Input
                       id="modalPaymentDate"
                       type="date"
+                      max={localToday}
                       disabled={isEditingAsAdmin}
                       value={paymentDate}
                       onChange={(e) => setPaymentDate(e.target.value)}
-                      className="border border border-black dark:border-slate-700 rounded-[12px] h-[44px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed"
+                      className={`border border border-black dark:border-slate-700 rounded-[12px] h-[44px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.paymentDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
+                        }`}
                     />
+                    {formErrors.paymentDate && (
+                      <p className="text-xs font-semibold text-rose-500">{formErrors.paymentDate}</p>
+                    )}
                   </div>
 
                   {/* Transaction Number */}

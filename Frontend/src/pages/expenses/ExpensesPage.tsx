@@ -215,6 +215,79 @@ const isHiddenPlaceholderExpense = (item: ExpenseItem): boolean => {
   return HIDDEN_PLACEHOLDER_EXPENSE_KEYS.has(key);
 };
 
+/**
+ * Normalizes an expense date candidate string into YYYY-MM-DD
+ * Handles ISO strings (2026-11-28), formatted text (28 Nov 2026, 01 Sep 2026), and ISO timestamps.
+ * Eliminates timezone shifts.
+ */
+export const normalizeToYMD = (rawDate: string | undefined | null): string | null => {
+  if (!rawDate || typeof rawDate !== 'string') return null;
+  const trimmed = rawDate.trim();
+  if (!trimmed) return null;
+
+  // Check for YYYY-MM-DD (or starting with YYYY-MM-DD)
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+
+  // Check for "DD Mon YYYY" (e.g. "28 Nov 2026", "1 Sep 2026", "01 Sep 2026")
+  const textMatch = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
+  if (textMatch) {
+    const day = textMatch[1].padStart(2, '0');
+    const monthStr = textMatch[2].substring(0, 3).toLowerCase();
+    const year = textMatch[3];
+    const monthMap: Record<string, string> = {
+      jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+      jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+    };
+    const month = monthMap[monthStr];
+    if (month) return `${year}-${month}-${day}`;
+  }
+
+  // General Date parsing fallback
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  return null;
+};
+
+/**
+ * Extracts YYYY-MM-DD representation of an expense's actual date
+ */
+export const getExpenseDateYMD = (item: { expenseDate?: string; date?: string; createdAt?: string }): string | null => {
+  if (!item) return null;
+  return normalizeToYMD(item.expenseDate) || normalizeToYMD(item.date) || normalizeToYMD(item.createdAt);
+};
+
+/**
+ * Gets today's date formatted as YYYY-MM-DD in local time
+ */
+export const getTodayYMD = (): string => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+/**
+ * Gets date X calendar months prior to today formatted as YYYY-MM-DD
+ */
+export const getPastMonthsYMD = (monthsAgo: number): string => {
+  const d = new Date();
+  d.setMonth(d.getMonth() - monthsAgo);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
 const sampleExpenses: ExpenseItem[] = [
   {
     id: 1,
@@ -764,7 +837,11 @@ export default function ExpensesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [dateFilterOption, setDateFilterOption] = useState<string>('all');
+  const [customFromDate, setCustomFromDate] = useState<string>('');
+  const [customToDate, setCustomToDate] = useState<string>('');
+  const [appliedCustomFromDate, setAppliedCustomFromDate] = useState<string>('');
+  const [appliedCustomToDate, setAppliedCustomToDate] = useState<string>('');
 
   // Admin Expense List Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -773,7 +850,39 @@ export default function ExpensesPage() {
   // Reset pagination to page 1 whenever search or filter criteria change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, selectedCategory, selectedStatus, selectedDate]);
+  }, [
+    searchQuery,
+    selectedCategory,
+    selectedStatus,
+    dateFilterOption,
+    appliedCustomFromDate,
+    appliedCustomToDate,
+  ]);
+
+  // Handle Apply Custom Date Range with validation
+  const handleApplyCustomDateRange = () => {
+    if (!customFromDate && !customToDate) {
+      toast({
+        title: 'Select Date Range',
+        description: 'Please select From Date and To Date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (customFromDate && customToDate && customFromDate > customToDate) {
+      toast({
+        title: 'Invalid Date Range',
+        description: 'From Date cannot be greater than To Date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setAppliedCustomFromDate(customFromDate);
+    setAppliedCustomToDate(customToDate);
+    setCurrentPage(1);
+  };
 
   // Pending Approval Requests Pagination
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
@@ -1012,7 +1121,34 @@ export default function ExpensesPage() {
     const matchesStatus =
       selectedStatus === 'all' || (item.status && item.status.toLowerCase() === selectedStatus.toLowerCase());
 
-    const matchesDate = !selectedDate || (item.date && item.date.includes(selectedDate));
+    // Date Filtering based on actual expense date
+    let matchesDate = true;
+    if (dateFilterOption !== 'all') {
+      const expenseYMD = getExpenseDateYMD(item);
+      if (!expenseYMD) {
+        matchesDate = false;
+      } else {
+        const todayStr = getTodayYMD();
+
+        if (dateFilterOption === '1month') {
+          const fromStr = getPastMonthsYMD(1);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === '3months') {
+          const fromStr = getPastMonthsYMD(3);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === '6months') {
+          const fromStr = getPastMonthsYMD(6);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === 'custom') {
+          if (appliedCustomFromDate && expenseYMD < appliedCustomFromDate) {
+            matchesDate = false;
+          }
+          if (appliedCustomToDate && expenseYMD > appliedCustomToDate) {
+            matchesDate = false;
+          }
+        }
+      }
+    }
 
     return matchesSearch && matchesCategory && matchesStatus && matchesDate;
   });
@@ -1244,6 +1380,23 @@ export default function ExpensesPage() {
   // Add Expense submit
   const handleAddExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const todayLocal = (() => {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    })();
+
+    if (newExpense.date && newExpense.date > todayLocal) {
+      toast({
+        title: 'Invalid Expense Date',
+        description: 'Future dates are not allowed. Please select today or a past date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     if (!newExpense.employee.trim() || !newExpense.description.trim() || !newExpense.amount || Number(newExpense.amount) <= 0) {
       toast({
         title: 'Validation Error',
@@ -1673,15 +1826,64 @@ export default function ExpensesPage() {
               <option value="rejected">Rejected</option>
             </select>
 
-            {/* Date Filter Input */}
-            <input
-              type="text"
-              placeholder="Select Date (e.g. Sep 2026)"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="w-full h-[46px] px-4 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-            />
+            {/* Date Filter Dropdown */}
+            <select
+              value={dateFilterOption}
+              onChange={(e) => {
+                setDateFilterOption(e.target.value);
+                if (e.target.value !== 'custom') {
+                  setCustomFromDate('');
+                  setCustomToDate('');
+                  setAppliedCustomFromDate('');
+                  setAppliedCustomToDate('');
+                }
+              }}
+              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+            >
+              <option value="all">All Dates</option>
+              <option value="1month">Last 1 Month</option>
+              <option value="3months">Last 3 Months</option>
+              <option value="6months">Last 6 Months</option>
+              <option value="custom">Custom Date Range</option>
+            </select>
           </div>
+
+          {/* CUSTOM DATE RANGE INPUTS (Displayed when "Custom Date Range" is selected) */}
+          {dateFilterOption === 'custom' && (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 border-2 border-black dark:border-slate-700 rounded-[14px]">
+              <div className="flex-1 space-y-1">
+                <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                  From Date
+                </label>
+                <input
+                  type="date"
+                  value={customFromDate}
+                  onChange={(e) => setCustomFromDate(e.target.value)}
+                  className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+                />
+              </div>
+
+              <div className="flex-1 space-y-1">
+                <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                  To Date
+                </label>
+                <input
+                  type="date"
+                  value={customToDate}
+                  onChange={(e) => setCustomToDate(e.target.value)}
+                  className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleApplyCustomDateRange}
+                className="h-[42px] px-5 bg-[#4545E9] hover:bg-[#3737D4] active:scale-[0.98] text-white font-bold text-sm rounded-[10px] border-2 border-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm select-none"
+              >
+                Apply Filter
+              </button>
+            </div>
+          )}
 
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
@@ -2193,6 +2395,13 @@ export default function ExpensesPage() {
                 <Label className="font-bold text-sm text-black">Date</Label>
                 <Input
                   type="date"
+                  max={(() => {
+                    const now = new Date();
+                    const y = now.getFullYear();
+                    const m = String(now.getMonth() + 1).padStart(2, '0');
+                    const d = String(now.getDate()).padStart(2, '0');
+                    return `${y}-${m}-${d}`;
+                  })()}
                   value={newExpense.date}
                   onChange={(e) => setNewExpense({ ...newExpense, date: e.target.value })}
                   className="border-2 border-black rounded-[12px] h-[40px]"

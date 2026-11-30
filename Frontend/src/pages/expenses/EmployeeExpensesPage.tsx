@@ -51,6 +51,9 @@ import {
   getCategoryLabel,
   ExpenseCategory,
   ExpenseItem,
+  getExpenseDateYMD,
+  getTodayYMD,
+  getPastMonthsYMD,
 } from '@/pages/expenses/ExpensesPage';
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
@@ -250,8 +253,35 @@ export default function EmployeeExpensesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [dateFilterOption, setDateFilterOption] = useState<string>('all');
+  const [customFromDate, setCustomFromDate] = useState<string>('');
+  const [customToDate, setCustomToDate] = useState<string>('');
+  const [appliedCustomFromDate, setAppliedCustomFromDate] = useState<string>('');
+  const [appliedCustomToDate, setAppliedCustomToDate] = useState<string>('');
   const [categoriesList, setCategoriesList] = useState<{ value: string; label: string }[]>(EXPENSE_CATEGORIES);
+
+  const handleApplyCustomDateRange = () => {
+    if (!customFromDate && !customToDate) {
+      toast({
+        title: 'Select Date Range',
+        description: 'Please select From Date and To Date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (customFromDate && customToDate && customFromDate > customToDate) {
+      toast({
+        title: 'Invalid Date Range',
+        description: 'From Date cannot be greater than To Date.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setAppliedCustomFromDate(customFromDate);
+    setAppliedCustomToDate(customToDate);
+  };
 
   // Fetch dynamic categories from GET /{company_slug}/expenses/categories
   useEffect(() => {
@@ -391,7 +421,34 @@ export default function EmployeeExpensesPage() {
     const matchesStatus =
       selectedStatus === 'all' || (item.status && item.status.toLowerCase() === selectedStatus.toLowerCase());
 
-    const matchesDate = !selectedDate || (item.date && item.date.includes(selectedDate));
+    // Date Filtering based on actual expense date
+    let matchesDate = true;
+    if (dateFilterOption !== 'all') {
+      const expenseYMD = getExpenseDateYMD(item);
+      if (!expenseYMD) {
+        matchesDate = false;
+      } else {
+        const todayStr = getTodayYMD();
+
+        if (dateFilterOption === '1month') {
+          const fromStr = getPastMonthsYMD(1);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === '3months') {
+          const fromStr = getPastMonthsYMD(3);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === '6months') {
+          const fromStr = getPastMonthsYMD(6);
+          matchesDate = expenseYMD >= fromStr && expenseYMD <= todayStr;
+        } else if (dateFilterOption === 'custom') {
+          if (appliedCustomFromDate && expenseYMD < appliedCustomFromDate) {
+            matchesDate = false;
+          }
+          if (appliedCustomToDate && expenseYMD > appliedCustomToDate) {
+            matchesDate = false;
+          }
+        }
+      }
+    }
 
     return matchesSearch && matchesCategory && matchesStatus && matchesDate;
   });
@@ -688,15 +745,64 @@ export default function EmployeeExpensesPage() {
             <option value="rejected">Rejected</option>
           </select>
 
-          {/* Date Filter Input */}
-          <input
-            type="text"
-            placeholder="Select Date (e.g. Sep 2026)"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-full h-[46px] px-4 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-          />
+          {/* Date Filter Dropdown */}
+          <select
+            value={dateFilterOption}
+            onChange={(e) => {
+              setDateFilterOption(e.target.value);
+              if (e.target.value !== 'custom') {
+                setCustomFromDate('');
+                setCustomToDate('');
+                setAppliedCustomFromDate('');
+                setAppliedCustomToDate('');
+              }
+            }}
+            className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+          >
+            <option value="all">All Dates</option>
+            <option value="1month">Last 1 Month</option>
+            <option value="3months">Last 3 Months</option>
+            <option value="6months">Last 6 Months</option>
+            <option value="custom">Custom Date Range</option>
+          </select>
         </div>
+
+        {/* CUSTOM DATE RANGE INPUTS (Displayed when "Custom Date Range" is selected) */}
+        {dateFilterOption === 'custom' && (
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 border-2 border-black dark:border-slate-700 rounded-[14px]">
+            <div className="flex-1 space-y-1">
+              <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                From Date
+              </label>
+              <input
+                type="date"
+                value={customFromDate}
+                onChange={(e) => setCustomFromDate(e.target.value)}
+                className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              />
+            </div>
+
+            <div className="flex-1 space-y-1">
+              <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                To Date
+              </label>
+              <input
+                type="date"
+                value={customToDate}
+                onChange={(e) => setCustomToDate(e.target.value)}
+                className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleApplyCustomDateRange}
+              className="h-[42px] px-5 bg-[#4545E9] hover:bg-[#3737D4] active:scale-[0.98] text-white font-bold text-sm rounded-[10px] border-2 border-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm select-none"
+            >
+              Apply Filter
+            </button>
+          </div>
+        )}
 
         {/* EXPENSE TABLE */}
         <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
