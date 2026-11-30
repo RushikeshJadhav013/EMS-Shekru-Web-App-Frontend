@@ -599,32 +599,63 @@ const HRDashboard: React.FC = () => {
           </CardHeader>
           <CardContent className="p-5 sm:p-6 space-y-4 flex-1 flex flex-col justify-between min-w-0">
             <div className="space-y-4">
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-gray-900/30 p-3 text-center sm:text-left">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">Total</div>
-                  <div className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-0.5">{wfhSummary.total}</div>
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3 min-w-0">
+                <div className="rounded-xl border-2 border-[#000000] bg-slate-50/70 dark:bg-gray-900/40 p-3 sm:p-3.5 flex flex-col justify-between min-w-0 overflow-hidden shadow-sm">
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 truncate" title="Total">
+                      Total
+                    </span>
+                    <span className="h-2 w-2 rounded-full bg-slate-400 shrink-0" />
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-slate-900 dark:text-slate-100 mt-1 truncate">
+                    {wfhSummary.total}
+                  </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-gray-900/30 p-3 text-center sm:text-left">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-600">Pending</div>
-                  <div className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-0.5">{wfhSummary.pending}</div>
+
+                <div className="rounded-xl border-2 border-[#000000] bg-amber-50/50 dark:bg-amber-950/20 p-3 sm:p-3.5 flex flex-col justify-between min-w-0 overflow-hidden shadow-sm">
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 truncate" title="Pending">
+                      Pending
+                    </span>
+                    <span className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-amber-900 dark:text-amber-200 mt-1 truncate">
+                    {wfhSummary.pending}
+                  </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-gray-900/30 p-3 text-center sm:text-left">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Approved</div>
-                  <div className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-0.5">{wfhSummary.approved}</div>
+
+                <div className="rounded-xl border-2 border-[#000000] bg-emerald-50/50 dark:bg-emerald-950/20 p-3 sm:p-3.5 flex flex-col justify-between min-w-0 overflow-hidden shadow-sm">
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 truncate" title="Approved">
+                      Approved
+                    </span>
+                    <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-emerald-900 dark:text-emerald-200 mt-1 truncate">
+                    {wfhSummary.approved}
+                  </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-gray-900/30 p-3 text-center sm:text-left">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-rose-600">Rejected</div>
-                  <div className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-0.5">{wfhSummary.rejected}</div>
+
+                <div className="rounded-xl border-2 border-[#000000] bg-rose-50/50 dark:bg-rose-950/20 p-3 sm:p-3.5 flex flex-col justify-between min-w-0 overflow-hidden shadow-sm">
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-400 truncate" title="Rejected">
+                      Rejected
+                    </span>
+                    <span className="h-2 w-2 rounded-full bg-rose-500 shrink-0" />
+                  </div>
+                  <div className="text-xl sm:text-2xl font-black text-rose-900 dark:text-rose-200 mt-1 truncate">
+                    {wfhSummary.rejected}
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
-                <div className="text-sm font-bold text-slate-900 dark:text-slate-100">Pending (latest)</div>
+              <div className="flex items-center justify-between pt-1 min-w-0">
+                <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">Pending (latest)</div>
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() => navigate('/hr/attendance?tab=wfh_requests')}
-                  className="h-8 text-blue-600 border-blue-600 hover:bg-blue-50 hover:text-blue-700 font-bold rounded-lg"
+                  className="h-8 text-blue-600 border-2 border-blue-600 hover:bg-blue-50 hover:text-blue-700 font-bold rounded-xl shrink-0"
                 >
                   View All
                   <ChevronRightIcon className="h-4 w-4 ml-1" />
@@ -634,7 +665,7 @@ const HRDashboard: React.FC = () => {
               {isLoadingWfhRequests ? (
                 <div className="p-6 text-center font-bold text-xs text-slate-500">Loading WFH requests...</div>
               ) : !wfhSummary.pendingList.length ? (
-                <div className="p-8 text-center font-medium text-xs text-slate-500 bg-slate-50/50 dark:bg-slate-900/20 rounded-xl border border-dashed border-slate-200 dark:border-slate-800">
+                <div className="p-6 sm:p-8 text-center font-bold text-xs text-slate-500 bg-slate-50/60 dark:bg-slate-900/20 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700">
                   No pending requests.
                 </div>
               ) : (
@@ -642,7 +673,7 @@ const HRDashboard: React.FC = () => {
                   {wfhSummary.pendingList.map((req: any) => (
                     <div
                       key={req.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-gray-900/30 p-3.5 flex items-center justify-between gap-3 min-w-0"
+                      className="rounded-xl border-2 border-[#000000] bg-slate-50/70 dark:bg-gray-900/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0 shadow-sm"
                     >
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center gap-2 min-w-0">
@@ -664,7 +695,7 @@ const HRDashboard: React.FC = () => {
                           </div>
                         )}
                       </div>
-                      <div className="flex gap-2 shrink-0 self-center">
+                      <div className="flex gap-2 shrink-0 self-end sm:self-center">
                         <Button
                           size="sm"
                           disabled={isProcessingWfhRequest}

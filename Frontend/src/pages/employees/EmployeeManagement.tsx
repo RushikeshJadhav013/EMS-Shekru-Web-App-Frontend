@@ -2064,8 +2064,8 @@ export default function EmployeeManagement() {
               variant="outline"
               className="group gap-2 border-transparent text-white bg-blue-600 hover:bg-blue-700 hover:text-white shadow-sm hover:shadow-lg transition-all"
             >
-              
-            <Download className="h-4 w-4 transition-colors group-hover:text-white" />
+
+              <Download className="h-4 w-4 transition-colors group-hover:text-white" />
               Export
             </Button>
             <Dialog
@@ -2344,7 +2344,7 @@ export default function EmployeeManagement() {
 
       {/* Main Content Card */}
       <Card className="border-2 border-[#000000] shadow-lg">
-        <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
+        <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Employee Directory</CardTitle>
@@ -3176,8 +3176,8 @@ export default function EmployeeManagement() {
 
           <div className="rounded-xl border-2 border-[#000000] overflow-hidden shadow-lg">
             <Table>
-              <TableHeader className="bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950">
-                <TableRow className="hover:bg-transparent border-b-2">
+              <TableHeader className="bg-slate-50 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+                <TableRow className="hover:bg-transparent">
                   <TableHead className="w-[44px] font-semibold">
                     <input
                       type="checkbox"

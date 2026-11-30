@@ -3635,10 +3635,10 @@ const AttendanceWithToggle: React.FC = () => {
                               <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.location}
                               </th>
-                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.selfiePhoto}
                               </th>
-                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.common.status}
                               </th>
                               <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
@@ -4130,16 +4130,16 @@ const AttendanceWithToggle: React.FC = () => {
                         <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.checkOutTime}
                         </th>
-                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap min-w-[120px] font-outfit">
                           {t.attendance.hours}
                         </th>
                         <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.location}
                         </th>
-                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.selfiePhoto}
                         </th>
-                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.common.status}
                         </th>
                         <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
@@ -4393,7 +4393,7 @@ const AttendanceWithToggle: React.FC = () => {
                           ))
                       ) : (
                         <tr>
-                          <td colSpan={13} className="h-64 text-center p-8">
+                          <td colSpan={14} className="h-64 text-center p-8">
                             <div className="flex flex-col items-center justify-center space-y-3">
                               <div className="h-16 w-16 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
                                 <Search className="h-8 w-8 text-slate-400" />

@@ -2302,41 +2302,41 @@ const AttendanceManager: React.FC = () => {
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
                       Date
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.employeeId}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.employee}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.department}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">Work Location</th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800 ">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">Work Location</th>
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.checkInTime}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.checkOutTime}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white min-w-[120px] uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white min-w-[120px] uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.hours}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.location}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       Photo
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.common.status}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.workSummary}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.workReport}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">Overdue</th>
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">Overdue</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2439,9 +2439,9 @@ const AttendanceManager: React.FC = () => {
                               <span className="text-xs text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="p-4">
+                          <td className="p-4 text-center">
                             <div
-                              className="h-9 w-9 rounded-xl overflow-hidden border-2 border-slate-200 dark:border-slate-700 cursor-pointer hover:border-blue-500 transition-all shadow-sm"
+                              className="h-9 w-9 rounded-xl overflow-hidden border-2 border-slate-200 dark:border-slate-700 cursor-pointer hover:border-blue-500 transition-all shadow-sm mx-auto"
                               onClick={() => {
                                 setSelectedRecord(record);
                                 setShowSelfieModal(true);
@@ -2468,8 +2468,8 @@ const AttendanceManager: React.FC = () => {
                               )}
                             </div>
                           </td>
-                          <td className="p-4">
-                            <div className="flex flex-col gap-2">
+                          <td className="p-4 text-center">
+                            <div className="flex flex-col gap-2 items-center">
                               {/* Online Status */}
                               <div className="flex justify-center">
                                 {(() => {
