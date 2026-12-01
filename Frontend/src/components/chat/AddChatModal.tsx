@@ -11,6 +11,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
+import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { cn } from '@/lib/utils';
 
 interface AddChatModalProps {
@@ -123,10 +124,16 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
     }
   };
 
+  useEscapeKey(onClose, { enabled: isOpen, stopPropagation: true });
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center z-[100] p-4 animate-in fade-in duration-300">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center z-[100] p-4 animate-in fade-in duration-300"
+    >
       <div className={cn(
         "rounded-[32px] w-full max-w-xl mx-auto shadow-[0_32px_64px_-16px_rgba(0,0,0,0.3)] border overflow-hidden animate-in zoom-in-95 duration-300 flex flex-col max-h-[85vh]",
         isDark ? "bg-[#0f172a] border-slate-800" : "bg-white border-slate-100"
