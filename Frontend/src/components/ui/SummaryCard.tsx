@@ -28,11 +28,11 @@ const SummaryCard = ({
             className
         )}>
             <CardContent className="p-6">
-                <div className="flex justify-between items-start mb-6">
-                    <h3 className="text-[15px] font-extrabold tracking-wide text-black">
+                <div className="flex justify-between items-start gap-2 mb-6 min-w-0">
+                    <h3 className="text-[15px] font-extrabold tracking-wide text-black break-words min-w-0">
                         {title}
                     </h3>
-                    <div className={cn("p-2.5 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110", iconBg)}>
+                    <div className={cn("p-2.5 rounded-2xl flex items-center justify-center transition-transform group-hover:scale-110 shrink-0", iconBg)}>
                         <Icon className={cn("h-5 w-5", iconColor)} />
                     </div>
                 </div>

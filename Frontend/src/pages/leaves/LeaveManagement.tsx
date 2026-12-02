@@ -2550,7 +2550,7 @@ export default function LeaveManagement() {
               {user?.role === "admin" && (
                 <div className="mb-6 space-y-6 mt-4">
                   {/* Leave Allocation Configuration Panel */}
-                  <div className="p-6 border-2 border-[#000000] rounded-xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg">
+                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg min-w-0">
                     <div className="flex items-start justify-between gap-3 mb-4">
                       <div>
                         <h3 className="text-[16px] font-black text-black dark:text-white mb-1 flex items-center gap-2" style={{}}>
@@ -2691,7 +2691,7 @@ export default function LeaveManagement() {
                   </div>
 
                   {user?.role === "admin" && (
-                    <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-950 dark:to-yellow-950 shadow-md">
+                    <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-950 dark:to-yellow-950 shadow-md min-w-0 overflow-hidden">
                       <h3 className="text-[16px] font-black text-black dark:text-white mb-3 flex items-center gap-2" style={{}}>
                         Set Company Holidays
                       </h3>
@@ -2776,44 +2776,50 @@ export default function LeaveManagement() {
                           </div>
                         </div>
                       </div>
-                      <div className="mt-4">
+                      <div className="mt-4 min-w-0">
                         <h4 className="text-[16px] font-black text-black dark:text-white mb-2" style={{}}>Current Holidays:</h4>
                         {holidays.length === 0 ? (
                           <p className="text-sm text-muted-foreground">
                             No holidays configured yet.
                           </p>
                         ) : (
-                          <ul className="space-y-2">
+                          <ul className="space-y-2.5 min-w-0">
                             {holidays.map((h) => (
                               <li
                                 key={h.id || h.date.toISOString()}
-                                className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-slate-800 rounded border-2 border-[#000000]"
+                                className="flex items-start sm:items-center justify-between gap-3 p-3 bg-white dark:bg-slate-800 rounded-xl border-2 border-[#000000] min-w-0 shadow-sm"
                               >
-                                <span className="flex-1 text-[14px] text-black dark:text-white font-bold" style={{}}>
-                                  {h.name} -{" "}
-                                  <span className="font-medium">{format(h.date, "MMMM dd, yyyy")}</span>
-                                  {h.description && (
-                                    <span className="text-[14px] text-black dark:text-white font-medium ml-2">
-                                      ({h.description})
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="text-[14px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere] [word-break:break-word]">
+                                      {h.name}
                                     </span>
+                                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 shrink-0">
+                                      {format(h.date, "MMMM dd, yyyy")}
+                                    </span>
+                                    {h.is_recurring && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[11px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300 border-0 shrink-0"
+                                      >
+                                        Recurring
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {h.description && (
+                                    <p className="text-xs text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
+                                      {h.description}
+                                    </p>
                                   )}
-                                  {h.is_recurring && (
-                                    <Badge
-                                      variant="secondary"
-                                      className="ml-2 text-[12px] text-black dark:text-white font-medium bg-slate-100 dark:bg-slate-700"
-                                      style={{}}
-                                    >
-                                      Recurring
-                                    </Badge>
-                                  )}
-                                </span>
+                                </div>
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20"
+                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 shrink-0 h-8 w-8 rounded-lg self-center"
                                   onClick={() =>
                                     h.id && handleRemoveHoliday(h.id)
                                   }
+                                  title="Delete holiday"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
@@ -2825,7 +2831,7 @@ export default function LeaveManagement() {
                     </div>
                   )}
 
-                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-slate-900 dark:to-indigo-950 shadow-md">
+                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-slate-900 dark:to-indigo-950 shadow-md min-w-0 overflow-hidden">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <h3 className="text-[16px] font-black text-black dark:text-white mb-1 flex items-center gap-2" style={{}}>
@@ -2941,7 +2947,7 @@ export default function LeaveManagement() {
                         </Button>
                       </div>
                     </div>
-                    <div className="mt-4">
+                    <div className="mt-4 min-w-0">
                       <h4 className="text-[16px] font-black text-black dark:text-white mb-2" style={{}}>
                         Active Week-off Rules
                       </h4>
@@ -2950,37 +2956,40 @@ export default function LeaveManagement() {
                           No department-specific week-offs defined yet.
                         </p>
                       ) : (
-                        <div className="space-y-2">
+                        <div className="space-y-2.5 min-w-0">
                           {Object.entries(weekOffConfig).map(
                             ([dept, config]) => (
                               <div
                                 key={dept}
-                                className="flex items-center justify-between rounded-lg border-2 border-[#000000] bg-white/70 dark:bg-slate-950/60 px-3 py-2 text-sm"
+                                className="flex items-center justify-between gap-3 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-950/60 p-3 text-sm min-w-0 shadow-sm"
                               >
-                                <div>
-                                  <p className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                                <div className="flex-1 min-w-0 space-y-0.5">
+                                  <p className="text-[14px] font-black text-black dark:text-white break-words [overflow-wrap:anywhere]" style={{}}>
                                     {dept}
                                   </p>
-                                  <p className="text-[12px] text-black dark:text-white font-medium" style={{}}>
+                                  <p className="text-[12px] text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere]" style={{}}>
                                     Weekly off:{" "}
-                                    {config.days
-                                      .map((day) => {
-                                        const cleanDay = day
-                                          .replace(/[^\p{L}]/gu, "")
-                                          .toLowerCase();
-                                        return (
-                                          weekDayLabels[cleanDay] ||
-                                          day.replace(/[^\p{L}]/gu, "")
-                                        );
-                                      })
-                                      .join(", ")}
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      {config.days
+                                        .map((day) => {
+                                          const cleanDay = day
+                                            .replace(/[^\p{L}]/gu, "")
+                                            .toLowerCase();
+                                          return (
+                                            weekDayLabels[cleanDay] ||
+                                            day.replace(/[^\p{L}]/gu, "")
+                                          );
+                                        })
+                                        .join(", ")}
+                                    </span>
                                   </p>
                                 </div>
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20"
+                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 shrink-0 h-8 w-8 rounded-lg self-center"
                                   onClick={() => handleRemoveWeekOff(dept)}
+                                  title="Delete rule"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
@@ -3154,7 +3163,7 @@ export default function LeaveManagement() {
                                     setIsHolidayDialogOpen(true);
                                   }}
                                 >
-                                  <div className="flex flex-col items-center justify-center h-12 w-12 rounded-lg bg-slate-50 border-2 border-[#000000]">
+                                  <div className="flex flex-col items-center justify-center h-12 w-12 rounded-lg bg-slate-50 border-2 border-[#000000] shrink-0">
                                     <span className="text-[10px] font-bold uppercase">{format(h.date, "MMM")}</span>
                                     <span className="text-[18px] font-black leading-none">{format(h.date, "dd")}</span>
                                   </div>
@@ -3840,20 +3849,20 @@ export default function LeaveManagement() {
             </DialogTitle>
           </DialogHeader>
           {selectedHoliday && (
-            <div className="space-y-4 py-4">
-              <div className="bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950 dark:to-rose-950 rounded-lg p-4 border-2 border-[#000000]">
-                <h3 className="text-2xl font-bold text-red-700 dark:text-red-300 mb-2">
+            <div className="space-y-4 py-4 min-w-0">
+              <div className="bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950 dark:to-rose-950 rounded-xl p-4 border-2 border-[#000000] min-w-0">
+                <h3 className="text-2xl font-bold text-red-700 dark:text-red-300 mb-2 break-words [overflow-wrap:anywhere] [word-break:break-word]">
                   {selectedHoliday.name}
                 </h3>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
-                  <CalendarDays className="h-4 w-4" />
-                  <span className="font-semibold">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3 min-w-0">
+                  <CalendarDays className="h-4 w-4 shrink-0" />
+                  <span className="font-semibold break-words [overflow-wrap:anywhere]">
                     {format(selectedHoliday.date, "EEEE, MMMM dd, yyyy")}
                   </span>
                 </div>
                 {selectedHoliday.description && (
-                  <div className="mt-3 pt-3 border-t border-red-200 dark:border-red-800">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">
+                  <div className="mt-3 pt-3 border-t border-red-200 dark:border-red-800 min-w-0">
+                    <p className="text-sm text-slate-700 dark:text-slate-300 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
                       {selectedHoliday.description}
                     </p>
                   </div>

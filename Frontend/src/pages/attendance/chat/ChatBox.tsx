@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   ArrowLeft,
   Send,
@@ -28,7 +28,8 @@ import {
 import { chatService } from '@/services/chatService';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { getRoleBasePath } from '@/utils/navigation';
+import { getChatNavigationUrl } from '@/utils/navigation';
+import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
@@ -72,6 +73,7 @@ import { Textarea } from '@/components/ui/textarea';
 const ChatBox: React.FC = () => {
   const { chatId } = useParams<{ chatId: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     activeChat,
     messages,
@@ -120,6 +122,7 @@ const ChatBox: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [lightboxName, setLightboxName] = useState<string | undefined>(undefined);
+  const [isOptionsMenuOpen, setIsOptionsMenuOpen] = useState(false);
 
   const typingPulseRef = useRef<NodeJS.Timeout | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -188,6 +191,32 @@ const ChatBox: React.FC = () => {
       if (unreadMessageIds.length > 0) markAsRead(activeChat.id, unreadMessageIds);
     }
   }, [activeChat, messages, markAsRead, user?.id]);
+
+  const handleExitChat = useCallback(() => {
+    setActiveChat(null);
+    const chatRouteMatch = location.pathname.match(/^(.*\/chat)(?:\/.*)?$/);
+    const chatBasePath = chatRouteMatch?.[1] || getChatNavigationUrl(user?.role).url;
+    navigate(chatBasePath);
+  }, [setActiveChat, location.pathname, user?.role, navigate]);
+
+  const hasActiveModalOrOverlay = Boolean(
+    lightboxUrl ||
+    isOptionsMenuOpen ||
+    isDeleteDialogOpen ||
+    isEditDialogOpen ||
+    isGroupSettingsOpen ||
+    isAddingMembers ||
+    isDeletingGroup ||
+    isRemovingMembers ||
+    isConfirmRemoveOpen
+  );
+
+  // Exit active Direct or Group conversation on ESC (respecting open overlays/modals/dropdowns first)
+  useEscapeKey(handleExitChat, {
+    enabled: Boolean(chatId && displayedChat && !hasActiveModalOrOverlay),
+    target: 'window',
+    ignoreWhenOverlayOpen: true,
+  });
 
   // ── All hooks declared above — safe to do conditional render now ────────────
 
@@ -353,9 +382,7 @@ const ChatBox: React.FC = () => {
       await deleteGroup(activeChat.id);
       setIsGroupSettingsOpen(false);
       setIsDeletingGroup(false);
-      const slug = localStorage.getItem('company_slug');
-      const chatBase = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-      navigate(chatBase);
+      handleExitChat();
     } catch (error) {
       console.error('Failed to delete group:', error);
     }
@@ -512,9 +539,7 @@ const ChatBox: React.FC = () => {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => {
-              navigate(`${getRoleBasePath(user?.role)}/chat`);
-            }}
+            onClick={handleExitChat}
             className="text-xs font-semibold rounded-xl mt-2"
           >
             Back to Chats
@@ -568,11 +593,7 @@ const ChatBox: React.FC = () => {
           <Button
             variant="ghost"
             size="icon"
-            onClick={() => {
-              const slug = localStorage.getItem('company_slug');
-              const chatBase = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-              navigate(chatBase);
-            }}
+            onClick={handleExitChat}
             className="sm:hidden p-2 rounded-full hover:bg-slate-200/50 dark:hover:bg-slate-800/50 flex-shrink-0"
           >
             <ArrowLeft className={cn("h-5 w-5", themeClasses.text)} />
@@ -616,7 +637,7 @@ const ChatBox: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">
-          <DropdownMenu>
+          <DropdownMenu open={isOptionsMenuOpen} onOpenChange={setIsOptionsMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors">
                 <MoreVertical className="h-5 w-5" />
@@ -686,11 +707,7 @@ const ChatBox: React.FC = () => {
                         <span style={{ color: "#000000", fontSize: "14px" }}>View Group</span>
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        onClick={() => {
-                          const slug = localStorage.getItem('company_slug');
-                          const chatBase = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-                          navigate(chatBase);
-                        }}
+                        onClick={handleExitChat}
                         className="flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                       >
                         <LogOut className="h-4 w-4 text-slate-500" />
@@ -701,11 +718,7 @@ const ChatBox: React.FC = () => {
                 </>
               ) : (
                 <DropdownMenuItem
-                  onClick={() => {
-                    const slug = localStorage.getItem('company_slug');
-                    const chatBase = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-                    navigate(chatBase);
-                  }}
+                  onClick={handleExitChat}
                   className="flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <LogOut className="h-4 w-4 text-slate-500" />
@@ -1057,9 +1070,8 @@ const ChatBox: React.FC = () => {
                 variant="destructive"
                 className="w-full rounded-xl font-bold py-6 bg-red-500 hover:bg-red-600 text-white border-none shadow-lg shadow-red-500/20"
                 onClick={() => {
-                  const slug = localStorage.getItem('company_slug');
-                  const chatBase = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-                  navigate(chatBase);
+                  setIsGroupSettingsOpen(false);
+                  handleExitChat();
                 }}
               >
                 <LogOut className="h-4 w-4 mr-2" />

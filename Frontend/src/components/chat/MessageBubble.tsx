@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/hooks/use-toast';
+import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { API_BASE_URL } from '@/lib/api';
 
 
@@ -240,6 +241,9 @@ export const ImageLightbox: React.FC<LightboxProps> = ({ src, alt, onClose }) =>
     }
   }, [src, alt, toast]);
 
+  // Close on Escape key first (before chat-level Escape handlers)
+  useEscapeKey(onClose, { stopPropagation: true });
+
   // Close on backdrop click
   const handleBackdrop = (e: React.MouseEvent) => {
     if (e.target === e.currentTarget) onClose();
@@ -247,6 +251,8 @@ export const ImageLightbox: React.FC<LightboxProps> = ({ src, alt, onClose }) =>
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-[10000] flex flex-col bg-black/95 backdrop-blur-md animate-in fade-in duration-300"
       onClick={handleBackdrop}
     >
