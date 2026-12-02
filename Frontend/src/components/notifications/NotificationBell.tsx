@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellOff, Check, X, Clock, AlertCircle, CheckCircle, FileText, Calendar, Loader2, IndianRupee, Home, Video, MessageSquare, Briefcase, UserPlus, UserCheck } from 'lucide-react';
+import { Bell, BellOff, Check, X, Clock, AlertCircle, CheckCircle, FileText, Calendar, Loader2, IndianRupee, Home, Video, MessageSquare, Briefcase, UserPlus, UserCheck, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -16,7 +16,7 @@ import TruncatedText from '@/components/ui/TruncatedText';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useNotificationSound } from '@/hooks/useNotificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getChatNavigationUrl, getAttendanceNavigationUrl, getRoleBasePath } from '@/utils/navigation';
+import { getChatNavigationUrl, getAttendanceNavigationUrl, getExpenseNavigationUrl, getRoleBasePath } from '@/utils/navigation';
 
 export const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
@@ -75,8 +75,9 @@ export const NotificationBell: React.FC = () => {
   const attendanceNotifications = allNotifications.filter(n => n.type === 'attendance');
   const hiringNotifications = allNotifications.filter(n => n.type === 'hiring');
   const projectNotifications = allNotifications.filter(n => n.type === 'project');
+  const expenseNotifications = allNotifications.filter(n => n.type === 'expenses');
   const salaryNotifications = allNotifications.filter(n => n.type === 'salary');
-  const otherNotifications = allNotifications.filter(n => !['leave', 'task', 'shift', 'wfh', 'meeting', 'chat', 'attendance', 'hiring', 'project', 'salary'].includes(n.type));
+  const otherNotifications = allNotifications.filter(n => !['leave', 'task', 'shift', 'wfh', 'meeting', 'chat', 'attendance', 'hiring', 'project', 'expenses', 'salary'].includes(n.type));
 
   const handleNotificationClick = async (notification: any) => {
     if (!notification.read) {
@@ -105,6 +106,20 @@ export const NotificationBell: React.FC = () => {
       const senderId = notification.metadata?.senderId || notification.sender_id || notification.senderId;
       const { url, state } = getChatNavigationUrl(userRole, chatId, senderId);
       navigate(url, { state });
+    } else if (notification.type === 'expenses') {
+      setIsOpen(false);
+      const expenseId = notification.metadata?.expenseId || notification.expense_id || notification.expenseId;
+      const titleLower = String(notification.title || '').toLowerCase();
+      const msgLower = String(notification.message || '').toLowerCase();
+      const isSubmission =
+        userRole === 'admin' &&
+        (titleLower.includes('submitted') || titleLower.includes('new expense') || msgLower.includes('submitted'));
+      const targetUrl = getExpenseNavigationUrl(
+        userRole,
+        expenseId,
+        isSubmission ? { tab: 'approval' } : undefined
+      );
+      navigate(targetUrl);
     } else if (notification.actionUrl) {
       setIsOpen(false);
       navigate(notification.actionUrl);
@@ -131,6 +146,8 @@ export const NotificationBell: React.FC = () => {
         return <UserPlus className="h-5 w-5 text-pink-500" />;
       case 'project':
         return <Briefcase className="h-5 w-5 text-cyan-600" />;
+      case 'expenses':
+        return <Wallet className="h-5 w-5 text-amber-600" />;
       case 'salary':
         return <IndianRupee className="h-5 w-5 text-gold-500" />;
       case 'warning':
@@ -160,6 +177,8 @@ export const NotificationBell: React.FC = () => {
         return 'bg-pink-50 dark:bg-pink-950/20 border-l-4 border-pink-500';
       case 'project':
         return 'bg-cyan-50 dark:bg-cyan-950/20 border-l-4 border-cyan-600';
+      case 'expenses':
+        return 'bg-amber-50 dark:bg-amber-950/20 border-l-4 border-amber-500';
       case 'salary':
         return 'bg-yellow-50 dark:bg-yellow-950/20 border-l-4 border-yellow-500';
       case 'warning':
@@ -189,6 +208,8 @@ export const NotificationBell: React.FC = () => {
         return 'Hiring';
       case 'project':
         return 'Project';
+      case 'expenses':
+        return 'Expenses';
       case 'salary':
         return 'Salary';
       default:
@@ -482,6 +503,19 @@ export const NotificationBell: React.FC = () => {
                   </TabsTrigger>
                 )}
 
+                <TabsTrigger
+                  value="expenses"
+                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-amber-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
+                >
+                  <Wallet className="h-3.5 w-3.5 mr-2 text-amber-600" />
+                  <span className="text-xs font-semibold uppercase tracking-wider">Expenses</span>
+                  {expenseNotifications.length > 0 && (
+                    <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-amber-600 text-white border-0">
+                      {expenseNotifications.length}
+                    </Badge>
+                  )}
+                </TabsTrigger>
+
                 {salaryNotifications.length > 0 && (
                   <TabsTrigger
                     value="salary"
@@ -601,6 +635,18 @@ export const NotificationBell: React.FC = () => {
                   </div>
                 ) : (
                   projectNotifications.map((notification) => (
+                    <NotificationItem key={notification.id} notification={notification} />
+                  ))
+                )}
+              </TabsContent>
+
+              <TabsContent value="expenses" className="m-0 divide-y w-full max-w-full overflow-hidden">
+                {expenseNotifications.length === 0 ? (
+                  <div className="flex items-center justify-center py-8 text-muted-foreground">
+                    <p className="text-sm">No expense notifications</p>
+                  </div>
+                ) : (
+                  expenseNotifications.map((notification) => (
                     <NotificationItem key={notification.id} notification={notification} />
                   ))
                 )}

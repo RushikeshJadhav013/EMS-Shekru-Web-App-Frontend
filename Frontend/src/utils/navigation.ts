@@ -125,3 +125,50 @@ export const getAttendanceNavigationUrl = (
   const query = searchParams.toString();
   return `${base}/attendance${query ? `?${query}` : ''}`;
 };
+
+/**
+ * Generates the Expenses module URL for any role, preserving company slug and optional query params.
+ * Matches App.tsx routes:
+ *  - admin / superadmin: /{slug}/expenses
+ *  - hr: /{slug}/hr/expenses
+ *  - manager: /{slug}/manager/expenses
+ *  - team_lead: /{slug}/team_lead/expenses
+ *  - employee: /{slug}/employee/expenses
+ */
+export const getExpenseNavigationUrl = (
+  role?: string | null,
+  expenseId?: string | number | null,
+  params?: Record<string, string | number | undefined | null>,
+  customSlug?: string | null
+): string => {
+  const effectiveRole = normalizeRole(role);
+  const slug = customSlug !== undefined ? customSlug : getActiveCompanySlug();
+  const prefix = slug ? `/${slug}` : '';
+
+  let path = `${prefix}/employee/expenses`;
+  if (effectiveRole === 'admin' || effectiveRole === 'superadmin') {
+    path = `${prefix}/expenses`;
+  } else if (effectiveRole === 'hr') {
+    path = `${prefix}/hr/expenses`;
+  } else if (effectiveRole === 'manager') {
+    path = `${prefix}/manager/expenses`;
+  } else if (effectiveRole === 'team_lead') {
+    path = `${prefix}/team_lead/expenses`;
+  }
+
+  const searchParams = new URLSearchParams();
+  if (expenseId !== undefined && expenseId !== null && String(expenseId).trim() && String(expenseId) !== 'null' && String(expenseId) !== 'undefined') {
+    searchParams.set('expenseId', String(expenseId).trim());
+  }
+
+  if (params) {
+    Object.entries(params).forEach(([key, val]) => {
+      if (val !== undefined && val !== null && String(val).trim()) {
+        searchParams.set(key, String(val).trim());
+      }
+    });
+  }
+
+  const query = searchParams.toString();
+  return `${path}${query ? `?${query}` : ''}`;
+};

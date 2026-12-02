@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import ExpensesHeader from '@/components/expenses/ExpensesHeader';
 import { expensesService, ExpenseOut } from '@/services/expensesService';
@@ -154,6 +155,7 @@ const getStoredExpenses = (): ExpenseItem[] => {
 export default function EmployeeExpensesPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const userRole = (user?.role || '').toLowerCase();
   const isEmployeeRoleHidden = ['hr', 'manager', 'tl', 'team_lead', 'teamlead', 'employee', 'staff'].includes(userRole);
@@ -297,6 +299,61 @@ export default function EmployeeExpensesPage() {
   const [viewExpense, setViewExpense] = useState<ExpenseItem | null>(null);
   const [editExpense, setEditExpense] = useState<ExpenseItem | null>(null);
   const [deleteExpenseId, setDeleteExpenseId] = useState<number | null>(null);
+
+  // Handle deep-link navigation from Expense notifications (?expenseId=...)
+  useEffect(() => {
+    const expenseIdParam = searchParams.get('expenseId');
+    if (!expenseIdParam) return;
+
+    const matched = allExpenses.find((item) => String(item.id) === String(expenseIdParam));
+    if (matched) {
+      handleOpenViewExpense(matched);
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('expenseId');
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+
+    const numId = Number(expenseIdParam);
+    if (!Number.isNaN(numId) && numId > 0 && numId <= 1_000_000_000_000) {
+      expensesService
+        .getExpenseById(numId)
+        .then((detailed) => {
+          if (detailed && detailed.expense_id) {
+            const d = new Date(detailed.expense_date);
+            const formattedDate = !isNaN(d.getTime())
+              ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+              : detailed.expense_date;
+            const st = (detailed.status || '').toLowerCase();
+            const statusCapitalized: 'Approved' | 'Pending' | 'Rejected' =
+              st === 'approved' ? 'Approved' : st === 'rejected' ? 'Rejected' : 'Pending';
+            setViewExpense({
+              id: detailed.expense_id,
+              employee: detailed.employee_name || detailed.user_name || user?.name || 'Staff Member',
+              category: (detailed.category || 'miscellaneous') as any,
+              description: detailed.description || '',
+              amount: typeof detailed.amount === 'string' ? parseFloat(detailed.amount) || 0 : (detailed.amount || 0),
+              date: formattedDate,
+              status: statusCapitalized,
+              paymentMethod: detailed.payment_mode || 'UPI',
+              receiptName: detailed.invoice_number ? `invoice_${detailed.invoice_number}.pdf` : undefined,
+              subCategory: detailed.sub_category || undefined,
+              vendorName: detailed.client_name || undefined,
+              costCenter: detailed.cost_center || undefined,
+              projectClient: detailed.project_name || undefined,
+              createdAt: detailed.created_at || undefined,
+              expenseDate: detailed.expense_date || undefined,
+            });
+          }
+        })
+        .catch((err) => console.warn('EmployeeExpensesPage failed to open notification expense:', err))
+        .finally(() => {
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.delete('expenseId');
+          setSearchParams(nextParams, { replace: true });
+        });
+    }
+  }, [searchParams, allExpenses]);
 
   // Open Expense Details dialog and fetch full record from GET /{company_slug}/expenses/{expense_id}
   const handleOpenViewExpense = async (expense: ExpenseItem) => {

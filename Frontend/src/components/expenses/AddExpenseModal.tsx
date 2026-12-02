@@ -580,7 +580,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       if (onExpenseUpdated) {
         onExpenseUpdated(updatedExpenseRecord);
       }
-      window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: updatedExpenseRecord } }));
+      window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: updatedExpenseRecord, action: 'updated' } }));
       setIsSubmitting(false);
       resetForm();
       onClose();
@@ -708,7 +708,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     }
 
     onExpenseCreated(newExpenseRecord);
-    window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: newExpenseRecord } }));
+    window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: newExpenseRecord, action: 'created' } }));
     setIsSubmitting(false);
     resetForm();
     onClose();

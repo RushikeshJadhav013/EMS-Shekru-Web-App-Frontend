@@ -411,7 +411,7 @@ export default function AddExpensePage() {
       // Add new pending expense to the top
       const updatedList = [newExpenseRecord, ...currentExpenses];
       localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(updatedList));
-      window.dispatchEvent(new Event('staffly_expenses_updated'));
+      window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: newExpenseRecord, action: 'created' } }));
 
       setIsSubmitting(false);
 

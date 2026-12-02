@@ -2921,6 +2921,11 @@ class ApiService {
     return this.request(slug ? `/${slug}${endpoint}` : endpoint);
   }
 
+  async getExpenseNotifications(slug?: string) {
+    const endpoint = "/expenses/notifications";
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+  }
+
   async markNotificationAsRead(type: string, notificationId: number) {
     let module = type;
     // Map internal types to backend module path prefixes (must match GET endpoints exactly)
@@ -2934,6 +2939,7 @@ class ApiService {
     if (type === 'salary') module = 'salary';
     if (type === 'attendance') module = 'attendance';
     if (type === 'hiring') module = 'hiring';
+    if (type === 'expenses' || type === 'expense') module = 'expenses';
 
     return this.request(`/${module}/notifications/${notificationId}/read`, {
       method: "PUT",
