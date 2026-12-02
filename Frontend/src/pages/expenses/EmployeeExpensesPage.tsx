@@ -1,7 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import ExpensesHeader from '@/components/expenses/ExpensesHeader';
-import { expensesService, ExpenseOut } from '@/services/expensesService';
+import {
+  expensesService,
+  ExpenseOut,
+  ExpenseDocumentResponse,
+  isDummyExpenseDocumentName,
+  sanitizeStoredExpenseRecords,
+  isExpenseOwnedByUser,
+  mergeApiExpensesWithStorage,
+  getDeletedExpenseIds,
+  recordDeletedExpenseId,
+  canApproveOrRejectExpense,
+  canPerformAdminExpenseAction,
+  resolveBackendExpenseId,
+  verifyExpenseHasSupportingDocument,
+  resolveExpenseDocumentForPreview,
+  canViewExpenseDocuments,
+} from '@/services/expensesService';
+import { apiService } from '@/lib/api';
 import { AddExpenseModal } from '@/components/expenses/AddExpenseModal';
 import {
   Wallet,
@@ -15,11 +32,20 @@ import {
   Trash2,
   User,
   ReceiptText,
+  Receipt,
+  ShieldCheck,
+  XCircle,
+  FileText,
+  Loader2,
+  ExternalLink,
+  Download,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { Pagination } from '@/components/ui/pagination';
 import {
   Table,
   TableBody,
@@ -58,99 +84,27 @@ import {
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 
-const sampleExpenses: ExpenseItem[] = [
-  {
-    id: 1,
-    date: '01 Sep 2026',
-    employee: 'Rahul Patil',
-    category: 'travel_conveyance',
-    description: 'Client meeting travel',
-    amount: 1250,
-    status: 'Approved',
-    paymentMethod: 'UPI',
-    receiptName: 'cab_receipt_01sep.pdf',
-  },
-  {
-    id: 2,
-    date: '03 Sep 2026',
-    employee: 'Amit Sharma',
-    category: 'food_refreshments',
-    description: 'Team lunch',
-    amount: 850,
-    status: 'Pending',
-    paymentMethod: 'Card',
-    receiptName: 'lunch_bill.jpg',
-  },
-  {
-    id: 3,
-    date: '05 Sep 2026',
-    employee: 'Priya Joshi',
-    category: 'office_supplies',
-    description: 'Office supplies purchase',
-    amount: 2400,
-    status: 'Approved',
-    paymentMethod: 'Cash',
-    receiptName: 'supplies_receipt.png',
-  },
-  {
-    id: 4,
-    date: '08 Sep 2026',
-    employee: 'Sagar More',
-    category: 'rent_maintenance',
-    description: 'Office rent & maintenance',
-    amount: 3200,
-    status: 'Pending',
-    paymentMethod: 'UPI',
-    receiptName: 'maintenance_bill.pdf',
-  },
-  {
-    id: 5,
-    date: '12 Sep 2026',
-    employee: 'Vikas Verma',
-    category: 'software_subscription',
-    description: 'Software subscription',
-    amount: 4500,
-    status: 'Approved',
-    paymentMethod: 'Bank Transfer',
-    receiptName: 'software_invoice.pdf',
-  },
-  {
-    id: 6,
-    date: '15 Sep 2026',
-    employee: 'Sneha Kulkarni',
-    category: 'internet_telephone',
-    description: 'Broadband bill',
-    amount: 850,
-    status: 'Approved',
-    paymentMethod: 'UPI',
-    receiptName: 'broadband_sep.pdf',
-  },
-  {
-    id: 7,
-    date: '18 Sep 2026',
-    employee: 'Rajesh Kumar',
-    category: 'client_meeting',
-    description: 'Client dinner meeting',
-    amount: 5200,
-    status: 'Rejected',
-    paymentMethod: 'Card',
-    receiptName: 'meeting_invoice.pdf',
-  },
-];
-
 const getStoredExpenses = (): ExpenseItem[] => {
   try {
     const saved = localStorage.getItem(EXPENSES_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        const { sanitized, changed } = sanitizeStoredExpenseRecords<ExpenseItem>(parsed);
+        if (changed) {
+          try {
+            localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(sanitized));
+          } catch {
+            // ignore write failure
+          }
+        }
+        return sanitized;
       }
     }
   } catch (err) {
     console.error('Failed to load expenses from localStorage:', err);
   }
-  return sampleExpenses;
+  return [];
 };
 
 export default function EmployeeExpensesPage() {
@@ -158,8 +112,84 @@ export default function EmployeeExpensesPage() {
   const { toast } = useToast();
 
   const userRole = (user?.role || '').toLowerCase();
+  const isHrApprover = canApproveOrRejectExpense(userRole) && !canPerformAdminExpenseAction(userRole);
   const isEmployeeRoleHidden = ['hr', 'manager', 'tl', 'team_lead', 'teamlead', 'employee', 'staff'].includes(userRole);
   const showEmployeeColumn = !isEmployeeRoleHidden;
+  const [activeTab, setActiveTab] = useState<'my' | 'approval'>('my');
+  const [processingApprovalId, setProcessingApprovalId] = useState<number | null>(null);
+  const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
+  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+  const [approvalDocsByExpenseId, setApprovalDocsByExpenseId] = useState<Record<number, ExpenseDocumentResponse[]>>({});
+  const [approvalDocStatusByExpenseId, setApprovalDocStatusByExpenseId] = useState<Record<number, 'loading' | 'loaded' | 'error'>>({});
+  const fetchedApprovalDocIdsRef = useRef<Set<number>>(new Set());
+  const [openingDocId, setOpeningDocId] = useState<number | string | null>(null);
+  const [previewDocument, setPreviewDocument] = useState<{
+    url: string;
+    name: string;
+    mimeType: string;
+    isPdf: boolean;
+    isImage: boolean;
+    revokeOnClose: boolean;
+  } | null>(null);
+
+  const closePreviewDocument = () => {
+    setPreviewDocument((prev) => {
+      if (prev?.revokeOnClose && prev.url) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+  };
+
+  // Opens an expense document only when user is authorized (Owner or HR approver) without bypassing backend 403
+  const handleOpenDocument = async (expenseItem: ExpenseItem | any) => {
+    if (!canViewExpenseDocuments(expenseItem, effectiveUser)) {
+      toast({
+        title: 'Access Restricted',
+        description: 'You are only authorized to view documents for your own expenses.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    const expenseId = Number(expenseItem?.id || expenseItem?.expense_id);
+    const cachedDocs = expenseId ? approvalDocsByExpenseId[expenseId] : undefined;
+    setOpeningDocId(expenseId || expenseItem?.receiptName || 'doc');
+
+    try {
+      const result = await resolveExpenseDocumentForPreview(expenseItem, effectiveUser, cachedDocs);
+      if (expenseId && Array.isArray(result.docs)) {
+        setApprovalDocsByExpenseId((prev) => ({ ...prev, [expenseId]: result.docs! }));
+        setApprovalDocStatusByExpenseId((prev) => ({ ...prev, [expenseId]: 'loaded' }));
+        fetchedApprovalDocIdsRef.current.add(expenseId);
+      }
+
+      if (result.status === 'not_found' || !result.preview) {
+        toast({
+          title: 'No Document Uploaded',
+          description: 'No receipt or invoice has been uploaded for this expense.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      if (!result.preview.isPdf && !result.preview.isImage) {
+        window.open(result.preview.url, '_blank');
+        return;
+      }
+
+      setPreviewDocument(result.preview);
+    } catch (err: any) {
+      console.error('EmployeeExpensesPage document view error:', err);
+      toast({
+        title: err?.status === 403 ? 'Access Restricted (403)' : 'Document Retrieval Error',
+        description: err?.message || 'Unable to open or preview document.',
+        variant: 'destructive',
+      });
+    } finally {
+      setOpeningDocId(null);
+    }
+  };
 
   // Full expenses list stored in shared storage key
   const [allExpenses, setAllExpenses] = useState<ExpenseItem[]>(getStoredExpenses);
@@ -174,12 +204,77 @@ export default function EmployeeExpensesPage() {
     }
   }, [allExpenses]);
 
-  // Fetch expenses from Backend API on mount
+  // Enriched employee code for the logged-in user (helps match cached Admin/HR records carrying EMP-codes)
+  const [resolvedUserEmployeeCode, setResolvedUserEmployeeCode] = useState<string>('');
+  const [apiDiagnostics, setApiDiagnostics] = useState<{
+    apiStatus?: number;
+    restricted?: boolean;
+    apiCount: number;
+    mergedCount: number;
+  }>({ apiCount: 0, mergedCount: 0 });
+
   useEffect(() => {
+    if (!user?.id || (user as any)?.employeeId || (user as any)?.employee_id) return;
+    let active = true;
+    apiService
+      .getEmployeeById(user.id)
+      .then((empData: any) => {
+        if (!active || !empData) return;
+        const code = empData.employee_id || empData.employeeId;
+        if (code) setResolvedUserEmployeeCode(String(code));
+      })
+      .catch(() => {
+        // Non-blocking: role may not have access to /employees/{id}
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const effectiveUser = React.useMemo(() => {
+    if (!user) return null;
+    if (!resolvedUserEmployeeCode || (user as any).employeeId || (user as any).employee_id) {
+      return user;
+    }
+    return {
+      ...user,
+      employeeId: resolvedUserEmployeeCode,
+    };
+  }, [user, resolvedUserEmployeeCode]);
+
+  // Fetch expenses from Backend API on mount / user change
+  useEffect(() => {
+    if (!effectiveUser) return;
+    let isMounted = true;
+
     const fetchApiExpenses = async () => {
       try {
-        const res = await expensesService.getExpenses({ limit: 100 });
-        if (res && Array.isArray(res.expenses) && res.expenses.length > 0) {
+        const res = await expensesService.getAllExpenses({ limit: 100 });
+        if (!isMounted) return;
+        const deletedIds = getDeletedExpenseIds();
+        const apiCount = Array.isArray(res?.expenses) ? res.expenses.length : 0;
+
+        // When backend returns 403 Forbidden for employee/non-admin roles, preserve existing cached records
+        if (res?.restricted) {
+          let mergedCount = 0;
+          setAllExpenses((prev) => {
+            const next = mergeApiExpensesWithStorage([], prev, {
+              deletedIds,
+              isRestricted: true,
+            });
+            mergedCount = next.length;
+            return next;
+          });
+          setApiDiagnostics({
+            apiStatus: res.statusCode ?? 403,
+            restricted: true,
+            apiCount: 0,
+            mergedCount,
+          });
+          return;
+        }
+
+        if (res && Array.isArray(res.expenses)) {
           const mapped: ExpenseItem[] = res.expenses.map((e: ExpenseOut) => {
             const d = new Date(e.expense_date);
             const formattedDate = !isNaN(d.getTime())
@@ -190,64 +285,106 @@ export default function EmployeeExpensesPage() {
             if (st === 'approved') statusCapitalized = 'Approved';
             else if (st === 'rejected') statusCapitalized = 'Rejected';
 
+            const ownerId = e.user_id ?? e.created_by ?? e.submitted_by ?? e.userId;
+            const ownerEmployeeId = e.employee_id ?? e.employeeId ?? undefined;
+            const ownerMatchesUser = isExpenseOwnedByUser(e, effectiveUser);
+            const resolvedOwnerName =
+              e.employee_name ||
+              e.user_name ||
+              (ownerMatchesUser ? effectiveUser?.name : undefined) ||
+              (ownerId ? `Employee #${ownerId}` : 'Staff Member');
+            const resolvedOwnerEmail =
+              e.employee_email ||
+              e.user_email ||
+              (ownerMatchesUser ? effectiveUser?.email : undefined);
+
+            const numericExpenseId = Number(e.expense_id ?? (e as any).id);
+            const currentSlug = localStorage.getItem('company_slug') || undefined;
+
             return {
-              id: e.expense_id,
-              employee: e.employee_name || e.user_name || (user?.name || 'Staff Member'),
+              id: numericExpenseId,
+              expense_id: numericExpenseId,
+              companySlug: currentSlug,
+              user_id: e.user_id,
+              employee_id: ownerEmployeeId,
+              created_by: e.created_by,
+              submitted_by: e.submitted_by,
+              employee: resolvedOwnerName,
               category: (e.category || 'miscellaneous') as any,
               description: e.description || '',
               amount: typeof e.amount === 'string' ? parseFloat(e.amount) || 0 : (e.amount || 0),
               date: formattedDate,
+              expenseDate: e.expense_date,
+              createdAt: e.created_at || e.expense_date,
               status: statusCapitalized,
               paymentMethod: e.payment_mode || 'UPI',
-              receiptName: e.invoice_number ? `invoice_${e.invoice_number}.pdf` : undefined,
+              receiptName: undefined,
               subCategory: e.sub_category,
               vendorName: e.client_name || undefined,
               costCenter: e.cost_center || undefined,
               projectClient: e.project_name || undefined,
               submittedBy: {
-                id: e.user_id,
-                name: e.employee_name || e.user_name || user?.name,
-                email: user?.email,
+                id: ownerId ?? ownerEmployeeId,
+                user_id: e.user_id,
+                employee_id: ownerEmployeeId,
+                name: resolvedOwnerName,
+                email: resolvedOwnerEmail,
+                role: e.employee_role || e.role || (ownerMatchesUser ? effectiveUser?.role : undefined),
               }
-            };
+            } as any;
           });
-          setAllExpenses(mapped);
+
+          let mergedCount = 0;
+          setAllExpenses((prev) => {
+            let currentStored: ExpenseItem[] = [];
+            try {
+              const raw = localStorage.getItem(EXPENSES_STORAGE_KEY);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (Array.isArray(parsed)) currentStored = parsed;
+              }
+            } catch {
+              currentStored = [];
+            }
+            const baseLocal = currentStored.length > 0 ? currentStored : prev;
+            const next = mergeApiExpensesWithStorage(mapped, baseLocal, {
+              deletedIds,
+              isRestricted: false,
+            });
+            mergedCount = next.length;
+            return next;
+          });
+
+          setApiDiagnostics({
+            apiStatus: res.statusCode ?? 200,
+            restricted: false,
+            apiCount,
+            mergedCount,
+          });
         }
-      } catch (err) {
-        console.debug('EmployeeExpensesPage API fetch info:', err);
+      } catch (err: any) {
+        if (import.meta.env.DEV) {
+          console.debug('[EmployeeExpenses] API fetch error:', {
+            status: err?.status,
+            role: userRole,
+          });
+        }
       }
     };
     fetchApiExpenses();
-  }, [user]);
 
-  // Logged in user identifiers
-  const currentUserName = user?.name?.trim() || '';
-  const currentUserEmail = user?.email?.trim() || '';
-  const currentUserId = user?.id ? String(user.id) : '';
+    return () => {
+      isMounted = false;
+    };
+  }, [effectiveUser, userRole]);
 
-  // Filter only the logged-in user's own expenses
-  // Handles employee name match, email prefix match, or submittedBy ID / email match
-  const userExpenses = allExpenses.filter((item) => {
-    if (!item) return false;
+  // Logged in user identifiers (kept non-empty for UI/form metadata)
+  const currentUserName = effectiveUser?.name?.trim() || '';
+  const currentUserEmail = effectiveUser?.email?.trim() || '';
+  const currentUserId = effectiveUser?.id ? String(effectiveUser.id) : '';
 
-    // Check if recorded by submittedBy object
-    const submittedBy = (item as any).submittedBy;
-    if (submittedBy) {
-      if (currentUserId && submittedBy.id && String(submittedBy.id) === currentUserId) return true;
-      if (currentUserEmail && submittedBy.email && submittedBy.email.toLowerCase() === currentUserEmail.toLowerCase()) return true;
-      if (currentUserName && submittedBy.name && submittedBy.name.toLowerCase() === currentUserName.toLowerCase()) return true;
-    }
-
-    // Direct employee field matching
-    const emp = (item.employee || '').toLowerCase().trim();
-    if (currentUserName && emp === currentUserName.toLowerCase()) return true;
-    if (currentUserEmail) {
-      const emailPrefix = currentUserEmail.split('@')[0].toLowerCase();
-      if (emp === emailPrefix || emp.includes(emailPrefix)) return true;
-    }
-
-    return false;
-  });
+  // Filter strictly to the logged-in user's own historical + new expenses
+  const userExpenses = allExpenses.filter((item) => isExpenseOwnedByUser(item, effectiveUser));
 
   // Filters state
   const [searchQuery, setSearchQuery] = useState('');
@@ -313,14 +450,6 @@ export default function EmployeeExpensesPage() {
 
   // Add Expense Dialog state
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
-  const [newExpense, setNewExpense] = useState({
-    employee: currentUserName || (currentUserEmail ? currentUserEmail.split('@')[0] : 'Employee'),
-    category: 'travel_conveyance' as ExpenseCategory,
-    description: '',
-    amount: '',
-    date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-    status: 'Pending' as 'Approved' | 'Pending' | 'Rejected',
-  });
 
   // Action dialog states
   const [viewExpense, setViewExpense] = useState<ExpenseItem | null>(null);
@@ -344,7 +473,7 @@ export default function EmployeeExpensesPage() {
         if (st === 'approved') statusCapitalized = 'Approved';
         else if (st === 'rejected') statusCapitalized = 'Rejected';
 
-        let resolvedVendorName = detailed.client_name || prev?.vendorName || expense.vendorName;
+        let resolvedVendorName = detailed.client_name || expense.vendorName;
         if (detailed.vendor_id && !resolvedVendorName) {
           try {
             const vData = await expensesService.getVendorById(detailed.vendor_id);
@@ -356,11 +485,15 @@ export default function EmployeeExpensesPage() {
           }
         }
 
-        let resolvedReceiptName = detailed.invoice_number ? `invoice_${detailed.invoice_number}.pdf` : (prev?.receiptName || expense.receiptName);
+        let resolvedReceiptName: string | undefined = undefined;
+        let resolvedDocuments: ExpenseDocumentResponse[] = [];
         try {
           const docs = await expensesService.getExpenseDocuments(detailed.expense_id);
-          if (Array.isArray(docs) && docs.length > 0 && docs[0]?.document_name) {
-            resolvedReceiptName = docs[0].document_name;
+          if (Array.isArray(docs) && docs.length > 0) {
+            resolvedDocuments = docs;
+            if (docs[0]?.document_name) {
+              resolvedReceiptName = docs[0].document_name;
+            }
           }
         } catch {
           // ignore doc lookup failure
@@ -377,6 +510,7 @@ export default function EmployeeExpensesPage() {
           status: statusCapitalized,
           paymentMethod: detailed.payment_mode || prev?.paymentMethod || expense.paymentMethod || 'UPI',
           receiptName: resolvedReceiptName,
+          documents: resolvedDocuments,
           subCategory: detailed.sub_category || prev?.subCategory || expense.subCategory,
           vendorName: resolvedVendorName,
           costCenter: detailed.cost_center || prev?.costCenter || expense.costCenter,
@@ -389,16 +523,6 @@ export default function EmployeeExpensesPage() {
       console.warn('EmployeeExpensesPage GET /expenses/{expense_id} warning:', err);
     }
   };
-
-  // Keep employee name updated if user profile loads after mount
-  useEffect(() => {
-    if (currentUserName) {
-      setNewExpense((prev) => ({
-        ...prev,
-        employee: currentUserName,
-      }));
-    }
-  }, [currentUserName]);
 
   // Safe Filter Logic for My Expenses
   const filteredUserExpenses = userExpenses.filter((item) => {
@@ -453,6 +577,29 @@ export default function EmployeeExpensesPage() {
     return matchesSearch && matchesCategory && matchesStatus && matchesDate;
   });
 
+  // Non-sensitive diagnostic visibility trace (only detailed in DEV mode)
+  useEffect(() => {
+    if (!effectiveUser || !import.meta.env.DEV) return;
+    console.debug('[EmployeeExpenses Diagnostics]', {
+      userId: effectiveUser.id,
+      employeeCode: (effectiveUser as any).employeeId || (effectiveUser as any).employee_id || null,
+      role: userRole,
+      apiStatus: apiDiagnostics.apiStatus ?? 'pending',
+      restricted: apiDiagnostics.restricted ?? null,
+      apiRecordCount: apiDiagnostics.apiCount,
+      totalMergedCount: allExpenses.length,
+      ownedRecordCount: userExpenses.length,
+      displayedRecordCount: filteredUserExpenses.length,
+    });
+  }, [
+    effectiveUser,
+    userRole,
+    apiDiagnostics,
+    allExpenses.length,
+    userExpenses.length,
+    filteredUserExpenses.length,
+  ]);
+
   // Calculate totals for logged-in user only
   const totalExpensesAmount = userExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const thisMonthStr = new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
@@ -466,57 +613,280 @@ export default function EmployeeExpensesPage() {
     .filter((item) => item.status === 'Approved')
     .reduce((acc, curr) => acc + (curr.amount || 0), 0);
 
-  // Add Expense submit
-  const handleAddExpenseSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newExpense.employee.trim() || !newExpense.description.trim() || !newExpense.amount || Number(newExpense.amount) <= 0) {
+  // HR Expense Approval derived lists (strictly scoped to Approve & Reject only)
+  const currentCompanySlug = typeof localStorage !== 'undefined' ? localStorage.getItem('company_slug') || '' : '';
+  const pendingApprovalRequests = isHrApprover
+    ? allExpenses.filter((item) => {
+        if (!item) return false;
+        const itemSlug = (item as any).companySlug;
+        if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
+        return (item.status || '').toLowerCase() === 'pending';
+      })
+    : [];
+  const pendingTotalPages = Math.ceil(pendingApprovalRequests.length / pendingItemsPerPage) || 1;
+  const paginatedPendingRequests = pendingApprovalRequests.slice(
+    (pendingCurrentPage - 1) * pendingItemsPerPage,
+    pendingCurrentPage * pendingItemsPerPage
+  );
+  const recentDecisionExpenses = isHrApprover
+    ? allExpenses.filter((item) => {
+        if (!item) return false;
+        const itemSlug = (item as any).companySlug;
+        if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
+        const st = (item.status || '').toLowerCase();
+        return st === 'approved' || st === 'rejected';
+      })
+    : [];
+
+  useEffect(() => {
+    if (pendingCurrentPage > pendingTotalPages) {
+      setPendingCurrentPage(Math.max(1, pendingTotalPages));
+    }
+  }, [pendingTotalPages, pendingCurrentPage]);
+
+  // Hydrate document metadata for HR pending approval cards
+  useEffect(() => {
+    if (!isHrApprover || activeTab !== 'approval') return;
+    const idsToFetch = paginatedPendingRequests
+      .map((req) => resolveBackendExpenseId(req))
+      .filter((id): id is number => id !== null && !fetchedApprovalDocIdsRef.current.has(id));
+
+    if (idsToFetch.length === 0) return;
+
+    idsToFetch.forEach((id) => fetchedApprovalDocIdsRef.current.add(id));
+    setApprovalDocStatusByExpenseId((prev) => {
+      const next = { ...prev };
+      idsToFetch.forEach((id) => {
+        next[id] = 'loading';
+      });
+      return next;
+    });
+
+    let active = true;
+    Promise.allSettled(
+      idsToFetch.map(async (id) => {
+        const docs = await expensesService.getExpenseDocuments(id, { throwOnError: true });
+        return { id, docs };
+      })
+    ).then((results) => {
+      if (!active) return;
+      const docsUpdates: Record<number, ExpenseDocumentResponse[]> = {};
+      const statusUpdates: Record<number, 'loading' | 'loaded' | 'error'> = {};
+      results.forEach((res, idx) => {
+        const id = idsToFetch[idx];
+        if (res.status === 'fulfilled') {
+          docsUpdates[id] = Array.isArray(res.value.docs) ? res.value.docs : [];
+          statusUpdates[id] = 'loaded';
+        } else {
+          statusUpdates[id] = 'error';
+        }
+      });
+      setApprovalDocsByExpenseId((prev) => ({ ...prev, ...docsUpdates }));
+      setApprovalDocStatusByExpenseId((prev) => ({ ...prev, ...statusUpdates }));
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isHrApprover, activeTab, paginatedPendingRequests]);
+
+  // HR Approve / Reject Handlers (strictly Approve & Reject permissions only)
+  const handleHrApprove = async (id: number) => {
+    if (!isHrApprover || !canApproveOrRejectExpense(effectiveUser?.role)) {
       toast({
-        title: 'Validation Error',
-        description: 'Please fill in all required fields.',
+        title: 'Permission Denied',
+        description: 'You do not have permission to approve expenses.',
         variant: 'destructive',
       });
       return;
     }
+    if (processingApprovalId === id) return;
+    setProcessingApprovalId(id);
 
-    const item: ExpenseItem = {
-      id: Date.now(),
-      employee: newExpense.employee,
-      category: newExpense.category,
-      description: newExpense.description,
-      amount: Number(newExpense.amount),
-      date: newExpense.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      status: 'Pending', // Employee submissions default to Pending
-      ...(user ? {
-        submittedBy: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-        }
-      } : {}),
-    };
+    try {
+      const targetExpense = allExpenses.find(
+        (e) => Number(e.id) === Number(id) || Number((e as any).expense_id) === Number(id)
+      );
+      if (!targetExpense) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'Expense record not found.',
+          variant: 'destructive',
+        });
+        return;
+      }
 
-    setAllExpenses([item, ...allExpenses]);
-    setIsAddDialogOpen(false);
-    setNewExpense({
-      employee: currentUserName || (currentUserEmail ? currentUserEmail.split('@')[0] : 'Employee'),
-      category: 'travel_conveyance',
-      description: '',
-      amount: '',
-      date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-      status: 'Pending',
-    });
+      const backendId = resolveBackendExpenseId(targetExpense) ?? resolveBackendExpenseId(id);
+      if (!backendId) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'This expense record does not have a valid server ID and cannot be approved.',
+          variant: 'destructive',
+        });
+        return;
+      }
 
-    toast({
-      title: 'Expense Added',
-      description: 'Your expense record has been successfully submitted.',
-    });
+      const docCheck = await verifyExpenseHasSupportingDocument(targetExpense);
+      if (docCheck.error) {
+        toast({
+          title: 'Document Verification Failed',
+          description: docCheck.error,
+          variant: 'destructive',
+        });
+        return;
+      }
+      if (!docCheck.hasReceipt) {
+        toast({
+          title: 'Supporting Document Required',
+          description:
+            'Approval cannot proceed until the required supporting document (receipt / bill) is attached by employee.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      const res = await expensesService.approveExpense(
+        backendId,
+        { approved_amount: Number(targetExpense.amount) },
+        effectiveUser?.role
+      );
+
+      const updatedExpense: ExpenseItem = {
+        ...targetExpense,
+        id: backendId,
+        status: 'Approved',
+        approvedAmount: (res as any)?.approved_amount ?? targetExpense.amount,
+      } as any;
+
+      setAllExpenses((prev) =>
+        prev.map((item) =>
+          Number(item.id) === Number(targetExpense.id) || Number(item.id) === backendId
+            ? updatedExpense
+            : item
+        )
+      );
+
+      toast({
+        title: 'Expense Approved',
+        description: `Expense request of ₹${Number(targetExpense.amount || 0).toLocaleString('en-IN')} for ${targetExpense.employee} has been approved.`,
+      });
+    } catch (err: any) {
+      console.error('HR approveExpense error:', err);
+      toast({
+        title: err?.status === 404 ? 'Expense Not Found' : 'Approval Failed',
+        description: err?.message || 'Failed to approve expense request.',
+        variant: 'destructive',
+      });
+    } finally {
+      setProcessingApprovalId(null);
+    }
   };
 
-  // Edit Expense submit
+  const handleHrReject = async (id: number) => {
+    if (!isHrApprover || !canApproveOrRejectExpense(effectiveUser?.role)) {
+      toast({
+        title: 'Permission Denied',
+        description: 'You do not have permission to reject expenses.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (processingApprovalId === id) return;
+    setProcessingApprovalId(id);
+
+    try {
+      const targetExpense = allExpenses.find(
+        (e) => Number(e.id) === Number(id) || Number((e as any).expense_id) === Number(id)
+      );
+      if (!targetExpense) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'Expense record not found.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      const backendId = resolveBackendExpenseId(targetExpense) ?? resolveBackendExpenseId(id);
+      if (!backendId) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'This expense record does not have a valid server ID and cannot be rejected.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      const docCheck = await verifyExpenseHasSupportingDocument(targetExpense);
+      if (docCheck.error) {
+        toast({
+          title: 'Document Verification Failed',
+          description: docCheck.error,
+          variant: 'destructive',
+        });
+        return;
+      }
+      if (!docCheck.hasReceipt) {
+        toast({
+          title: 'Supporting Document Required',
+          description:
+            'Rejection cannot proceed until the required supporting document is attached by employee.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      const res = await expensesService.rejectExpense(
+        backendId,
+        { rejection_reason: 'Rejected by HR' },
+        effectiveUser?.role
+      );
+
+      const updatedExpense: ExpenseItem = {
+        ...targetExpense,
+        id: backendId,
+        status: 'Rejected',
+        rejectionReason: (res as any)?.rejection_reason || 'Rejected by HR',
+      } as any;
+
+      setAllExpenses((prev) =>
+        prev.map((item) =>
+          Number(item.id) === Number(targetExpense.id) || Number(item.id) === backendId
+            ? updatedExpense
+            : item
+        )
+      );
+
+      toast({
+        title: 'Expense Rejected',
+        description: `Expense request of ₹${Number(targetExpense.amount || 0).toLocaleString('en-IN')} for ${targetExpense.employee} has been rejected.`,
+        variant: 'destructive',
+      });
+    } catch (err: any) {
+      console.error('HR rejectExpense error:', err);
+      toast({
+        title: err?.status === 404 ? 'Expense Not Found' : 'Rejection Failed',
+        description: err?.message || 'Failed to reject expense request.',
+        variant: 'destructive',
+      });
+    } finally {
+      setProcessingApprovalId(null);
+    }
+  };
+
+  // Edit Expense submit (scoped strictly to the logged-in user's own pending records)
   const handleUpdateExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editExpense) return;
+    if (!isExpenseOwnedByUser(editExpense, effectiveUser)) {
+      toast({
+        title: 'Permission Denied',
+        description: 'You can only edit your own pending expense requests.',
+        variant: 'destructive',
+      });
+      setEditExpense(null);
+      return;
+    }
 
     let updatedRecord: ExpenseItem = { ...editExpense };
 
@@ -595,10 +965,19 @@ export default function EmployeeExpensesPage() {
     });
   };
 
-  // Delete Expense confirm
+  // Delete Expense confirm (scoped strictly to the logged-in user's own pending records)
   const handleConfirmDelete = async () => {
     if (deleteExpenseId === null) return;
-    const target = allExpenses.find((e) => e.id === deleteExpenseId);
+    const target = allExpenses.find((e) => Number(e.id) === Number(deleteExpenseId));
+    if (target && !isExpenseOwnedByUser(target, effectiveUser)) {
+      toast({
+        title: 'Permission Denied',
+        description: 'You can only delete your own pending expense requests.',
+        variant: 'destructive',
+      });
+      setDeleteExpenseId(null);
+      return;
+    }
     if (target && target.status && target.status.toLowerCase() !== 'pending') {
       toast({
         title: 'Action Not Allowed',
@@ -612,6 +991,7 @@ export default function EmployeeExpensesPage() {
     setDeleteExpenseId(null);
 
     const removeLocally = () => {
+      recordDeletedExpenseId(idToDelete);
       setAllExpenses((prev) => prev.filter((item) => Number(item.id) !== idToDelete));
       try {
         const saved = localStorage.getItem(EXPENSES_STORAGE_KEY);
@@ -691,7 +1071,44 @@ export default function EmployeeExpensesPage() {
         onAddExpense={() => setIsAddDialogOpen(true)}
       />
 
+      {/* HR TAB SWITCHER (My Expenses vs Expense Approval - Approve/Reject ONLY) */}
+      {isHrApprover && (
+        <div className="w-full max-w-[540px] mx-auto min-h-[46px] bg-white dark:bg-slate-900 border border-[#111111] dark:border-slate-700 rounded-[20px] p-[4px] box-border flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('my')}
+            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${
+              activeTab === 'my'
+                ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+            }`}
+          >
+            <Wallet className={`w-4 h-4 stroke-[2] ${activeTab === 'my' ? 'text-white' : ''}`} />
+            <span>My Expenses</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('approval')}
+            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${
+              activeTab === 'approval'
+                ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+            }`}
+          >
+            <ShieldCheck className={`w-4 h-4 stroke-[2] ${activeTab === 'approval' ? 'text-white' : ''}`} />
+            <span>Expense Approval</span>
+            {pendingApprovalRequests.length > 0 && (
+              <span className="ml-1 px-2 py-0.5 text-[11px] font-extrabold rounded-full bg-amber-400 text-black">
+                {pendingApprovalRequests.length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
       {/* 2. TAB CONTENT AREA - MY EXPENSES */}
+      {(!isHrApprover || activeTab === 'my') && (
       <div className="bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[28px] md:rounded-[30px] p-6 md:p-8 shadow-none space-y-6">
         {/* Section Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -918,6 +1335,225 @@ export default function EmployeeExpensesPage() {
           </div>
         </div>
       </div>
+      )}
+
+      {/* 3. HR EXPENSE APPROVAL TAB (Approve & Reject ONLY; no Edit/Delete/Pay/Admin controls) */}
+      {isHrApprover && activeTab === 'approval' && (
+        <div className="bg-white dark:bg-slate-900 border-[1.5px] border-black dark:border-slate-700 rounded-[20px] p-6 md:p-8">
+          <h2 className="text-xl font-bold text-black dark:text-white mb-6">Expense Approval Requests</h2>
+
+          <div className="space-y-4">
+            {pendingApprovalRequests.length === 0 ? (
+              <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
+                <p className="font-semibold text-sm">No pending expense requests to review</p>
+              </div>
+            ) : (
+              paginatedPendingRequests.map((request) => {
+                const reqBackendId = resolveBackendExpenseId(request);
+                const backendDocs =
+                  (reqBackendId ? approvalDocsByExpenseId[reqBackendId] : undefined) ??
+                  (Array.isArray((request as any).documents) ? (request as any).documents : []);
+                const validDoc = backendDocs.find(
+                  (d: ExpenseDocumentResponse) =>
+                    d &&
+                    (Boolean(d.document_id) ||
+                      (d.document_name &&
+                        !isDummyExpenseDocumentName(d.document_name, (request as any).invoiceNumber)))
+                );
+                const docStatus = reqBackendId ? approvalDocStatusByExpenseId[reqBackendId] : undefined;
+                const localValidName =
+                  !reqBackendId &&
+                  request.receiptName &&
+                  !isDummyExpenseDocumentName(request.receiptName, (request as any).invoiceNumber)
+                    ? request.receiptName
+                    : undefined;
+                const displayDocName = validDoc?.document_name || localValidName;
+
+                return (
+                  <div
+                    key={request.id}
+                    className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 bg-white dark:bg-slate-900"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                      <div className="space-y-3 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
+                          <span className="text-[14px] font-black text-black dark:text-white">
+                            {request.employee}
+                          </span>
+                          <Badge
+                            variant="outline"
+                            className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                          >
+                            {(request as any).role || 'EMPLOYEE'}
+                          </Badge>
+                          <span className="text-[12px] font-bold text-black dark:text-white">
+                            {getCategoryLabel(request.category)}
+                          </span>
+                          <span className="text-[12px] text-black dark:text-white font-bold">
+                            ID: {(request as any).employeeId || request.id}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
+                          <div className="flex items-center gap-1">
+                            <FileText className="h-3 w-3 flex-shrink-0" />
+                            <span>{(request as any).department || 'General'}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Calendar className="h-3 w-3 flex-shrink-0" />
+                            <span>{request.date}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">
+                              ₹{Number(request.amount || 0).toLocaleString('en-IN')}
+                            </span>
+                          </div>
+                          {reqBackendId && docStatus === 'loading' && !displayDocName ? (
+                            <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <span>Checking document...</span>
+                            </div>
+                          ) : reqBackendId && docStatus === 'error' && !displayDocName ? (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDocument(request)}
+                              className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
+                            >
+                              <Receipt className="h-3 w-3 flex-shrink-0" />
+                              <span>Document Verification Blocked (Click to retry)</span>
+                            </button>
+                          ) : displayDocName ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenDocument({
+                                  ...request,
+                                  documents: validDoc ? backendDocs : (request as any).documents,
+                                  receiptName: displayDocName,
+                                })
+                              }
+                              className="flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] cursor-pointer hover:underline hover:opacity-80"
+                              title="Click to preview / open document"
+                            >
+                              {openingDocId === request.id ? (
+                                <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                              ) : (
+                                <Receipt className="h-3 w-3 flex-shrink-0" />
+                              )}
+                              <span className="truncate max-w-[180px]">{displayDocName}</span>
+                              <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
+                              <span className="text-rose-500 font-semibold">No Document Uploaded</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-sm">
+                          <div className="flex items-start gap-2">
+                            <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap">
+                              Reason:
+                            </span>
+                            <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2">
+                              {request.description}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      {/* ONLY Approve and Reject actions exposed to HR */}
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <Button
+                          size="sm"
+                          disabled={processingApprovalId === request.id}
+                          onClick={() => handleHrApprove(request.id)}
+                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                          <span className="whitespace-nowrap">
+                            {processingApprovalId === request.id ? 'Approving...' : 'Approve'}
+                          </span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={processingApprovalId === request.id}
+                          onClick={() => handleHrReject(request.id)}
+                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                        >
+                          <XCircle className="h-4 w-4 flex-shrink-0" />
+                          <span className="whitespace-nowrap">
+                            {processingApprovalId === request.id ? 'Rejecting...' : 'Reject'}
+                          </span>
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {pendingApprovalRequests.length > 0 && (
+            <div className="mt-6 px-1">
+              <Pagination
+                currentPage={pendingCurrentPage}
+                totalPages={pendingTotalPages}
+                totalItems={pendingApprovalRequests.length}
+                itemsPerPage={pendingItemsPerPage}
+                onPageChange={setPendingCurrentPage}
+                onItemsPerPageChange={setPendingItemsPerPage}
+                showItemsPerPage={true}
+                showEntriesInfo={true}
+              />
+            </div>
+          )}
+
+          {recentDecisionExpenses.length > 0 && (
+            <div className="pt-6 border-t mt-6">
+              <h3 className="text-[16px] font-black text-black dark:text-white mb-3">Recent Decisions</h3>
+              <div className="space-y-3">
+                {recentDecisionExpenses.slice(0, 10).map((expense) => (
+                  <div
+                    key={expense.id}
+                    className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 shadow-sm"
+                  >
+                    <div className="flex flex-col space-y-1.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee}</span>
+                        <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                          {(expense as any).role || 'EMPLOYEE'}
+                        </span>
+                        <span className="font-bold text-[14px] text-black dark:text-white">
+                          {getCategoryLabel(expense.category)}
+                        </span>
+                      </div>
+                      <div className="text-[13px] font-bold text-black dark:text-white">
+                        {expense.date} • {expense.description}
+                      </div>
+                      <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
+                        Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                    <div>
+                      {expense.status === 'Approved' ? (
+                        <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                          <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                          <span>Approved</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                          <XCircle className="w-4 h-4 stroke-[2.5]" />
+                          <span>Rejected</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* REUSED PROFESSIONAL ADD & EDIT EXPENSE MODAL */}
       <AddExpenseModal
@@ -959,23 +1595,40 @@ export default function EmployeeExpensesPage() {
               </div>
               <div className="flex justify-between border-b pb-2">
                 <span className="font-semibold text-gray-500">Amount</span>
-                <span className="font-bold text-black text-base">₹{viewExpense.amount.toLocaleString('en-IN')}</span>
+                <span className="font-bold text-black text-base">₹{Number(viewExpense.amount || 0).toLocaleString('en-IN')}</span>
               </div>
               <div className="flex justify-between border-b pb-2">
                 <span className="font-semibold text-gray-500">Status</span>
                 <span className="font-bold">{viewExpense.status}</span>
               </div>
-              {((viewExpense as any).receiptName || ((viewExpense as any).documents && (viewExpense as any).documents.length > 0)) && (
-                <div className="flex justify-between items-center border-b pb-2">
-                  <span className="font-semibold text-gray-500">Document / Receipt</span>
-                  <div className="flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold">
-                    <Receipt className="h-4 w-4 flex-shrink-0" />
-                    <span className="truncate max-w-[220px]" title={(viewExpense as any).receiptName || (viewExpense as any).documents?.[0]?.document_name}>
-                      {(viewExpense as any).receiptName || (viewExpense as any).documents?.[0]?.document_name || 'Attached Receipt'}
+              <div className="flex justify-between items-center border-b pb-2">
+                <span className="font-semibold text-gray-500">Document / Receipt</span>
+                {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
+                ((viewExpense as any).receiptName &&
+                  !isDummyExpenseDocumentName((viewExpense as any).receiptName, (viewExpense as any).invoiceNumber)) ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDocument(viewExpense)}
+                    className="flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all"
+                    title="Click to preview / open uploaded document"
+                  >
+                    {openingDocId === viewExpense.id ? (
+                      <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
+                    ) : (
+                      <Receipt className="h-4 w-4 flex-shrink-0" />
+                    )}
+                    <span className="truncate max-w-[200px]" title={(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}>
+                      {(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}
                     </span>
+                    <ExternalLink className="h-3 w-3 flex-shrink-0 opacity-70" />
+                  </button>
+                ) : (
+                  <div className="text-right">
+                    <span className="text-xs font-semibold text-rose-500 block">No Document Uploaded</span>
+                    <span className="text-[11px] text-gray-400 dark:text-gray-500 block">The employee has not uploaded any receipt or invoice.</span>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
               <div className="space-y-1 pt-1">
                 <span className="font-semibold text-gray-500">Description</span>
                 <p className="font-medium text-black bg-gray-50 p-2.5 rounded-lg border border-gray-200">{viewExpense.description}</p>
@@ -991,6 +1644,82 @@ export default function EmployeeExpensesPage() {
       )}
 
 
+
+      {/* DOCUMENT PREVIEW DIALOG (PDF & Image) */}
+      {previewDocument && (
+        <Dialog open={!!previewDocument} onOpenChange={(open) => !open && closePreviewDocument()}>
+          <DialogContent className="max-w-[95vw] md:max-w-4xl max-h-[90vh] flex flex-col border-2 border-black rounded-[24px] p-0 overflow-hidden bg-white dark:bg-slate-900">
+            <DialogHeader className="px-6 py-4 border-b-2 border-black dark:border-slate-800 flex flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileText className="h-5 w-5 text-[#4545E9] shrink-0" />
+                <DialogTitle className="text-base md:text-lg font-bold text-black dark:text-white truncate">
+                  {previewDocument.name}
+                </DialogTitle>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 pr-6">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => window.open(previewDocument.url, '_blank')}
+                  className="border-2 border-black rounded-[10px] font-bold text-xs gap-1.5"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open in Tab
+                </Button>
+                <a
+                  href={previewDocument.url}
+                  download={previewDocument.name}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#4545E9] hover:bg-[#3737D4] text-white font-bold text-xs rounded-[10px] border-2 border-black"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </a>
+              </div>
+            </DialogHeader>
+
+            <div className="flex-1 min-h-[60vh] max-h-[75vh] overflow-auto bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4">
+              {previewDocument.isPdf ? (
+                <iframe
+                  src={previewDocument.url}
+                  title={previewDocument.name}
+                  className="w-full h-[68vh] rounded-lg border border-slate-300 dark:border-slate-700 bg-white"
+                />
+              ) : previewDocument.isImage ? (
+                <img
+                  src={previewDocument.url}
+                  alt={previewDocument.name}
+                  className="max-w-full max-h-[68vh] object-contain rounded-lg border border-slate-300 dark:border-slate-700 shadow-sm"
+                />
+              ) : (
+                <div className="text-center space-y-2 p-6">
+                  <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Preview is unavailable for this file format ({previewDocument.mimeType}).
+                  </p>
+                  <a
+                    href={previewDocument.url}
+                    download={previewDocument.name}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#4545E9] text-white font-bold text-sm rounded-[12px] border-2 border-black"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download File
+                  </a>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="px-6 py-3 border-t border-gray-200 dark:border-slate-800">
+              <Button
+                type="button"
+                onClick={closePreviewDocument}
+                className="bg-black text-white font-bold rounded-[12px]"
+              >
+                Close Preview
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* DELETE CONFIRMATION ALERT DIALOG */}
       <AlertDialog open={deleteExpenseId !== null} onOpenChange={() => setDeleteExpenseId(null)}>

@@ -1,10 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { apiService } from '@/lib/api';
 import ExpensesHeader from '@/components/expenses/ExpensesHeader';
 import { AddExpenseModal } from '@/components/expenses/AddExpenseModal';
-import { expensesService, ExpenseOut, ExpenseDashboardCategory } from '@/services/expensesService';
+import {
+  expensesService,
+  ExpenseOut,
+  ExpenseDashboardCategory,
+  ExpenseDocumentResponse,
+  isDummyExpenseDocumentName,
+  sanitizeStoredExpenseRecords,
+  resolveBackendExpenseId,
+  verifyExpenseHasSupportingDocument,
+  resolveExpenseDocumentForPreview,
+} from '@/services/expensesService';
 import {
   Wallet,
   Calendar,
@@ -29,6 +39,7 @@ import {
   Building2,
   ExternalLink,
   Loader2,
+  Download,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -115,6 +126,7 @@ export interface ExpenseItem {
   title?: string;
   paymentMethod?: string;
   receiptName?: string;
+  documents?: ExpenseDocumentResponse[];
   createdAt?: string;
   expenseDate?: string;
   subCategory?: string | null;
@@ -288,86 +300,6 @@ export const getPastMonthsYMD = (monthsAgo: number): string => {
   return `${y}-${m}-${day}`;
 };
 
-const sampleExpenses: ExpenseItem[] = [
-  {
-    id: 1,
-    date: '01 Sep 2026',
-    employee: 'Rahul Patil',
-    category: 'travel_conveyance',
-    description: 'Client meeting travel',
-    amount: 1250,
-    status: 'Approved',
-    paymentMethod: 'UPI',
-    receiptName: 'cab_receipt_01sep.pdf',
-  },
-  {
-    id: 2,
-    date: '03 Sep 2026',
-    employee: 'Amit Sharma',
-    category: 'food_refreshments',
-    description: 'Team lunch',
-    amount: 850,
-    status: 'Pending',
-    paymentMethod: 'Card',
-    receiptName: 'lunch_bill.jpg',
-  },
-  {
-    id: 3,
-    date: '05 Sep 2026',
-    employee: 'Priya Joshi',
-    category: 'office_supplies',
-    description: 'Office supplies purchase',
-    amount: 2400,
-    status: 'Approved',
-    paymentMethod: 'Cash',
-    receiptName: 'supplies_receipt.png',
-  },
-  {
-    id: 4,
-    date: '08 Sep 2026',
-    employee: 'Sagar More',
-    category: 'rent_maintenance',
-    description: 'Office rent & maintenance',
-    amount: 3200,
-    status: 'Pending',
-    paymentMethod: 'UPI',
-    receiptName: 'maintenance_bill.pdf',
-  },
-  {
-    id: 5,
-    date: '12 Sep 2026',
-    employee: 'Vikas Verma',
-    category: 'software_subscription',
-    description: 'Software subscription',
-    amount: 4500,
-    status: 'Approved',
-    paymentMethod: 'Bank Transfer',
-    receiptName: 'software_invoice.pdf',
-  },
-  {
-    id: 6,
-    date: '15 Sep 2026',
-    employee: 'Sneha Kulkarni',
-    category: 'internet_telephone',
-    description: 'Broadband bill',
-    amount: 850,
-    status: 'Approved',
-    paymentMethod: 'UPI',
-    receiptName: 'broadband_sep.pdf',
-  },
-  {
-    id: 7,
-    date: '18 Sep 2026',
-    employee: 'Rajesh Kumar',
-    category: 'client_meeting',
-    description: 'Client dinner meeting',
-    amount: 5200,
-    status: 'Rejected',
-    paymentMethod: 'Card',
-    receiptName: 'meeting_invoice.pdf',
-  },
-];
-
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 const DELETED_EXPENSES_KEY = 'staffly_deleted_expenses_ids';
 
@@ -403,7 +335,16 @@ const getInitialExpenses = (): ExpenseItem[] => {
       const parsed = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
         const deletedIds = getDeletedExpenseIds();
-        return parsed.filter((item) => item && !deletedIds.has(Number(item.id)));
+        const filtered = parsed.filter((item) => item && !deletedIds.has(Number(item.id)));
+        const { sanitized, changed } = sanitizeStoredExpenseRecords<ExpenseItem>(filtered);
+        if (changed) {
+          try {
+            localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(sanitized));
+          } catch {
+            // ignore write error
+          }
+        }
+        return sanitized;
       }
     }
   } catch (err) {
@@ -416,7 +357,9 @@ export default function ExpensesPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const { addNotification } = useNotifications();
-  const [employeesMap, setEmployeesMap] = useState<Record<string, { name: string; role?: string; department?: string }>>({});
+  const [employeesMap, setEmployeesMap] = useState<
+    Record<string, { name: string; role?: string; department?: string; employeeCode?: string; userId?: string | number; email?: string }>
+  >({});
 
   const userRole = (user?.role || '').toLowerCase();
   const isAdmin = userRole === 'admin';
@@ -442,7 +385,7 @@ export default function ExpensesPage() {
         }
 
         if (Array.isArray(data) && isMounted) {
-          const map: Record<string, { name: string; role?: string; department?: string; employeeCode?: string }> = {};
+          const map: Record<string, { name: string; role?: string; department?: string; employeeCode?: string; userId?: string | number; email?: string }> = {};
           data.forEach((emp: any) => {
             if (!emp) return;
             const name =
@@ -454,6 +397,8 @@ export default function ExpensesPage() {
             const role = emp.role || '';
             const department = emp.department || emp.designation || '';
             const employeeCode = emp.employee_id || emp.employeeId || '';
+            const resolvedUserId = emp.user_id ?? emp.userId ?? emp.id;
+            const email = emp.email ? String(emp.email).toLowerCase().trim() : undefined;
 
             const candidateKeys: (string | number | undefined)[] = [
               emp.user_id,
@@ -461,12 +406,12 @@ export default function ExpensesPage() {
               emp.id,
               emp.employee_id,
               emp.employeeId,
-              emp.email ? String(emp.email).toLowerCase().trim() : undefined,
+              email,
             ];
 
             candidateKeys.forEach((k) => {
               if (k !== undefined && k !== null && k !== '') {
-                map[String(k).trim()] = { name, role, department, employeeCode };
+                map[String(k).trim()] = { name, role, department, employeeCode, userId: resolvedUserId, email };
               }
             });
           });
@@ -486,7 +431,7 @@ export default function ExpensesPage() {
   const resolveRequesterDetails = (
     apiItem?: Partial<ExpenseOut>,
     localItem?: Partial<ExpenseItem> & { submittedBy?: any; employee?: string; title?: string }
-  ): { name: string; role?: string; department?: string; code?: string } => {
+  ): { name: string; role?: string; department?: string; code?: string; userId?: string | number; email?: string } => {
     // 1. Direct API response fields check (fastest, avoids lookup if backend provides employee name)
     const directApiName =
       apiItem?.employee_name ||
@@ -509,7 +454,9 @@ export default function ExpensesPage() {
         name: directApiName.trim(),
         role: match?.role || (apiItem as any)?.role,
         department: match?.department || (apiItem as any)?.department,
-        code: match?.employeeCode,
+        code: match?.employeeCode || (apiItem?.employee_id ? String(apiItem.employee_id) : undefined),
+        userId: match?.userId ?? apiItem?.user_id ?? (apiItem as any)?.userId,
+        email: match?.email || apiItem?.employee_email || apiItem?.user_email || undefined,
       };
     }
 
@@ -520,6 +467,9 @@ export default function ExpensesPage() {
         name: localName.trim(),
         role: (localItem as any)?.role || localItem?.submittedBy?.role,
         department: (localItem as any)?.department,
+        userId: localItem?.submittedBy?.user_id ?? localItem?.submittedBy?.id ?? (localItem as any)?.user_id,
+        email: localItem?.submittedBy?.email,
+        code: localItem?.submittedBy?.employee_id || localItem?.employeeId,
       };
     }
 
@@ -545,6 +495,8 @@ export default function ExpensesPage() {
             role: match.role,
             department: match.department,
             code: match.employeeCode,
+            userId: match.userId ?? apiItem?.user_id,
+            email: match.email,
           };
         }
       }
@@ -552,13 +504,19 @@ export default function ExpensesPage() {
 
     // 4. Return existing local name if available
     if (localName && typeof localName === 'string' && localName.trim()) {
-      return { name: localName.trim(), role: (localItem as any)?.role };
+      return {
+        name: localName.trim(),
+        role: (localItem as any)?.role,
+        userId: localItem?.submittedBy?.user_id ?? localItem?.submittedBy?.id ?? (localItem as any)?.user_id,
+        email: localItem?.submittedBy?.email,
+      };
     }
 
     // 5. User ID placeholder fallback
     const fallbackId = apiItem?.user_id || (localItem as any)?.employeeId || localItem?.submittedBy?.id;
     return {
       name: fallbackId ? `Employee #${fallbackId}` : 'Staff Member',
+      userId: apiItem?.user_id ?? (apiItem as any)?.created_by ?? localItem?.submittedBy?.id,
     };
   };
 
@@ -579,43 +537,102 @@ export default function ExpensesPage() {
     return typeof item.id === 'number' ? item.id : 0;
   };
   // Helper function to merge API and local expense records without losing requester names
-  const mergeExpenseRecords = (apiRecords: ExpenseItem[], localRecords: ExpenseItem[]): ExpenseItem[] => {
+  const mergeExpenseRecords = (
+    apiRecords: ExpenseItem[],
+    localRecords: ExpenseItem[],
+    options?: { authoritativeApi?: boolean }
+  ): ExpenseItem[] => {
     const mergedMap = new Map<number, ExpenseItem>();
     const deletedIds = getDeletedExpenseIds();
+    const currentSlug = localStorage.getItem('company_slug') || '';
+    const { sanitized: cleanLocalRecords } = sanitizeStoredExpenseRecords<ExpenseItem>(localRecords || []);
 
     // Add all API records directly (server source of truth), skipping permanently deleted records
     apiRecords.forEach((item) => {
-      if (item && item.id && !deletedIds.has(Number(item.id))) {
-        mergedMap.set(item.id, item);
+      const numericId = Number((item as any)?.expense_id ?? item?.id);
+      if (item && Number.isFinite(numericId) && numericId > 0 && !deletedIds.has(numericId)) {
+        mergedMap.set(numericId, { ...item, id: numericId });
       }
     });
-    // Only include local records if they have not been explicitly deleted
-    localRecords.forEach((localItem) => {
-      if (!localItem || !localItem.id || deletedIds.has(Number(localItem.id))) return;
-      if (mergedMap.has(localItem.id)) {
-        const existing = mergedMap.get(localItem.id)!;
+    // Only include local records belonging to the current company that have not been explicitly deleted
+    cleanLocalRecords.forEach((localItem) => {
+      if (!localItem) return;
+      const numericId = Number((localItem as any).expense_id ?? localItem.id);
+      if (!Number.isFinite(numericId) || deletedIds.has(numericId)) return;
+
+      const localSlug = (localItem as any).companySlug;
+      if (localSlug && currentSlug && localSlug !== currentSlug) return;
+
+      if (mergedMap.has(numericId)) {
+        const existing = mergedMap.get(numericId)!;
         const resolved = resolveRequesterDetails(undefined, localItem);
-        mergedMap.set(localItem.id, {
+        const existingInv = existing.invoiceNumber ?? (existing as any).invoice_number;
+        const localInv = localItem.invoiceNumber ?? (localItem as any).invoice_number;
+        const safeExistingReceipt =
+          existing.receiptName && !isDummyExpenseDocumentName(existing.receiptName, existingInv)
+            ? existing.receiptName
+            : undefined;
+        const safeLocalDocs = Array.isArray(localItem.documents) && localItem.documents.length > 0
+          ? localItem.documents
+          : undefined;
+        const safeLocalReceipt =
+          (safeLocalDocs && localItem.receiptName) ||
+          (localItem.receiptName && !isDummyExpenseDocumentName(localItem.receiptName, localInv))
+            ? localItem.receiptName
+            : undefined;
+
+        const preservedSubmittedBy =
+          (existing as any).submittedBy || (localItem as any).submittedBy
+            ? {
+                ...((localItem as any).submittedBy || {}),
+                ...((existing as any).submittedBy || {}),
+                id: (existing as any).submittedBy?.id ?? (localItem as any).submittedBy?.id ?? (existing as any).user_id ?? (localItem as any).user_id,
+                user_id: (existing as any).submittedBy?.user_id ?? (localItem as any).submittedBy?.user_id ?? (existing as any).user_id ?? (localItem as any).user_id,
+                employee_id: (existing as any).submittedBy?.employee_id ?? (localItem as any).submittedBy?.employee_id ?? (existing as any).employee_id ?? (localItem as any).employee_id,
+                name: (existing as any).submittedBy?.name || (localItem as any).submittedBy?.name || resolved.name || existing.employee,
+                email: (existing as any).submittedBy?.email || (localItem as any).submittedBy?.email || resolved.email,
+                role: (existing as any).submittedBy?.role || (localItem as any).submittedBy?.role || resolved.role,
+              }
+            : undefined;
+
+        mergedMap.set(numericId, {
           ...existing,
+          id: numericId,
           employee: resolved.name || existing.employee,
+          user_id: (existing as any).user_id ?? (localItem as any).user_id,
+          employee_id: (existing as any).employee_id ?? (localItem as any).employee_id,
+          created_by: (existing as any).created_by ?? (localItem as any).created_by,
+          submitted_by: (existing as any).submitted_by ?? (localItem as any).submitted_by,
+          employeeId: existing.employeeId || localItem.employeeId,
+          submittedBy: preservedSubmittedBy,
+          companySlug: (existing as any).companySlug || localSlug || currentSlug || undefined,
           role: (resolved.role || (existing as any).role || (localItem as any).role)?.toUpperCase(),
           department: resolved.department || (existing as any).department || (localItem as any).department,
-          receiptName: existing.receiptName || localItem.receiptName,
+          // Never let stale localStorage overwrite backend documents; only carry validated non-dummy metadata
+          documents: existing.documents && existing.documents.length > 0 ? existing.documents : safeLocalDocs,
+          receiptName: safeExistingReceipt || safeLocalReceipt,
           title: existing.title || localItem.title,
           createdAt: existing.createdAt || localItem.createdAt || (localItem as any).createdAt || existing.expenseDate || localItem.date,
           expenseDate: existing.expenseDate || (localItem as any).expenseDate || localItem.date,
-        });
+        } as any);
       } else {
-        // When local record was created or pending sync and not in API records
+        // When Admin fetched authoritative backend records, skip stale/local-only Pending IDs absent on server to avoid 404 "Expense Not Found"
+        if (options?.authoritativeApi && (numericId > 1_000_000_000_000 || (localItem.status || '').toLowerCase() === 'pending')) {
+          return;
+        }
+        // When local record was cached and not in API records
         const resolved = resolveRequesterDetails(undefined, localItem);
-        mergedMap.set(localItem.id, {
+        mergedMap.set(numericId, {
           ...localItem,
+          id: numericId,
           employee: resolved.name || localItem.employee,
+          user_id: (localItem as any).user_id ?? resolved.userId,
+          employee_id: (localItem as any).employee_id ?? resolved.code,
           role: (resolved.role || (localItem as any).role)?.toUpperCase(),
           department: resolved.department || (localItem as any).department,
           createdAt: (localItem as any).createdAt || localItem.date,
           expenseDate: (localItem as any).expenseDate || localItem.date,
-        });
+        } as any);
       }
     });
     const allMerged = Array.from(mergedMap.values());
@@ -626,46 +643,69 @@ export default function ExpensesPage() {
   useEffect(() => {
     const fetchApiExpenses = async () => {
       try {
-        const res = await expensesService.getExpenses({ limit: 100 });
+        const res = await expensesService.getAllExpenses({ limit: 100 });
         if (res && Array.isArray(res.expenses)) {
-          const mapped: ExpenseItem[] = res.expenses.map((e: ExpenseOut) => {
-            const d = new Date(e.expense_date);
-            const formattedDate = !isNaN(d.getTime())
-              ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-              : e.expense_date;
-            let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
-            const st = (e.status || '').toLowerCase();
-            if (st === 'approved') statusCapitalized = 'Approved';
-            else if (st === 'rejected') statusCapitalized = 'Rejected';
+          const currentSlug = localStorage.getItem('company_slug') || undefined;
+          const mapped: ExpenseItem[] = res.expenses
+            .map((e: ExpenseOut) => {
+              const numericExpenseId = Number(e.expense_id ?? (e as any).id);
+              if (!Number.isFinite(numericExpenseId) || numericExpenseId <= 0) return null;
 
-            const resolved = resolveRequesterDetails(e, undefined);
+              const d = new Date(e.expense_date);
+              const formattedDate = !isNaN(d.getTime())
+                ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+                : e.expense_date;
+              let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
+              const st = (e.status || '').toLowerCase();
+              if (st === 'approved') statusCapitalized = 'Approved';
+              else if (st === 'rejected') statusCapitalized = 'Rejected';
 
-            return {
-              id: e.expense_id,
-              employee: resolved.name,
-              category: (e.category || 'miscellaneous') as any,
-              description: e.description || '',
-              amount: typeof e.amount === 'string' ? parseFloat(e.amount) || 0 : (e.amount || 0),
-              date: formattedDate,
-              status: statusCapitalized,
-              paymentMethod: e.payment_mode || 'UPI',
-              receiptName: e.invoice_number ? `invoice_${e.invoice_number}.pdf` : undefined,
-              subCategory: e.sub_category,
-              vendorId: e.vendor_id || undefined,
-              vendorName: e.client_name || undefined,
-              invoiceNumber: e.invoice_number || undefined,
-              invoiceDate: e.invoice_date || undefined,
-              gstNumber: e.gst_number || undefined,
-              gstAmount: e.gst_amount || undefined,
-              costCenter: e.cost_center || undefined,
-              projectClient: e.project_name || undefined,
-              role: resolved.role ? resolved.role.toUpperCase() : undefined,
-              department: resolved.department || undefined,
-              employeeId: resolved.code || (e.user_id ? String(e.user_id) : undefined),
-              createdAt: e.created_at || e.expense_date,
-              expenseDate: e.expense_date,
-            } as any;
-          });
+              const resolved = resolveRequesterDetails(e, undefined);
+              const resolvedUserId = e.user_id ?? e.created_by ?? e.submitted_by ?? e.userId ?? resolved.userId;
+              const resolvedEmpCode = e.employee_id ?? e.employeeId ?? resolved.code;
+              const resolvedEmail = e.employee_email || e.user_email || resolved.email;
+
+              return {
+                id: numericExpenseId,
+                expense_id: numericExpenseId,
+                companySlug: currentSlug,
+                user_id: resolvedUserId,
+                employee_id: resolvedEmpCode,
+                created_by: e.created_by,
+                submitted_by: e.submitted_by,
+                employee: resolved.name,
+                category: (e.category || 'miscellaneous') as any,
+                description: e.description || '',
+                amount: typeof e.amount === 'string' ? parseFloat(e.amount) || 0 : (e.amount || 0),
+                date: formattedDate,
+                status: statusCapitalized,
+                paymentMethod: e.payment_mode || 'UPI',
+                receiptName: undefined,
+                subCategory: e.sub_category,
+                vendorId: e.vendor_id || undefined,
+                vendorName: e.client_name || undefined,
+                invoiceNumber: e.invoice_number || undefined,
+                invoiceDate: e.invoice_date || undefined,
+                gstNumber: e.gst_number || undefined,
+                gstAmount: e.gst_amount || undefined,
+                costCenter: e.cost_center || undefined,
+                projectClient: e.project_name || undefined,
+                role: resolved.role ? resolved.role.toUpperCase() : undefined,
+                department: resolved.department || undefined,
+                employeeId: resolvedEmpCode ? String(resolvedEmpCode) : (resolvedUserId ? String(resolvedUserId) : undefined),
+                submittedBy: {
+                  id: resolvedUserId ?? resolvedEmpCode,
+                  user_id: resolvedUserId,
+                  employee_id: resolvedEmpCode,
+                  name: resolved.name,
+                  email: resolvedEmail,
+                  role: resolved.role,
+                },
+                createdAt: e.created_at || e.expense_date,
+                expenseDate: e.expense_date,
+              } as any;
+            })
+            .filter(Boolean) as ExpenseItem[];
 
           let storedExpenses: ExpenseItem[] = [];
           try {
@@ -678,7 +718,9 @@ export default function ExpensesPage() {
             // ignore
           }
 
-          const merged = mergeExpenseRecords(mapped, storedExpenses);
+          const merged = mergeExpenseRecords(mapped, storedExpenses, {
+            authoritativeApi: !res.restricted,
+          });
           setExpenses(merged);
           try {
             localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(merged));
@@ -926,16 +968,82 @@ export default function ExpensesPage() {
     return true;
   });
 
-  // Add Expense Dialog state
+  // Add Expense Dialog state (uses shared AddExpenseModal)
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
-  const [newExpense, setNewExpense] = useState({
-    employee: '',
-    category: 'travel_conveyance' as ExpenseCategory,
-    description: '',
-    amount: '',
-    date: '01 Sep 2026',
-    status: 'Pending' as 'Approved' | 'Pending' | 'Rejected',
-  });
+
+  // Backend document metadata cache by expense_id for Admin Approval list & previews
+  const [documentsByExpenseId, setDocumentsByExpenseId] = useState<Record<number, ExpenseDocumentResponse[]>>({});
+  const [docLoadStatusByExpenseId, setDocLoadStatusByExpenseId] = useState<Record<number, 'loading' | 'loaded' | 'error'>>({});
+  const fetchedDocExpenseIdsRef = useRef<Set<number>>(new Set());
+
+  // Embedded Admin Document Preview Modal state (PDF & Image)
+  const [previewDocument, setPreviewDocument] = useState<{
+    url: string;
+    name: string;
+    mimeType: string;
+    isPdf: boolean;
+    isImage: boolean;
+    revokeOnClose: boolean;
+  } | null>(null);
+
+  const closePreviewDocument = () => {
+    setPreviewDocument((prev) => {
+      if (prev?.revokeOnClose && prev.url) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return null;
+    });
+  };
+
+  // Hydrate authentic document metadata from backend for visible pending approval requests
+  useEffect(() => {
+    if (!isAdmin || activeTab !== 'approval') return;
+    const idsToFetch = paginatedPendingRequests
+      .map((req) => Number(req.id))
+      .filter((id) => id > 0 && id < 1_000_000_000_000 && !fetchedDocExpenseIdsRef.current.has(id));
+
+    if (idsToFetch.length === 0) return;
+
+    idsToFetch.forEach((id) => fetchedDocExpenseIdsRef.current.add(id));
+    setDocLoadStatusByExpenseId((prev) => {
+      const next = { ...prev };
+      idsToFetch.forEach((id) => {
+        next[id] = 'loading';
+      });
+      return next;
+    });
+
+    let isMounted = true;
+    Promise.allSettled(
+      idsToFetch.map(async (id) => {
+        const docs = await expensesService.getExpenseDocuments(id, { throwOnError: true });
+        return { id, docs };
+      })
+    ).then((results) => {
+      if (!isMounted) return;
+      const docsUpdates: Record<number, ExpenseDocumentResponse[]> = {};
+      const statusUpdates: Record<number, 'loading' | 'loaded' | 'error'> = {};
+
+      results.forEach((res, idx) => {
+        const id = idsToFetch[idx];
+        if (res.status === 'fulfilled') {
+          docsUpdates[id] = Array.isArray(res.value.docs) ? res.value.docs : [];
+          statusUpdates[id] = 'loaded';
+        } else {
+          statusUpdates[id] = 'error';
+        }
+      });
+
+      if (Object.keys(docsUpdates).length > 0) {
+        setDocumentsByExpenseId((prev) => ({ ...prev, ...docsUpdates }));
+      }
+      setDocLoadStatusByExpenseId((prev) => ({ ...prev, ...statusUpdates }));
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isAdmin, activeTab, paginatedPendingRequests]);
 
   // Action dialog states
   const [viewExpense, setViewExpense] = useState<ExpenseItem | null>(null);
@@ -963,7 +1071,7 @@ export default function ExpensesPage() {
 
         const resolved = resolveRequesterDetails(detailed, expense);
 
-        let resolvedVendorName = detailed.client_name || prev?.vendorName || expense.vendorName;
+        let resolvedVendorName = detailed.client_name || expense.vendorName;
         if (detailed.vendor_id && !resolvedVendorName) {
           try {
             const vData = await expensesService.getVendorById(detailed.vendor_id);
@@ -975,18 +1083,31 @@ export default function ExpensesPage() {
           }
         }
 
-        let resolvedReceiptName = detailed.invoice_number ? `invoice_${detailed.invoice_number}.pdf` : (prev?.receiptName || expense.receiptName);
-        let resolvedDocuments: any[] = [];
+        let resolvedReceiptName: string | undefined = undefined;
+        let resolvedDocuments: ExpenseDocumentResponse[] = [];
         try {
-          const docs = await expensesService.getExpenseDocuments(detailed.expense_id);
-          if (Array.isArray(docs) && docs.length > 0) {
+          const docs = await expensesService.getExpenseDocuments(detailed.expense_id, {
+            throwOnError: true,
+          });
+          if (Array.isArray(docs)) {
             resolvedDocuments = docs;
-            if (docs[0]?.document_name) {
+            setDocumentsByExpenseId((prev) => ({ ...prev, [detailed.expense_id]: docs }));
+            setDocLoadStatusByExpenseId((prev) => ({ ...prev, [detailed.expense_id]: 'loaded' }));
+            fetchedDocExpenseIdsRef.current.add(detailed.expense_id);
+            if (docs.length > 0 && docs[0]?.document_name) {
               resolvedReceiptName = docs[0].document_name;
             }
           }
         } catch {
-          // ignore doc lookup failure
+          // If backend doc fetch fails, do not fabricate a fallback name
+        }
+        if (
+          !resolvedReceiptName &&
+          resolvedDocuments.length === 0 &&
+          expense.receiptName &&
+          !isDummyExpenseDocumentName(expense.receiptName, detailed.invoice_number)
+        ) {
+          resolvedReceiptName = expense.receiptName;
         }
 
         setViewExpense((prev) => ({
@@ -1027,72 +1148,40 @@ export default function ExpensesPage() {
   // State to track opening / downloading receipt document
   const [openingDocId, setOpeningDocId] = useState<number | string | null>(null);
 
-  // Document viewing / downloading for Admin only
+  // Document viewing / downloading for Admin (reusing shared service verification & binary validation)
   const handleOpenDocument = async (expenseItem: ExpenseItem | any) => {
-    if (!isAdmin) {
-      toast({
-        title: 'Access Restricted',
-        description: 'Only Admin has permission to view or download expense documents.',
-        variant: 'destructive',
-      });
-      return;
-    }
+    const expenseId = Number(expenseItem?.id || expenseItem?.expense_id);
+    const cachedDocs = expenseId ? documentsByExpenseId[expenseId] : undefined;
+    setOpeningDocId(expenseId || expenseItem?.receiptName || 'doc');
 
-    const expenseId = expenseItem?.id || expenseItem?.expense_id;
-    const docName = expenseItem?.receiptName || expenseItem?.documents?.[0]?.document_name || 'receipt.pdf';
-    const documentId = expenseItem?.documents?.[0]?.document_id;
-
-    setOpeningDocId(expenseId || docName);
     try {
-      // 1. Try downloading the authentic binary via backend download endpoint
-      if (expenseId && expenseId < 1_000_000_000_000) {
-        try {
-          const blob = await expensesService.downloadExpenseDocument(Number(expenseId), documentId ? Number(documentId) : undefined);
-          if (blob && blob.size > 0) {
-            const objectUrl = URL.createObjectURL(blob);
-            const win = window.open(objectUrl, '_blank');
-            setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
-            if (!win) {
-              const link = document.createElement('a');
-              link.href = objectUrl;
-              link.download = docName;
-              document.body.appendChild(link);
-              link.click();
-              document.body.removeChild(link);
-            }
-            return;
-          }
-        } catch (apiErr) {
-          console.warn('API document download attempt fallback:', apiErr);
-        }
+      const result = await resolveExpenseDocumentForPreview(expenseItem, user, cachedDocs);
+      if (expenseId && Array.isArray(result.docs)) {
+        setDocumentsByExpenseId((prev) => ({ ...prev, [expenseId]: result.docs! }));
+        setDocLoadStatusByExpenseId((prev) => ({ ...prev, [expenseId]: 'loaded' }));
+        fetchedDocExpenseIdsRef.current.add(expenseId);
       }
 
-      // 2. Direct document/file URL preview if available
-      const directUrl = expenseItem?.file_url || expenseItem?.receiptUrl || expenseItem?.documents?.[0]?.file_url;
-      if (directUrl && typeof directUrl === 'string' && (directUrl.startsWith('http') || directUrl.startsWith('blob:'))) {
-        window.open(directUrl, '_blank');
+      if (result.status === 'not_found' || !result.preview) {
+        toast({
+          title: 'No Document Uploaded',
+          description: 'The employee has not uploaded any receipt or invoice for this expense.',
+          variant: 'destructive',
+        });
         return;
       }
 
-      // 3. Fallback: Display preview / download invoice certificate
-      const dummyContent = `RECEIPT / INVOICE PREVIEW\n\nDocument: ${docName}\nExpense ID: #${expenseId || 'N/A'}\nEmployee: ${expenseItem?.employee || 'N/A'}\nAmount: ₹${Number(expenseItem?.amount || 0).toLocaleString('en-IN')}\nDate: ${expenseItem?.date || 'N/A'}\nCategory: ${getCategoryLabel(expenseItem?.category)}\nStatus: ${expenseItem?.status || 'N/A'}\nDescription: ${expenseItem?.description || 'N/A'}\n\n[Verified by Staffly Administration]`;
-      const fallbackBlob = new Blob([dummyContent], { type: 'text/plain;charset=utf-8' });
-      const fallbackUrl = URL.createObjectURL(fallbackBlob);
-      const fallbackWin = window.open(fallbackUrl, '_blank');
-      setTimeout(() => URL.revokeObjectURL(fallbackUrl), 60000);
-      if (!fallbackWin) {
-        const link = document.createElement('a');
-        link.href = fallbackUrl;
-        link.download = docName.endsWith('.pdf') ? docName.replace('.pdf', '.txt') : `${docName}.txt`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+      if (!result.preview.isPdf && !result.preview.isImage) {
+        window.open(result.preview.url, '_blank');
+        return;
       }
+
+      setPreviewDocument(result.preview);
     } catch (err: any) {
       console.error('Error opening document:', err);
       toast({
-        title: 'Document Error',
-        description: 'Unable to open or download document.',
+        title: err?.status === 403 ? 'Access Restricted (403)' : 'Document Retrieval Error',
+        description: err?.message || 'Unable to open or preview document.',
         variant: 'destructive',
       });
     } finally {
@@ -1182,15 +1271,31 @@ export default function ExpensesPage() {
     .filter((item) => item.status === 'Approved')
     .reduce((acc, curr) => acc + (curr.amount || 0), 0);
 
+  // Verify real document presence via backend API (never trust dummy local filenames)
+  const verifyExpenseHasDocument = async (
+    targetExpense: ExpenseItem
+  ): Promise<{ hasReceipt: boolean; error?: string }> => {
+    const backendId = resolveBackendExpenseId(targetExpense);
+    const result = await verifyExpenseHasSupportingDocument(targetExpense);
+    if (backendId && Array.isArray(result.docs)) {
+      setDocumentsByExpenseId((prev) => ({ ...prev, [backendId]: result.docs! }));
+      setDocLoadStatusByExpenseId((prev) => ({ ...prev, [backendId]: 'loaded' }));
+      fetchedDocExpenseIdsRef.current.add(backendId);
+    }
+    return { hasReceipt: result.hasReceipt, error: result.error };
+  };
+
   // Quick Approve / Reject in Expense Approval tab
   const handleApproveStatus = async (id: number) => {
     if (processingId === id) return;
     setProcessingId(id);
     try {
-      const targetExpense = expenses.find((e) => e.id === id);
+      const targetExpense = expenses.find(
+        (e) => Number(e.id) === Number(id) || Number((e as any).expense_id) === Number(id)
+      );
       if (!targetExpense) {
         toast({
-          title: 'Error',
+          title: 'Expense Not Found',
           description: 'Expense record not found.',
           variant: 'destructive',
         });
@@ -1198,34 +1303,32 @@ export default function ExpensesPage() {
         return;
       }
 
-      // 1. Verify if supporting document is attached with the expense record
-      let hasReceipt = false;
-
-      // Check with backend documents API first: GET /{company_slug}/expenses/{id}/documents/
-      try {
-        const docs = await expensesService.getExpenseDocuments(id);
-        if (Array.isArray(docs) && docs.length > 0) {
-          hasReceipt = true;
-        }
-      } catch (docCheckErr) {
-        console.warn('Document check via API encountered issue, checking local record:', docCheckErr);
+      const backendId = resolveBackendExpenseId(targetExpense) ?? resolveBackendExpenseId(id);
+      if (!backendId) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'This expense record does not have a valid server ID and cannot be approved.',
+          variant: 'destructive',
+        });
+        setProcessingId(null);
+        return;
       }
 
-      // If API returned no docs, check if a valid receipt name is present on the record
-      if (!hasReceipt) {
-        hasReceipt = Boolean(
-          targetExpense.receiptName &&
-          targetExpense.receiptName.trim() &&
-          !targetExpense.receiptName.toLowerCase().includes('null') &&
-          !targetExpense.receiptName.toLowerCase().includes('undefined') &&
-          !targetExpense.receiptName.toLowerCase().startsWith('invoice_')
-        );
+      const docCheck = await verifyExpenseHasDocument(targetExpense);
+      if (docCheck.error) {
+        toast({
+          title: 'Document Verification Failed',
+          description: docCheck.error,
+          variant: 'destructive',
+        });
+        setProcessingId(null);
+        return;
       }
-
-      if (!hasReceipt) {
+      if (!docCheck.hasReceipt) {
         toast({
           title: 'Supporting Document Required',
-          description: 'Approval cannot proceed until the required supporting document (receipt / bill) is attached by employee.',
+          description:
+            'Approval cannot proceed until the required supporting document (receipt / bill) is attached by employee.',
           variant: 'destructive',
         });
         setProcessingId(null);
@@ -1233,18 +1336,21 @@ export default function ExpensesPage() {
       }
 
       // Call POST /{company_slug}/expenses/{expense_id}/approve
-      const res = await expensesService.approveExpense(id, {
-        approved_amount: targetExpense.amount,
-      });
+      const res = await expensesService.approveExpense(
+        backendId,
+        { approved_amount: Number(targetExpense.amount) },
+        user?.role
+      );
 
       const updatedExpense: ExpenseItem = {
         ...targetExpense,
+        id: backendId,
         status: 'Approved',
         approvedAmount: (res as any)?.approved_amount ?? targetExpense.amount,
       };
 
       setExpenses((prev) =>
-        prev.map((e) => (e.id === id ? updatedExpense : e))
+        prev.map((e) => (Number(e.id) === Number(targetExpense.id) || Number(e.id) === backendId ? updatedExpense : e))
       );
 
       try {
@@ -1253,7 +1359,9 @@ export default function ExpensesPage() {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
             const updatedStorage = parsed.map((item: any) =>
-              item.id === id ? updatedExpense : item
+              Number(item.id) === Number(targetExpense.id) || Number(item.id) === backendId
+                ? updatedExpense
+                : item
             );
             localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(updatedStorage));
           }
@@ -1262,7 +1370,7 @@ export default function ExpensesPage() {
         // ignore
       }
 
-      window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: updatedExpense } }));
+      window.dispatchEvent(new Event('staffly_expenses_updated'));
 
       toast({
         title: 'Expense Approved',
@@ -1272,7 +1380,7 @@ export default function ExpensesPage() {
       console.error('API approveExpense error details:', err);
       const errMsg = err?.message || (typeof err === 'string' ? err : '');
       toast({
-        title: 'Approval Failed',
+        title: err?.status === 404 ? 'Expense Not Found' : 'Approval Failed',
         description: errMsg || 'Failed to approve expense request on server.',
         variant: 'destructive',
       });
@@ -1285,10 +1393,12 @@ export default function ExpensesPage() {
     if (processingId === id) return;
     setProcessingId(id);
     try {
-      const targetExpense = expenses.find((e) => e.id === id);
+      const targetExpense = expenses.find(
+        (e) => Number(e.id) === Number(id) || Number((e as any).expense_id) === Number(id)
+      );
       if (!targetExpense) {
         toast({
-          title: 'Error',
+          title: 'Expense Not Found',
           description: 'Expense record not found.',
           variant: 'destructive',
         });
@@ -1296,31 +1406,32 @@ export default function ExpensesPage() {
         return;
       }
 
-      // Check if document is uploaded before rejecting (as per backend requirement)
-      let hasReceipt = false;
-      try {
-        const docs = await expensesService.getExpenseDocuments(id);
-        if (Array.isArray(docs) && docs.length > 0) {
-          hasReceipt = true;
-        }
-      } catch (docCheckErr) {
-        console.warn('Document check via API encountered issue, checking local record:', docCheckErr);
+      const backendId = resolveBackendExpenseId(targetExpense) ?? resolveBackendExpenseId(id);
+      if (!backendId) {
+        toast({
+          title: 'Expense Not Found',
+          description: 'This expense record does not have a valid server ID and cannot be rejected.',
+          variant: 'destructive',
+        });
+        setProcessingId(null);
+        return;
       }
 
-      if (!hasReceipt) {
-        hasReceipt = Boolean(
-          targetExpense.receiptName &&
-          targetExpense.receiptName.trim() &&
-          !targetExpense.receiptName.toLowerCase().includes('null') &&
-          !targetExpense.receiptName.toLowerCase().includes('undefined') &&
-          !targetExpense.receiptName.toLowerCase().startsWith('invoice_')
-        );
+      const docCheck = await verifyExpenseHasDocument(targetExpense);
+      if (docCheck.error) {
+        toast({
+          title: 'Document Verification Failed',
+          description: docCheck.error,
+          variant: 'destructive',
+        });
+        setProcessingId(null);
+        return;
       }
-
-      if (!hasReceipt) {
+      if (!docCheck.hasReceipt) {
         toast({
           title: 'Supporting Document Required',
-          description: 'Rejection cannot proceed until the required supporting document is attached by employee.',
+          description:
+            'Rejection cannot proceed until the required supporting document is attached by employee.',
           variant: 'destructive',
         });
         setProcessingId(null);
@@ -1328,18 +1439,21 @@ export default function ExpensesPage() {
       }
 
       // Call POST /{company_slug}/expenses/{expense_id}/reject
-      const res = await expensesService.rejectExpense(id, {
-        rejection_reason: 'Rejected by Admin',
-      });
+      const res = await expensesService.rejectExpense(
+        backendId,
+        { rejection_reason: 'Rejected by Admin' },
+        user?.role
+      );
 
       const updatedExpense: ExpenseItem = {
         ...targetExpense,
+        id: backendId,
         status: 'Rejected',
         rejectionReason: (res as any)?.rejection_reason || 'Rejected by Admin',
       };
 
       setExpenses((prev) =>
-        prev.map((e) => (e.id === id ? updatedExpense : e))
+        prev.map((e) => (Number(e.id) === Number(targetExpense.id) || Number(e.id) === backendId ? updatedExpense : e))
       );
 
       try {
@@ -1348,7 +1462,9 @@ export default function ExpensesPage() {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
             const updatedStorage = parsed.map((item: any) =>
-              item.id === id ? updatedExpense : item
+              Number(item.id) === Number(targetExpense.id) || Number(item.id) === backendId
+                ? updatedExpense
+                : item
             );
             localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(updatedStorage));
           }
@@ -1357,7 +1473,7 @@ export default function ExpensesPage() {
         // ignore
       }
 
-      window.dispatchEvent(new CustomEvent('staffly_expenses_updated', { detail: { expense: updatedExpense } }));
+      window.dispatchEvent(new Event('staffly_expenses_updated'));
 
       toast({
         title: 'Expense Rejected',
@@ -1368,84 +1484,13 @@ export default function ExpensesPage() {
       console.error('API rejectExpense error details:', err);
       const errMsg = err?.message || (typeof err === 'string' ? err : '');
       toast({
-        title: 'Rejection Failed',
+        title: err?.status === 404 ? 'Expense Not Found' : 'Rejection Failed',
         description: errMsg || 'Failed to reject expense request on server.',
         variant: 'destructive',
       });
     } finally {
       setProcessingId(null);
     }
-  };
-
-  // Add Expense submit
-  const handleAddExpenseSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const todayLocal = (() => {
-      const now = new Date();
-      const y = now.getFullYear();
-      const m = String(now.getMonth() + 1).padStart(2, '0');
-      const d = String(now.getDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
-    })();
-
-    if (newExpense.date && newExpense.date > todayLocal) {
-      toast({
-        title: 'Invalid Expense Date',
-        description: 'Future dates are not allowed. Please select today or a past date.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    if (!newExpense.employee.trim() || !newExpense.description.trim() || !newExpense.amount || Number(newExpense.amount) <= 0) {
-      toast({
-        title: 'Validation Error',
-        description: 'Please fill in all required fields.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    let apiCreated: any = null;
-    try {
-      apiCreated = await expensesService.createExpense({
-        category: newExpense.category,
-        sub_category: 'General',
-        expense_date: new Date().toISOString(),
-        amount: Number(newExpense.amount),
-        description: newExpense.description,
-      });
-    } catch (apiErr) {
-      console.warn('API createExpense error:', apiErr);
-    }
-
-    const item: ExpenseItem = {
-      id: apiCreated?.expense_id || Date.now(),
-      employee: newExpense.employee,
-      category: newExpense.category,
-      description: newExpense.description,
-      amount: Number(newExpense.amount),
-      date: newExpense.date || '01 Sep 2026',
-      createdAt: new Date().toISOString(),
-      expenseDate: new Date().toISOString(),
-      status: newExpense.status,
-    };
-
-    setExpenses([item, ...expenses]);
-    setIsAddDialogOpen(false);
-    setNewExpense({
-      employee: '',
-      category: 'travel_conveyance',
-      description: '',
-      amount: '',
-      date: '01 Sep 2026',
-      status: 'Pending',
-    });
-
-    toast({
-      title: 'Expense Added',
-      description: 'The new expense record has been successfully created.',
-    });
   };
 
   // Edit Expense submit
@@ -2082,27 +2127,93 @@ export default function ExpensesPage() {
                         <div className="flex items-center gap-1">
                           <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">₹{request.amount.toLocaleString('en-IN')}</span>
                         </div>
-                        {request.receiptName && (
-                          <div
-                            onClick={() => {
-                              if (isAdmin) {
-                                handleOpenDocument(request);
-                              }
-                            }}
-                            className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${
-                              isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
-                            }`}
-                            title={isAdmin ? 'Click to view / open document' : request.receiptName}
-                          >
-                            {openingDocId === request.id ? (
-                              <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                            ) : (
-                              <Receipt className="h-3 w-3 flex-shrink-0" />
-                            )}
-                            <span className="truncate max-w-[180px]">{request.receiptName}</span>
-                            {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
-                          </div>
-                        )}
+                        {(() => {
+                          const backendDocs =
+                            documentsByExpenseId[request.id] ??
+                            (Array.isArray((request as any).documents) ? (request as any).documents : []);
+                          const validBackendDoc = backendDocs.find(
+                            (d: ExpenseDocumentResponse) =>
+                              d &&
+                              (Boolean(d.document_id) ||
+                                (d.document_name &&
+                                  !isDummyExpenseDocumentName(
+                                    d.document_name,
+                                    (request as any).invoiceNumber
+                                  )))
+                          );
+                          const isBackendRecord = request.id > 0 && request.id < 1_000_000_000_000;
+                          const docStatus = docLoadStatusByExpenseId[request.id];
+                          const validLocalName =
+                            !isBackendRecord &&
+                            request.receiptName &&
+                            !isDummyExpenseDocumentName(
+                              request.receiptName,
+                              (request as any).invoiceNumber
+                            )
+                              ? request.receiptName
+                              : undefined;
+                          const displayDocName = validBackendDoc?.document_name || validLocalName;
+
+                          if (isBackendRecord && docStatus === 'loading' && !displayDocName) {
+                            return (
+                              <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                <span>Checking document...</span>
+                              </div>
+                            );
+                          }
+
+                          if (isBackendRecord && docStatus === 'error' && !displayDocName) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isAdmin) {
+                                    handleOpenDocument(request);
+                                  }
+                                }}
+                                className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
+                              >
+                                <Receipt className="h-3 w-3 flex-shrink-0" />
+                                <span>Document Status Unavailable (Click to retry)</span>
+                              </button>
+                            );
+                          }
+
+                          if (displayDocName) {
+                            return (
+                              <div
+                                onClick={() => {
+                                  if (isAdmin) {
+                                    handleOpenDocument({
+                                      ...request,
+                                      documents: validBackendDoc ? backendDocs : (request as any).documents,
+                                      receiptName: displayDocName,
+                                    });
+                                  }
+                                }}
+                                className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${
+                                  isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
+                                }`}
+                                title={isAdmin ? 'Click to preview / download document' : displayDocName}
+                              >
+                                {openingDocId === request.id ? (
+                                  <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                                ) : (
+                                  <Receipt className="h-3 w-3 flex-shrink-0" />
+                                )}
+                                <span className="truncate max-w-[180px]">{displayDocName}</span>
+                                {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
+                              <span className="text-rose-500 font-semibold">No Document Uploaded</span>
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div className="text-sm">
                         <div className="flex items-start gap-2">
@@ -2328,123 +2439,6 @@ export default function ExpensesPage() {
         </div>
       )}
 
-      {/* ADD EXPENSE DIALOG */}
-      {!isAdmin && (
-        <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
-        <DialogContent className="sm:max-w-[500px] border-2 border-black rounded-[24px]">
-          
-<DialogHeader>
-  <div className="flex items-center gap-3">
-    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white shadow-sm">
-      <ReceiptText className="h-6 w-6 text-blue-600" />
-    </div>
-
-    <div className="flex-1">
-      <DialogTitle className="text-xl font-bold text-black dark:text-white">
-        Add New Expense
-      </DialogTitle>
-
-      <p className="mt-1 text-xs font-medium text-slate-800 dark:text-slate-400">
-        Expense Management · Track your spending
-      </p>
-    </div>
-  </div>
-</DialogHeader>
-
-          <form onSubmit={handleAddExpenseSubmit} className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label className="font-bold text-sm text-black">Employee Name</Label>
-              <Input
-                placeholder="e.g. Rahul Patil"
-                value={newExpense.employee}
-                onChange={(e) => setNewExpense({ ...newExpense, employee: e.target.value })}
-                className="border-2 border-black rounded-[12px] h-[44px]"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="font-bold text-sm text-black">Category</Label>
-                <select
-                  value={newExpense.category}
-                  onChange={(e) => setNewExpense({ ...newExpense, category: e.target.value as ExpenseCategory })}
-                  className="w-full h-[44px] px-3 border-2 border-black rounded-[12px] text-sm bg-white dark:bg-slate-800 dark:text-white"
-                >
-                  {categoriesList.map((cat) => (
-                    <option key={cat.value} value={cat.value}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="font-bold text-sm text-black">Amount (₹)</Label>
-                <Input
-                  type="number"
-                  placeholder="e.g. 1500"
-                  value={newExpense.amount}
-                  onChange={(e) => setNewExpense({ ...newExpense, amount: e.target.value })}
-                  className="border-2 border-black rounded-[12px] h-[44px]"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label className="font-bold text-sm text-black">Date</Label>
-                <Input
-                  type="date"
-                  max={(() => {
-                    const now = new Date();
-                    const y = now.getFullYear();
-                    const m = String(now.getMonth() + 1).padStart(2, '0');
-                    const d = String(now.getDate()).padStart(2, '0');
-                    return `${y}-${m}-${d}`;
-                  })()}
-                  value={newExpense.date}
-                  onChange={(e) => setNewExpense({ ...newExpense, date: e.target.value })}
-                  className="border-2 border-black rounded-[12px] h-[40px]"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <Label className="font-bold text-sm text-black">Status</Label>
-                <select
-                  value={newExpense.status}
-                  onChange={(e) => setNewExpense({ ...newExpense, status: e.target.value as 'Approved' | 'Pending' | 'Rejected' })}
-                  className="w-full h-[40px] px-3 border-2 border-black rounded-[12px] text-sm bg-white"
-                >
-                  <option value="Pending">Pending</option>
-                  <option value="Approved">Approved</option>
-                  <option value="Rejected">Rejected</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label className="font-bold text-sm text-black">Description</Label>
-              <Textarea
-                placeholder="Brief details about the expense"
-                value={newExpense.description}
-                onChange={(e) => setNewExpense({ ...newExpense, description: e.target.value })}
-                className="border-2 border-black rounded-[10px] min-h-[75px]"
-              />
-            </div>
-
-            <DialogFooter className="pt-2">
-              <Button type="button" variant="outline" onClick={() => setIsAddDialogOpen(false)} className="rounded-[12px] border-2 border-black font-semibold">
-                Cancel
-              </Button>
-              <Button type="submit" className="bg-[#4545E9] hover:bg-[#3737D4] text-white font-bold border-2 border-black rounded-[12px]">
-                Submit Expense
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-        </Dialog>
-      )}
-
       {/* VIEW EXPENSE DIALOG */}
       {viewExpense && (
         <Dialog open={!!viewExpense} onOpenChange={() => setViewExpense(null)}>
@@ -2473,9 +2467,14 @@ export default function ExpensesPage() {
                 <span className="font-semibold text-gray-500">Status</span>
                 <span className="font-bold">{viewExpense.status}</span>
               </div>
-              {((viewExpense as any).receiptName || ((viewExpense as any).documents && (viewExpense as any).documents.length > 0)) && (
-                <div className="flex justify-between items-center border-b pb-2">
-                  <span className="font-semibold text-gray-500">Document / Receipt</span>
+              <div className="flex justify-between items-center border-b pb-2">
+                <span className="font-semibold text-gray-500">Document / Receipt</span>
+                {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
+                ((viewExpense as any).receiptName &&
+                  !isDummyExpenseDocumentName(
+                    (viewExpense as any).receiptName,
+                    (viewExpense as any).invoiceNumber
+                  )) ? (
                   <div
                     onClick={() => {
                       if (isAdmin) {
@@ -2485,20 +2484,25 @@ export default function ExpensesPage() {
                     className={`flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold ${
                       isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
                     }`}
-                    title={isAdmin ? 'Click to view / open document' : ((viewExpense as any).receiptName || (viewExpense as any).documents?.[0]?.document_name)}
+                    title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
                   >
                     {openingDocId === viewExpense.id ? (
                       <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
                     ) : (
                       <Receipt className="h-4 w-4 flex-shrink-0" />
                     )}
-                    <span className="truncate max-w-[200px]" title={(viewExpense as any).receiptName || (viewExpense as any).documents?.[0]?.document_name}>
-                      {(viewExpense as any).receiptName || (viewExpense as any).documents?.[0]?.document_name || 'Attached Receipt'}
+                    <span className="truncate max-w-[200px]" title={(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}>
+                      {(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}
                     </span>
                     {isAdmin && <ExternalLink className="h-3 w-3 flex-shrink-0 opacity-70" />}
                   </div>
-                </div>
-              )}
+                ) : (
+                  <div className="text-right">
+                    <span className="text-xs font-semibold text-rose-500 block">No Document Uploaded</span>
+                    <span className="text-[11px] text-gray-400 dark:text-gray-500 block">The employee has not uploaded any receipt or invoice.</span>
+                  </div>
+                )}
+              </div>
               <div className="space-y-1 pt-1">
                 <span className="font-semibold text-gray-500">Description</span>
                 <p className="font-medium text-black bg-gray-50 p-2.5 rounded-lg border border-gray-200">{viewExpense.description}</p>
@@ -2507,6 +2511,82 @@ export default function ExpensesPage() {
             <DialogFooter>
               <Button onClick={() => setViewExpense(null)} className="bg-black text-white font-bold rounded-[12px]">
                 Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* ADMIN DOCUMENT PREVIEW DIALOG (PDF & Image) */}
+      {previewDocument && (
+        <Dialog open={!!previewDocument} onOpenChange={(open) => !open && closePreviewDocument()}>
+          <DialogContent className="max-w-[95vw] md:max-w-4xl max-h-[90vh] flex flex-col border-2 border-black rounded-[24px] p-0 overflow-hidden bg-white dark:bg-slate-900">
+            <DialogHeader className="px-6 py-4 border-b-2 border-black dark:border-slate-800 flex flex-row items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileText className="h-5 w-5 text-[#4545E9] shrink-0" />
+                <DialogTitle className="text-base md:text-lg font-bold text-black dark:text-white truncate">
+                  {previewDocument.name}
+                </DialogTitle>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 pr-6">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => window.open(previewDocument.url, '_blank')}
+                  className="border-2 border-black rounded-[10px] font-bold text-xs gap-1.5"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open in Tab
+                </Button>
+                <a
+                  href={previewDocument.url}
+                  download={previewDocument.name}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#4545E9] hover:bg-[#3737D4] text-white font-bold text-xs rounded-[10px] border-2 border-black"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download
+                </a>
+              </div>
+            </DialogHeader>
+
+            <div className="flex-1 min-h-[60vh] max-h-[75vh] overflow-auto bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4">
+              {previewDocument.isPdf ? (
+                <iframe
+                  src={previewDocument.url}
+                  title={previewDocument.name}
+                  className="w-full h-[68vh] rounded-lg border border-slate-300 dark:border-slate-700 bg-white"
+                />
+              ) : previewDocument.isImage ? (
+                <img
+                  src={previewDocument.url}
+                  alt={previewDocument.name}
+                  className="max-w-full max-h-[68vh] object-contain rounded-lg border border-slate-300 dark:border-slate-700 shadow-sm"
+                />
+              ) : (
+                <div className="text-center space-y-2 p-6">
+                  <p className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Preview is unavailable for this file format ({previewDocument.mimeType}).
+                  </p>
+                  <a
+                    href={previewDocument.url}
+                    download={previewDocument.name}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#4545E9] text-white font-bold text-sm rounded-[12px] border-2 border-black"
+                  >
+                    <Download className="h-4 w-4" />
+                    Download File
+                  </a>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="px-6 py-3 border-t border-gray-200 dark:border-slate-800">
+              <Button
+                type="button"
+                onClick={closePreviewDocument}
+                className="bg-black text-white font-bold rounded-[12px]"
+              >
+                Close Preview
               </Button>
             </DialogFooter>
           </DialogContent>

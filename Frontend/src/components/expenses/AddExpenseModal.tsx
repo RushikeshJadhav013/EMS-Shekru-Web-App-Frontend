@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import {
@@ -26,7 +26,14 @@ import {
   Paperclip,
 } from 'lucide-react';
 import { EXPENSE_CATEGORIES } from '@/pages/expenses/ExpensesPage';
-import { expensesService, VendorResponse } from '@/services/expensesService';
+import {
+  expensesService,
+  VendorResponse,
+  ExpenseDocumentResponse,
+  REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+  validateExpenseDocumentFile,
+  isDummyExpenseDocumentName,
+} from '@/services/expensesService';
 
 // Dependent Category and Sub-category Mapping
 export const CATEGORY_SUBCATEGORY_MAP: Record<string, string[]> = {
@@ -135,6 +142,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [vendorsList, setVendorsList] = useState<VendorResponse[]>([]);
   const [categoriesList, setCategoriesList] = useState<{ value: string; label: string }[]>(EXPENSE_CATEGORIES);
+  const [existingDocuments, setExistingDocuments] = useState<ExpenseDocumentResponse[]>([]);
+  const [existingDocCleared, setExistingDocCleared] = useState<boolean>(false);
+  const [isCheckingExistingDocs, setIsCheckingExistingDocs] = useState<boolean>(false);
 
   // Pre-fill form when editing an existing expense record
   useEffect(() => {
@@ -209,7 +219,17 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           ? String(editExpense.billAmount)
           : (editExpense.amount !== undefined && editExpense.amount !== null ? String(editExpense.amount) : '')
       );
-      setBillFileName(editExpense.receiptName || (editExpense.invoice_number ? `invoice_${editExpense.invoice_number}.pdf` : ''));
+      const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
+      const prefillDocs: ExpenseDocumentResponse[] = Array.isArray(editExpense.documents)
+        ? editExpense.documents.filter(
+            (d: any) =>
+              d &&
+              (d.document_id || (d.document_name && !isDummyExpenseDocumentName(d.document_name, invNum)))
+          )
+        : [];
+      setExistingDocuments(prefillDocs);
+      setExistingDocCleared(false);
+      setBillFileName(prefillDocs[0]?.document_name || '');
       setBillFile(null);
 
       // 6. Payment details
@@ -230,6 +250,53 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       resetForm();
     }
   }, [isOpen, editExpense, categoriesList]);
+
+  // Verify with backend whether an existing expense in edit mode actually has an uploaded document
+  useEffect(() => {
+    if (!isOpen || !editExpense?.id || editExpense.id > 1_000_000_000_000) {
+      setExistingDocuments([]);
+      setIsCheckingExistingDocs(false);
+      return;
+    }
+
+    let isMounted = true;
+    const verifyExistingDocs = async () => {
+      setIsCheckingExistingDocs(true);
+      try {
+        const docs = await expensesService.getExpenseDocuments(Number(editExpense.id), {
+          throwOnError: true,
+        });
+        if (!isMounted) return;
+        const validDocs = Array.isArray(docs)
+          ? docs.filter(
+              (d) =>
+                d &&
+                (Boolean(d.document_id) ||
+                  (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+            )
+          : [];
+        setExistingDocuments(validDocs);
+        if (validDocs.length > 0 && validDocs[0]?.document_name) {
+          setBillFileName((prev) => prev || validDocs[0].document_name);
+        } else {
+          setBillFileName('');
+        }
+      } catch (err) {
+        console.warn('Could not verify existing expense documents from backend:', err);
+        if (isMounted) {
+          setExistingDocuments([]);
+          setBillFileName('');
+        }
+      } finally {
+        if (isMounted) setIsCheckingExistingDocs(false);
+      }
+    };
+
+    verifyExistingDocs();
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, editExpense?.id]);
   useEffect(() => {
     if (!isOpen) return;
     let isMounted = true;
@@ -267,17 +334,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     };
   }, [isOpen]);
 
-  // Sub-categories list computed from selected category
-  const availableSubCategories = useMemo(() => {
-    if (!selectedCategory) return [];
-    return CATEGORY_SUBCATEGORY_MAP[selectedCategory] || ['General'];
-  }, [selectedCategory]);
-
-  // Handle Category Change -> Reset Sub-category
+  // Handle Category Change
   const handleCategoryChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextCat = e.target.value;
     setSelectedCategory(nextCat);
-    setSelectedSubCategory(''); // Reset sub-category on change
     if (formErrors.category) {
       setFormErrors((prev) => ({ ...prev, category: '' }));
     }
@@ -288,22 +348,20 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const allowedExtensions = ['pdf', 'png', 'jpg', 'jpeg', 'webp'];
-    const fileExt = file.name.split('.').pop()?.toLowerCase() || '';
-
-    if (!allowedExtensions.includes(fileExt)) {
+    const validation = validateExpenseDocumentFile(file);
+    if (!validation.valid) {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      setBillFile(null);
+      setBillFileName('');
+      setFormErrors((prev) => ({
+        ...prev,
+        billFile: validation.error || REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+      }));
       toast({
-        title: 'Invalid File Type',
-        description: 'Please upload a PDF, PNG, JPG, or WEBP file.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      toast({
-        title: 'File Too Large',
-        description: 'Maximum attachment size is 10 MB.',
+        title: 'Invalid Document',
+        description: validation.error || 'Please upload a valid PDF, PNG, JPG, or WEBP file.',
         variant: 'destructive',
       });
       return;
@@ -311,6 +369,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
     setBillFile(file);
     setBillFileName(file.name);
+    setExistingDocCleared(false);
     if (formErrors.billFile) {
       setFormErrors((prev) => ({ ...prev, billFile: '' }));
     }
@@ -319,6 +378,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const handleRemoveFile = () => {
     setBillFile(null);
     setBillFileName('');
+    setExistingDocCleared(true);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
@@ -379,8 +439,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       errors.category = 'Please select an expense category.';
     }
 
-    if (!selectedSubCategory) {
-      errors.subCategory = 'Please select a sub-category.';
+    if (!selectedSubCategory.trim()) {
+      errors.subCategory = 'Please enter a sub-category.';
     }
 
     if (!description.trim()) {
@@ -396,6 +456,27 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
     if (billAmount && (isNaN(parseFloat(billAmount)) || parseFloat(billAmount) < 0)) {
       errors.billAmount = 'Please enter a valid bill amount.';
+    }
+
+    if (billFile) {
+      const docCheck = validateExpenseDocumentFile(billFile);
+      if (!docCheck.valid) {
+        errors.billFile = docCheck.error || REQUIRED_EXPENSE_DOCUMENT_MESSAGE;
+      }
+    } else if (!editExpense) {
+      errors.billFile = REQUIRED_EXPENSE_DOCUMENT_MESSAGE;
+    } else {
+      const hasConfirmedBackendDoc =
+        !existingDocCleared &&
+        existingDocuments.some(
+          (d) =>
+            d &&
+            (Boolean(d.document_id) ||
+              (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+        );
+      if (!hasConfirmedBackendDoc && !isCheckingExistingDocs) {
+        errors.billFile = REQUIRED_EXPENSE_DOCUMENT_MESSAGE;
+      }
     }
 
     setFormErrors(errors);
@@ -415,6 +496,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     setGstDetails('');
     setBillAmount('');
     handleRemoveFile();
+    setExistingDocuments([]);
+    setExistingDocCleared(false);
     setPaymentMode('Personal Card (Reimbursement)');
     setPaymentDate('');
     setTransactionNumber('');
@@ -434,6 +517,34 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
+    if (!isEditingAsAdmin) {
+      if (billFile) {
+        const docCheck = validateExpenseDocumentFile(billFile);
+        if (!docCheck.valid) {
+          validateForm();
+          toast({
+            title: 'Invalid Document',
+            description: docCheck.error || REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+            variant: 'destructive',
+          });
+          return;
+        }
+      } else if (!editExpense) {
+        validateForm();
+        setFormErrors((prev) => ({
+          ...prev,
+          billFile: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+        }));
+        toast({
+          title: 'Document Required',
+          description: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+          variant: 'destructive',
+        });
+        return;
+      }
+    }
 
     if (expenseDate > localToday) {
       setFormErrors((prev) => ({
@@ -502,8 +613,62 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     // ----------------------------------------------------
     if (editExpense) {
       let updatedApiRecord: any = null;
+      let uploadedEditDoc: ExpenseDocumentResponse | null = null;
+      let verifiedExistingDocs = existingDocuments;
       const parsedAmount = parseFloat(amount) || 0;
       const numExpenseId = Number(editExpense.id);
+
+      // In edit mode (non-admin), verify a valid document exists on backend if no new file selected
+      if (!isEditingAsAdmin && !billFile) {
+        if (existingDocCleared) {
+          setIsSubmitting(false);
+          setFormErrors((prev) => ({ ...prev, billFile: REQUIRED_EXPENSE_DOCUMENT_MESSAGE }));
+          toast({
+            title: 'Document Required',
+            description: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+            variant: 'destructive',
+          });
+          return;
+        }
+
+        if (numExpenseId && numExpenseId <= 1_000_000_000_000) {
+          try {
+            const backendDocs = await expensesService.getExpenseDocuments(numExpenseId, {
+              throwOnError: true,
+            });
+            verifiedExistingDocs = Array.isArray(backendDocs)
+              ? backendDocs.filter(
+                  (d) =>
+                    d &&
+                    (Boolean(d.document_id) ||
+                      (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+                )
+              : [];
+            setExistingDocuments(verifiedExistingDocs);
+          } catch (docVerifyErr: any) {
+            setIsSubmitting(false);
+            toast({
+              title: 'Document Verification Failed',
+              description:
+                docVerifyErr?.message ||
+                'Unable to verify existing uploaded documents with the server. Please upload a receipt or try again.',
+              variant: 'destructive',
+            });
+            return;
+          }
+        }
+
+        if (verifiedExistingDocs.length === 0) {
+          setIsSubmitting(false);
+          setFormErrors((prev) => ({ ...prev, billFile: REQUIRED_EXPENSE_DOCUMENT_MESSAGE }));
+          toast({
+            title: 'Document Required',
+            description: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+            variant: 'destructive',
+          });
+          return;
+        }
+      }
 
       // Attempt to resolve or register vendor if changed
       let resolvedVendorId: number | undefined = editExpense.vendorId || editExpense.vendor_id || undefined;
@@ -544,11 +709,12 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           } else {
             // Full update for HR, Manager, TeamLead, Employee
             const categoryLabel = EXPENSE_CATEGORIES.find((c) => c.value === selectedCategory)?.label || selectedCategory;
-            const fullDesc = `${expenseTitle.trim()} - ${selectedSubCategory ? `[${selectedSubCategory}] ` : ''}${description.trim()}`.trim();
+            const trimmedSubCat = selectedSubCategory.trim();
+            const fullDesc = `${expenseTitle.trim()} - ${trimmedSubCat ? `[${trimmedSubCat}] ` : ''}${description.trim()}`.trim();
 
             updatedApiRecord = await expensesService.updateExpense(numExpenseId, {
               category: categoryLabel,
-              sub_category: selectedSubCategory || 'General',
+              sub_category: trimmedSubCat || 'General',
               expense_date: isoExpenseDate,
               amount: parsedAmount,
               description: fullDesc,
@@ -564,9 +730,20 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
             // Upload bill / receipt file if a new file was selected during edit
             if (billFile) {
               try {
-                await expensesService.uploadExpenseDocument(numExpenseId, billFile);
-              } catch (docErr) {
-                console.warn('Document upload warning during edit:', docErr);
+                uploadedEditDoc = await expensesService.uploadExpenseDocument(numExpenseId, billFile);
+                if (!uploadedEditDoc || (!uploadedEditDoc.document_id && !uploadedEditDoc.document_name)) {
+                  throw new Error('Document upload API returned an invalid response.');
+                }
+              } catch (docErr: any) {
+                console.error('Document upload failed during edit:', docErr);
+                setIsSubmitting(false);
+                toast({
+                  title: 'Document Upload Failed',
+                  description:
+                    docErr?.message || 'Failed to upload the new receipt/invoice document.',
+                  variant: 'destructive',
+                });
+                return;
               }
             }
           }
@@ -597,6 +774,13 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           : updatedApiRecord.expense_date)
         : formattedDate;
 
+      const finalEditDocs = uploadedEditDoc ? [uploadedEditDoc] : verifiedExistingDocs;
+      const resolvedEditReceiptName =
+        uploadedEditDoc?.document_name ||
+        billFile?.name ||
+        verifiedExistingDocs[0]?.document_name ||
+        undefined;
+
       const updatedExpenseRecord = {
         ...editExpense,
         id: editExpense.id,
@@ -614,7 +798,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         invoiceNumber: updatedApiRecord?.invoice_number || invoiceNumber.trim() || undefined,
         invoiceDate: updatedApiRecord?.invoice_date || invoiceDate || undefined,
         gstDetails: updatedApiRecord?.gst_number || gstDetails.trim() || undefined,
-        receiptName: billFileName || editExpense.receiptName || 'submitted_invoice.pdf',
+        receiptName: resolvedEditReceiptName,
+        documents: finalEditDocs.length > 0 ? finalEditDocs : undefined,
         supportingFiles,
         expenseDate: updatedApiRecord?.expense_date || isoExpenseDate,
       };
@@ -654,6 +839,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     // CREATE NEW EXPENSE FLOW
     // ----------------------------------------------------
     let createdApiRecord: any = null;
+    let uploadedCreateDoc: ExpenseDocumentResponse | null = null;
 
     try {
       const parsedAmount = parseFloat(amount) || 0;
@@ -693,11 +879,11 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
       createdApiRecord = await expensesService.createExpense({
         category: selectedCategory,
-        sub_category: selectedSubCategory || 'General',
+        sub_category: selectedSubCategory.trim() || 'General',
         expense_date: isoExpenseDate,
         amount: parsedAmount,
         vendor_id: resolvedVendorId,
-        description: `${expenseTitle.trim()} - ${selectedSubCategory ? `[${selectedSubCategory}] ` : ''}${description.trim()}`.trim(),
+        description: `${expenseTitle.trim()} - ${selectedSubCategory.trim() ? `[${selectedSubCategory.trim()}] ` : ''}${description.trim()}`.trim(),
         invoice_number: invoiceNumber.trim() || null,
         invoice_date: invoiceDate || null,
         gst_number: gstDetails.trim() || null,
@@ -705,19 +891,51 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         project_name: null,
       });
 
-      if (billFile && createdApiRecord?.expense_id) {
-        try {
-          await expensesService.uploadExpenseDocument(createdApiRecord.expense_id, billFile);
-        } catch (docErr) {
-          console.warn('Document upload warning:', docErr);
+      if (!createdApiRecord?.expense_id) {
+        throw new Error('Expense creation API did not return a valid expense ID.');
+      }
+
+      // Upload mandatory receipt/invoice document; rollback expense if upload fails
+      try {
+        uploadedCreateDoc = await expensesService.uploadExpenseDocument(
+          createdApiRecord.expense_id,
+          billFile!
+        );
+        if (!uploadedCreateDoc || (!uploadedCreateDoc.document_id && !uploadedCreateDoc.document_name)) {
+          throw new Error('Document upload API returned an invalid response.');
         }
+      } catch (docErr: any) {
+        console.error('Expense document upload failed; rolling back created expense:', docErr);
+        try {
+          await expensesService.deleteExpense(createdApiRecord.expense_id);
+        } catch (rollbackErr) {
+          console.warn('Rollback deleteExpense cleanup warning:', rollbackErr);
+        }
+        setIsSubmitting(false);
+        toast({
+          title: 'Document Upload Failed',
+          description:
+            docErr?.message ||
+            'Failed to upload the receipt/invoice document. The expense was not submitted.',
+          variant: 'destructive',
+        });
+        return;
       }
     } catch (apiErr: any) {
-      console.warn('API createExpense encountered an issue, preserving local sync:', apiErr);
+      console.error('API createExpense failed:', apiErr);
+      setIsSubmitting(false);
+      toast({
+        title: 'Expense Submission Failed',
+        description: apiErr?.message || 'Unable to submit expense request. Please try again.',
+        variant: 'destructive',
+      });
+      return;
     }
 
     const newExpenseRecord = {
-      id: createdApiRecord?.expense_id || Date.now(),
+      id: Number(createdApiRecord.expense_id),
+      expense_id: Number(createdApiRecord.expense_id),
+      companySlug: localStorage.getItem('company_slug') || undefined,
       title: expenseTitle.trim(),
       date: formattedDate,
       employee: authenticatedName,
@@ -736,7 +954,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       invoiceNumber: invoiceNumber.trim() || undefined,
       invoiceDate: invoiceDate || undefined,
       gstDetails: gstDetails.trim() || undefined,
-      receiptName: billFileName || 'submitted_invoice.pdf',
+      receiptName: uploadedCreateDoc?.document_name || billFile?.name || undefined,
+      documents: uploadedCreateDoc ? [uploadedCreateDoc] : undefined,
       department: user?.department || undefined,
       supportingFiles,
       approver: 'Staffly Admin Team',
@@ -744,8 +963,12 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       approvedAmount: null,
       rejectionReason: null,
       createdAt: new Date().toISOString(),
+      user_id: user?.id,
+      employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
       submittedBy: {
         id: user?.id,
+        user_id: user?.id,
+        employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
         name: authenticatedName,
         email: user?.email,
         role: user?.role,
@@ -885,38 +1108,27 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                     )}
                   </div>
 
-                  {/* Dependent Sub-Category Dropdown */}
+                  {/* Sub-Category Input */}
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="modalSubCategory" className="font-bold text-sm text-black dark:text-white">
-                        Sub-category <span className="text-rose-500">*</span>
-                      </Label>
-                      {!selectedCategory && (
-                        <span className="text-[10px] font-semibold text-amber-600">Select Category First</span>
-                      )}
-                    </div>
-                    <select
+                    <Label htmlFor="modalSubCategory" className="font-bold text-sm text-black dark:text-white">
+                      Sub-category <span className="text-rose-500">*</span>
+                    </Label>
+                    <input
                       id="modalSubCategory"
+                      type="text"
                       value={selectedSubCategory}
-                      disabled={!selectedCategory || isEditingAsAdmin}
+                      disabled={isEditingAsAdmin}
+                      placeholder="Enter sub-category"
                       onChange={(e) => {
                         setSelectedSubCategory(e.target.value);
                         if (formErrors.subCategory) {
                           setFormErrors((prev) => ({ ...prev, subCategory: '' }));
                         }
                       }}
-                      className={`w-full h-[44px] px-3.5 border border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.subCategory ? 'border-rose-500' : ''
-                        }`}
-                    >
-                      <option value="">
-                        {selectedCategory ? '-- Select Sub-category --' : 'Disabled (Select category above)'}
-                      </option>
-                      {availableSubCategories.map((sub) => (
-                        <option key={sub} value={sub}>
-                          {sub}
-                        </option>
-                      ))}
-                    </select>
+                      className={`w-full h-[44px] px-3.5 border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${
+                        formErrors.subCategory ? 'border-rose-500' : ''
+                      }`}
+                    />
                     {formErrors.subCategory && (
                       <p className="text-xs font-semibold text-rose-500">{formErrors.subCategory}</p>
                     )}
@@ -1086,13 +1298,21 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                 <div className="space-y-1.5 pt-1">
                   <Label className="font-bold text-sm text-black dark:text-white flex items-center gap-2">
                     <Upload className="w-4 h-4 text-[#4545E9]" />
-                    Bill / Receipt Upload (PDF, PNG, JPG, or WEBP up to 10MB)
+                    <span>
+                      Bill / Receipt Upload (PDF, PNG, JPG, or WEBP up to 10MB){' '}
+                      {!isEditingAsAdmin && <span className="text-rose-500">*</span>}
+                    </span>
                   </Label>
 
-                  <div className={`border border border-dashed border-black dark:border-slate-700 rounded-[16px] p-4 text-center transition-colors ${isEditingAsAdmin
-                    ? 'bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
-                    : 'bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
-                    }`}>
+                  <div
+                    className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${
+                      formErrors.billFile
+                        ? 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
+                        : isEditingAsAdmin
+                          ? 'border-black dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
+                          : 'border-black dark:border-slate-700 bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
+                    }`}
+                  >
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -1111,6 +1331,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                         <div className="text-xs font-semibold text-black dark:text-white">
                           {isEditingAsAdmin ? (
                             'No receipt uploaded (Editing locked for Admin)'
+                          ) : isCheckingExistingDocs ? (
+                            'Checking uploaded documents...'
                           ) : (
                             <>
                               Drop receipt copy here or{' '}
@@ -1123,7 +1345,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                             </>
                           )}
                         </div>
-                        <p className="text-[11px] text-gray-500">Supported: PDF, PNG, JPG, WEBP (Max 10MB)</p>
+                        <p className="text-[11px] text-gray-500">
+                          Supported: PDF, PNG, JPG, WEBP (Max 10MB{!isEditingAsAdmin ? ', Required' : ''})
+                        </p>
                       </div>
                     ) : (
                       <div className="flex items-center justify-between bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[12px] p-3 max-w-md mx-auto">
@@ -1145,6 +1369,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                       </div>
                     )}
                   </div>
+                  {formErrors.billFile && (
+                    <p className="text-xs font-semibold text-rose-500">{formErrors.billFile}</p>
+                  )}
                 </div>
               </div>
 
