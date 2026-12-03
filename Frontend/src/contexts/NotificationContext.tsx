@@ -4,7 +4,7 @@ import { useAuth } from './AuthContext';
 import { apiService } from '@/lib/api';
 import { playNotificationChime, unlockAudio } from '@/utils/notificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getChatNavigationUrl, getExpenseNavigationUrl, getRoleBasePath } from '@/utils/navigation';
+import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getRoleBasePath } from '@/utils/navigation';
 
 // Polling disabled - only fetch on app init/auth
 const FETCH_INTERVAL_MS = 0; // Disabled
@@ -211,6 +211,148 @@ const isExpenseNotificationLike = (n: Partial<Notification> & Record<string, any
   return actionUrl === '/expenses' || actionUrl.endsWith('/expenses') || actionUrl.includes('/expenses?');
 };
 
+type RawNotificationRecord = Partial<Notification> & Record<string, unknown>;
+
+type RawWFHNotification = {
+  notification_id?: number;
+  id?: number | string;
+  user_id?: number | string;
+  wfh_id?: number | string;
+  wfhId?: number | string;
+  wfh_request_id?: number | string;
+  request_id?: number | string;
+  notification_type?: string;
+  title?: string;
+  message?: string;
+  is_read?: boolean;
+  read?: boolean;
+  created_at?: string;
+  createdAt?: string;
+  requester_id?: number | string;
+  requesterId?: number | string;
+  sender_id?: number | string;
+  employee_id?: number | string;
+  requester_role?: string;
+  requesterRole?: string;
+  sender_role?: string;
+  role?: string;
+  requester_name?: string;
+  requesterName?: string;
+  employee_name?: string;
+  user_name?: string;
+};
+
+type RawWFHRequestRecord = {
+  wfh_id?: number | string;
+  id?: number | string;
+  user_id?: number | string;
+  userId?: number | string;
+  role?: string;
+  user_role?: string;
+  requester_role?: string;
+  employee_name?: string;
+  user_name?: string;
+  name?: string;
+  status?: string;
+  wfh_type?: string;
+  start_date?: string;
+  end_date?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+type RawEmployeeRecord = {
+  user_id?: number | string;
+  userId?: number | string;
+  id?: number | string;
+  role?: string;
+  name?: string;
+  first_name?: string;
+  last_name?: string;
+};
+
+const isWFHNotificationLike = (n: RawNotificationRecord): boolean => {
+  const rawType = String(n?.type || n?.notification_type || n?.module || n?.category || '').toLowerCase();
+  if (rawType === 'wfh' || rawType.includes('wfh') || rawType.includes('work_from_home') || rawType.includes('work from home')) {
+    return true;
+  }
+  if (n?.metadata?.wfhId || n?.wfh_id || n?.wfhId || n?.wfh_request_id) {
+    return true;
+  }
+  const actionUrl = String(n?.actionUrl || '').toLowerCase();
+  return actionUrl.includes('tab=wfh') || actionUrl.endsWith('/wfh') || actionUrl.includes('/wfh?');
+};
+
+const normalizeWfhRole = (role?: string | null): string => {
+  const clean = String(role || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (!clean) return '';
+  if (clean === 'teamlead') return 'team_lead';
+  if (clean === 'staff') return 'employee';
+  if (clean === 'superadmin') return 'admin';
+  return clean;
+};
+
+const formatWfhRoleLabel = (role?: string | null): string => {
+  switch (normalizeWfhRole(role)) {
+    case 'admin':
+      return 'Admin';
+    case 'hr':
+      return 'HR';
+    case 'manager':
+      return 'Manager';
+    case 'team_lead':
+      return 'Team Lead';
+    default:
+      return 'Employee';
+  }
+};
+
+/**
+ * Enforces the WFH permission & notification hierarchy:
+ * - Admin -> Manager and HR
+ * - HR -> Team Lead, Manager and Employee
+ * - Manager -> Team Lead and Employee
+ * - Team Lead -> Employee
+ */
+const canRoleReceiveWFHRequestNotification = (viewerRole?: string | null, requesterRole?: string | null): boolean => {
+  const viewer = normalizeWfhRole(viewerRole);
+  const requester = normalizeWfhRole(requesterRole);
+  if (!requester) return true;
+
+  switch (viewer) {
+    case 'admin':
+      return requester === 'manager' || requester === 'hr';
+    case 'hr':
+      return requester === 'team_lead' || requester === 'manager' || requester === 'employee';
+    case 'manager':
+      return requester === 'team_lead' || requester === 'employee';
+    case 'team_lead':
+      return requester === 'employee';
+    default:
+      return false;
+  }
+};
+
+const getStoredReadWfhRequestIds = (userId: string): Set<string> => {
+  try {
+    const raw = localStorage.getItem(`read_wfh_request_notifications_${userId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+};
+
+const saveStoredReadWfhRequestIds = (userId: string, ids: Set<string>) => {
+  try {
+    const list = Array.from(ids).slice(-500);
+    localStorage.setItem(`read_wfh_request_notifications_${userId}`, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+};
+
 const getAuthHeader = (): Record<string, string> | null => {
   const storedToken = localStorage.getItem('token') || '';
   if (!storedToken) return null;
@@ -244,6 +386,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const isFetchingRef = useRef<boolean>(false);
   const initialFetchDoneRef = useRef<boolean>(false);
   const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsRef = useRef<Notification[]>([]);
+
+  useEffect(() => {
+    notificationsRef.current = notifications;
+  }, [notifications]);
 
   const { sendDesktopNotification } = useDesktopNotification();
 
@@ -263,7 +410,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       try {
         const parsed: Notification[] = JSON.parse(stored);
         const normalized = Array.isArray(parsed)
-          ? parsed.map((n) => (isExpenseNotificationLike(n) ? { ...n, type: 'expenses' as const } : n))
+          ? parsed.map((n) =>
+              isExpenseNotificationLike(n)
+                ? { ...n, type: 'expenses' as const }
+                : isWFHNotificationLike(n)
+                  ? { ...n, type: 'wfh' as const }
+                  : n
+            )
           : [];
         setNotifications(normalized);
       } catch (error) {
@@ -389,10 +542,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, []);
 
-  const mapBackendWFHNotification = useCallback((notification: any, userRole?: string, currentUserId?: string): Notification | null => {
+  const mapBackendWFHNotification = useCallback((notification: RawWFHNotification, userRole?: string, currentUserId?: string, wfhMetaById?: Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>): Notification | null => {
     if (!notification) return null;
-    const normRole = (userRole || '').toLowerCase();
-    const isApprover = normRole === 'admin' || normRole === 'superadmin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead' || normRole.includes('admin') || normRole.includes('hr') || normRole.includes('manager') || normRole.includes('lead');
+    const normRole = normalizeWfhRole(userRole);
+    const isApprover = normRole === 'admin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead';
     const notificationUserId = String(notification.user_id ?? '');
 
     if (!isApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
@@ -400,8 +553,30 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
 
     const id = notification.notification_id ?? notification.id ?? Math.floor(Math.random() * 1000000);
-    const wfhId = notification.wfh_id ?? notification.wfhId;
+    const rawWfhId = notification.wfh_id ?? notification.wfhId ?? notification.wfh_request_id ?? notification.request_id;
+    const wfhId = rawWfhId !== undefined && rawWfhId !== null ? String(rawWfhId) : undefined;
     const isRead = Boolean(notification.is_read ?? notification.read ?? false);
+    const matchedMeta = wfhId ? wfhMetaById?.get(wfhId) : undefined;
+
+    const rawRequesterId = notification.requester_id ?? notification.requesterId ?? notification.sender_id ?? notification.employee_id ?? matchedMeta?.requesterId;
+    const requesterId = rawRequesterId !== undefined && rawRequesterId !== null ? String(rawRequesterId) : undefined;
+    const requesterRole = notification.requester_role ?? notification.requesterRole ?? notification.sender_role ?? notification.role ?? matchedMeta?.requesterRole;
+    const requesterName = notification.requester_name ?? notification.requesterName ?? notification.employee_name ?? notification.user_name ?? matchedMeta?.requesterName;
+
+    const notifTypeLower = String(notification.notification_type || '').toLowerCase();
+    const titleLower = String(notification.title || '').toLowerCase();
+    const isDecisionForSelf =
+      (notifTypeLower.includes('approv') || notifTypeLower.includes('reject') || titleLower.includes('approved') || titleLower.includes('rejected')) &&
+      (!requesterId || requesterId === currentUserId || notificationUserId === currentUserId);
+
+    if (isApprover && !isDecisionForSelf) {
+      if (requesterId && currentUserId && requesterId === currentUserId) {
+        return null;
+      }
+      if (requesterRole && !canRoleReceiveWFHRequestNotification(normRole, requesterRole)) {
+        return null;
+      }
+    }
 
     return {
       id: `backend-wfh-${id}`,
@@ -412,9 +587,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       type: 'wfh',
       read: isRead,
       createdAt: notification.created_at || notification.createdAt || new Date().toISOString(),
-      actionUrl: normRole ? `/${normRole === 'teamlead' ? 'team_lead' : normRole}/attendance?tab=wfh_requests` : '/attendance?tab=wfh_requests',
+      actionUrl: getAttendanceNavigationUrl(normRole, 'wfh_requests', wfhId ? { wfhId } : undefined),
       metadata: {
-        wfhId: wfhId ? String(wfhId) : undefined,
+        wfhId,
+        requesterId,
+        requesterName,
       },
     };
   }, []);
@@ -652,12 +829,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const allFetchedHiring: BackendHiringNotification[] = [];
       const allFetchedExpenses: BackendExpenseNotification[] = [];
 
+      const currentUserId = String(user.id);
+      const userRole = (user.role || '').toLowerCase();
+      const normUserRole = normalizeWfhRole(userRole);
+      const isAdminUser = normUserRole === 'admin';
+
       // ✅ FIX: Do NOT pass slug to apiService methods.
       // apiService.request() already auto-injects company_slug from localStorage.
       // Passing slug explicitly caused DOUBLE-SLUG in URL:
       //   e.g. baseURL/pvg-pvt-ltd/pvg-pvt-ltd/tasks/notifications → 404 / empty
       // We call with no arguments so the API client injects the slug exactly once.
-      const results = await Promise.allSettled([
+      const basePromises: Promise<unknown>[] = [
         apiService.getTaskNotifications(),
         apiService.getLeaveNotifications(),
         apiService.getShiftNotifications(),
@@ -669,7 +851,14 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         apiService.getAttendanceNotifications(),
         apiService.getHiringNotifications(),
         apiService.getExpenseNotifications(),
-      ]);
+      ];
+
+      if (isAdminUser) {
+        basePromises.push(apiService.getAllWFHRequests());
+        basePromises.push(apiService.getEmployees());
+      }
+
+      const results = await Promise.allSettled(basePromises);
 
       // Unpack every fulfilled result independently so a 403 on shifts or salary never blocks leaves or WFH!
       if (results[0].status === 'fulfilled') allFetchedTasks.push(...unwrap<BackendTaskNotification>(results[0]));
@@ -680,25 +869,119 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       if (results[5].status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(results[5]));
       if (results[6].status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(results[6]));
       if (results[7].status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(results[7]));
-      if (results[8].status === 'fulfilled') allFetchedAttendance.push(...unwrap<BackendAttendanceNotification>(results[8]));
+      if (results[8].status === 'fulfilled') {
+        const rawAttendance = unwrap<RawNotificationRecord>(results[8]);
+        rawAttendance.forEach((item) => {
+          if (isWFHNotificationLike(item)) {
+            allFetchedWFH.push(item as unknown as BackendWFHNotification);
+          } else {
+            allFetchedAttendance.push(item as unknown as BackendAttendanceNotification);
+          }
+        });
+      }
       if (results[9].status === 'fulfilled') allFetchedHiring.push(...unwrap<BackendHiringNotification>(results[9]));
       if (results[10].status === 'fulfilled') allFetchedExpenses.push(...unwrap<BackendExpenseNotification>(results[10]));
 
-      // Only stop polling if all endpoints failed with 401 (session is expired)
-      const allRejected401 = results.every(r => r.status === 'rejected' && r.reason?.status === 401);
+      // Only stop polling if all core notification endpoints failed with 401 (session is expired)
+      const allRejected401 = results.slice(0, 11).every(r => r.status === 'rejected' && r.reason?.status === 401);
       if (allRejected401) {
         stopPolling();
         return;
       }
 
-      const currentUserId = String(user.id);
-      const userRole = (user.role || '').toLowerCase();
+      const wfhMetaById = new Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>();
+      const adminWfhRequests = isAdminUser && results[11] ? unwrap<RawWFHRequestRecord>(results[11]) : [];
+      const adminEmployees = isAdminUser && results[12] ? unwrap<RawEmployeeRecord>(results[12]) : [];
+
+      if (isAdminUser) {
+        const userRoleMap: Record<string, string> = {};
+        const userNameMap: Record<string, string> = {};
+        adminEmployees.forEach((emp: RawEmployeeRecord) => {
+          const uId = String(emp.user_id || emp.userId || emp.id || '');
+          if (uId) {
+            if (emp.role) userRoleMap[uId] = emp.role;
+            if (emp.name || emp.first_name || emp.last_name) {
+              userNameMap[uId] = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
+            }
+          }
+        });
+
+        adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
+          const wfhId = req.wfh_id ?? req.id;
+          if (wfhId === undefined || wfhId === null) return;
+          const requesterId = req.user_id ?? req.userId;
+          const uIdStr = requesterId !== undefined && requesterId !== null ? String(requesterId) : '';
+          const requesterRole = (uIdStr && userRoleMap[uIdStr]) || req.role || req.user_role || req.requester_role || '';
+          const requesterName = req.employee_name || req.user_name || req.name || (uIdStr ? userNameMap[uIdStr] : '') || 'Employee';
+          wfhMetaById.set(String(wfhId), {
+            requesterId: uIdStr || undefined,
+            requesterRole: requesterRole || undefined,
+            requesterName,
+          });
+        });
+      }
+
+      const mappedBackendWfh = allFetchedWFH
+        .map(n => mapBackendWFHNotification(n, userRole, currentUserId, wfhMetaById))
+        .filter((n): n is Notification => n !== null);
+
+      const supplementedAdminWfh: Notification[] = [];
+      if (isAdminUser && adminWfhRequests.length > 0) {
+        const coveredWfhIds = new Set(
+          mappedBackendWfh
+            .map(n => n.metadata?.wfhId)
+            .filter((id): id is string => Boolean(id))
+        );
+        const readWfhRequestIds = getStoredReadWfhRequestIds(currentUserId);
+
+        adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
+          const wfhId = req.wfh_id ?? req.id;
+          if (wfhId === undefined || wfhId === null) return;
+          const wfhIdStr = String(wfhId);
+          if (coveredWfhIds.has(wfhIdStr)) return;
+
+          const statusLower = String(req.status || 'pending').toLowerCase();
+          if (statusLower !== 'pending') return;
+
+          const meta = wfhMetaById.get(wfhIdStr);
+          const requesterId = meta?.requesterId || (req.user_id ? String(req.user_id) : undefined);
+          if (requesterId && requesterId === currentUserId) return;
+
+          const requesterRole = meta?.requesterRole || req.role || req.user_role || req.requester_role;
+          if (!canRoleReceiveWFHRequestNotification('admin', requesterRole)) return;
+
+          const requesterName = meta?.requesterName || req.employee_name || req.user_name || req.name || 'Employee';
+          const roleLabel = formatWfhRoleLabel(requesterRole);
+          const wfhTypeLabel = String(req.wfh_type || 'Full Day').toLowerCase().includes('half') ? 'Half Day' : 'Full Day';
+          const dateRange = req.start_date && req.end_date && req.start_date !== req.end_date
+            ? `${req.start_date} to ${req.end_date}`
+            : (req.start_date || req.end_date || '');
+          const notifId = `wfh-request-${wfhIdStr}`;
+
+          supplementedAdminWfh.push({
+            id: notifId,
+            userId: requesterId || currentUserId,
+            title: 'New WFH Request',
+            message: `${requesterName} (${roleLabel}) submitted a ${wfhTypeLabel} WFH request${dateRange ? ` for ${dateRange}` : ''}.`,
+            type: 'wfh',
+            read: readWfhRequestIds.has(notifId),
+            createdAt: req.created_at || req.updated_at || new Date().toISOString(),
+            actionUrl: getAttendanceNavigationUrl('admin', 'wfh_requests', { wfhId: wfhIdStr }),
+            metadata: {
+              wfhId: wfhIdStr,
+              requesterId,
+              requesterName,
+            },
+          });
+        });
+      }
 
       const backendNotifications: Notification[] = [
         ...allFetchedTasks.map(n => mapBackendTaskNotification(n, userRole, currentUserId)),
         ...allFetchedLeaves.map(n => mapBackendLeaveNotification(n, userRole, currentUserId)),
         ...allFetchedShifts.map(n => mapBackendShiftNotification(n, userRole, currentUserId)),
-        ...allFetchedWFH.map(n => mapBackendWFHNotification(n, userRole, currentUserId)),
+        ...mappedBackendWfh,
+        ...supplementedAdminWfh,
         ...allFetchedMeetings.map(n => mapBackendMeetingNotification(n, userRole, currentUserId)),
         ...allFetchedSalary.map(n => mapBackendSalaryNotification(n, userRole, currentUserId)),
         ...allFetchedProjects.map(n => mapBackendProjectNotification(n, userRole, currentUserId)),
@@ -711,10 +994,16 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const dismissedKey = `dismissed_notifications_${user.id}`;
       const dismissedIds = new Set<string>(JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[]);
 
-      const filteredBackendNotifications = backendNotifications.filter((n) => !n.backendId || !dismissedIds.has(String(n.backendId)));
+      const filteredBackendNotifications = backendNotifications.filter((n) => {
+        if (dismissedIds.has(n.id)) return false;
+        if (n.backendId && (dismissedIds.has(`${n.type}:${n.backendId}`) || dismissedIds.has(String(n.backendId)))) {
+          return false;
+        }
+        return true;
+      });
 
       setNotifications((prev) => {
-        const localOnly = prev.filter((n) => !n.backendId);
+        const localOnly = prev.filter((n) => !n.backendId && !n.id.startsWith('wfh-request-'));
         const combined = [...filteredBackendNotifications, ...localOnly];
         const uniqueById = new Map<string, Notification>();
         combined.forEach((n) => { if (!uniqueById.has(n.id)) uniqueById.set(n.id, n); });
@@ -800,9 +1089,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       else stopPolling();
     };
 
+    const handleWfhUpdated = () => {
+      fetchBackendNotifications(true);
+    };
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('staffly_wfh_updated', handleWfhUpdated);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('staffly_wfh_updated', handleWfhUpdated);
       stopPolling();
       if (abortControllerRef.current) abortControllerRef.current.abort();
     };
@@ -812,11 +1107,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     if (!user || !areNotificationsEnabled()) return;
 
     // Self-filter logic
-    if ((notification.type === 'task' || notification.type === 'leave' || notification.type === 'expenses') && notification.metadata?.requesterId) {
+    if ((notification.type === 'task' || notification.type === 'leave' || notification.type === 'wfh' || notification.type === 'expenses') && notification.metadata?.requesterId) {
       if (String(notification.metadata.requesterId) === String(user.id)) return;
     }
 
-    const normalizedType = isExpenseNotificationLike(notification) ? 'expenses' : notification.type;
+    const normalizedType = isExpenseNotificationLike(notification)
+      ? 'expenses'
+      : isWFHNotificationLike(notification)
+        ? 'wfh'
+        : notification.type;
     const newNotification: Notification = {
       ...notification,
       type: normalizedType,
@@ -864,13 +1163,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   };
 
   const markAsRead = useCallback(async (notificationId: string) => {
-    let target: Notification | undefined;
-    setNotifications((prev) => {
-      target = prev.find(n => n.id === notificationId);
-      return prev.map(n => n.id === notificationId ? { ...n, read: true } : n);
-    });
+    const target = notificationsRef.current.find(n => n.id === notificationId);
+    setNotifications((prev) => prev.map(n => n.id === notificationId ? { ...n, read: true } : n));
 
-    if (!user || !target?.backendId || !target.type) return;
+    if (!user || !target) return;
+
+    if (target.id.startsWith('wfh-request-')) {
+      const readSet = getStoredReadWfhRequestIds(String(user.id));
+      readSet.add(target.id);
+      saveStoredReadWfhRequestIds(String(user.id), readSet);
+      return;
+    }
+
+    if (!target.backendId || !target.type) return;
 
     try {
       await apiService.markNotificationAsRead(target.type, target.backendId);
@@ -883,17 +1188,30 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const markAllAsRead = useCallback(async () => {
     const toMark: { type: string, id: number }[] = [];
     const idsToRevert: string[] = [];
+    const wfhRequestIdsToPersist: string[] = [];
 
-    setNotifications(prev => prev.map(n => {
+    notificationsRef.current.forEach(n => {
       if (!n.read) {
         idsToRevert.push(n.id);
-        if (n.backendId) toMark.push({ type: n.type, id: n.backendId });
-        return { ...n, read: true };
+        if (n.id.startsWith('wfh-request-')) {
+          wfhRequestIdsToPersist.push(n.id);
+        } else if (n.backendId) {
+          toMark.push({ type: n.type, id: n.backendId });
+        }
       }
-      return n;
-    }));
+    });
 
-    if (!user || toMark.length === 0) return;
+    setNotifications(prev => prev.map(n => !n.read ? { ...n, read: true } : n));
+
+    if (!user) return;
+
+    if (wfhRequestIdsToPersist.length > 0) {
+      const readSet = getStoredReadWfhRequestIds(String(user.id));
+      wfhRequestIdsToPersist.forEach(id => readSet.add(id));
+      saveStoredReadWfhRequestIds(String(user.id), readSet);
+    }
+
+    if (toMark.length === 0) return;
 
     try {
       await Promise.allSettled(toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)));
@@ -904,24 +1222,26 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [user]);
 
   const clearNotification = useCallback(async (notificationId: string) => {
-    let target: Notification | undefined;
-    setNotifications(prev => {
-      target = prev.find(n => n.id === notificationId);
-      return prev.filter(n => n.id !== notificationId);
-    });
+    const target = notificationsRef.current.find(n => n.id === notificationId);
+    setNotifications(prev => prev.filter(n => n.id !== notificationId));
 
-    if (user && target?.backendId) {
+    if (!user || !target) return;
+
+    if (target.backendId || target.id.startsWith('wfh-request-')) {
       const dismissedKey = `dismissed_notifications_${user.id}`;
       const dismissed = JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[];
-      if (!dismissed.includes(String(target.backendId))) {
-        dismissed.push(String(target.backendId));
+      const dismissToken = target.backendId ? `${target.type}:${target.backendId}` : target.id;
+      if (!dismissed.includes(dismissToken)) {
+        dismissed.push(dismissToken);
         if (dismissed.length > 1000) dismissed.shift();
         localStorage.setItem(dismissedKey, JSON.stringify(dismissed));
       }
-      try {
-        await apiService.markNotificationAsRead(target.type, target.backendId);
-      } catch (e) {
-        // ignore
+      if (target.backendId) {
+        try {
+          await apiService.markNotificationAsRead(target.type, target.backendId);
+        } catch (e) {
+          // ignore
+        }
       }
     }
   }, [user]);

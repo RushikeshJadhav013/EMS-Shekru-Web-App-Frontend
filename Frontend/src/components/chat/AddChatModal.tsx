@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
+import { getChatNavigationUrl } from '@/utils/navigation';
 import { cn } from '@/lib/utils';
 
 interface AddChatModalProps {
@@ -93,7 +94,8 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
     try {
       const newChat = await createChat('individual', [userId]);
       setActiveChat(newChat);
-      navigate(`/${user?.role}/chat/${newChat.id}`);
+      const { url, state } = getChatNavigationUrl(user?.role, newChat.id);
+      navigate(url, state ? { state } : undefined);
       onClose();
     } catch (error) {
       console.error('Failed to create individual chat:', error);
@@ -110,7 +112,8 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
     try {
       const newChat = await createChat('group', selectedUsers, groupName, groupDescription);
       setActiveChat(newChat);
-      navigate(`/${user?.role}/chat/${newChat.id}`);
+      const { url, state } = getChatNavigationUrl(user?.role, newChat.id);
+      navigate(url, state ? { state } : undefined);
       onClose();
     } catch (error) {
       console.error('Failed to create group chat:', error);

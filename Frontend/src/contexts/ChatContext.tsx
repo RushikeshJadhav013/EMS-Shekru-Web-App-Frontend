@@ -42,11 +42,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { user } = useAuth();
   const { toast } = useToast();
 
-  // Stable ref to chats — lets callbacks read latest chats without adding it as a dep
+  // Stable refs — lets async callbacks read latest state without stale closures or extra deps
   const chatsRef = useRef<Chat[]>([]);
+  const messagesRef = useRef<ChatMessage[]>([]);
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   // RBAC Filtering logic
   const isUserVisible = useCallback((targetUser: { role: string; department?: string; id: string }) => {
@@ -95,13 +99,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loadChats = useCallback(async (silent = false) => {
     if (!user) return;
 
-    if (!silent && chats.length === 0) setIsLoading(true);
+    if (!silent && chatsRef.current.length === 0) setIsLoading(true);
     try {
       const fetchedChats = await chatService.getChats();
+      const prevChats = chatsRef.current;
+
       setChats(prev => {
         // ... (rest of existing setChats logic)
         return fetchedChats.map(fc => {
-          const localMatch = prev.find(p => p.id === fc.id);
+          const localMatch = prev.find(p => String(p.id) === String(fc.id));
           if (localMatch && localMatch.lastMessage && fc.lastMessage) {
             const localTime = new Date(localMatch.lastMessage.timestamp).getTime();
             const fetchedTime = new Date(fc.lastMessage.timestamp).getTime();
@@ -119,7 +125,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       });
 
-      const chatsToSync = fetchedChats.filter(c => c.lastMessage && c.lastMessage.timestamp);
+      const chatsToSync = fetchedChats.filter(c => {
+        if (!c.lastMessage || !c.lastMessage.timestamp) return false;
+        if (!c.lastMessage.content) return true;
+        if (!silent) return true;
+        const prevMatch = prevChats.find(p => String(p.id) === String(c.id));
+        const prevTime = prevMatch?.lastMessage?.timestamp ? new Date(prevMatch.lastMessage.timestamp).getTime() : 0;
+        const currTime = new Date(c.lastMessage.timestamp).getTime();
+        return currTime > prevTime;
+      });
       if (chatsToSync.length > 0) {
         Promise.all(chatsToSync.map(async chat => {
           try {
@@ -128,11 +142,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (msgs.length > 0) {
               // API returns [newest, second newest, ...] so index 0 is the latest
               const actualLatestMessage = msgs[0];
-              setChats(prev => prev.map(c =>
-                c.id === chat.id
-                  ? { ...c, lastMessage: actualLatestMessage, updatedAt: actualLatestMessage.timestamp }
-                  : c
-              ));
+              setChats(prev => prev.map(c => {
+                if (String(c.id) !== String(chat.id)) return c;
+                if (c.lastMessage?.id === actualLatestMessage.id && c.lastMessage?.content === actualLatestMessage.content) {
+                  return c;
+                }
+                return { ...c, lastMessage: actualLatestMessage, updatedAt: actualLatestMessage.timestamp };
+              }));
             }
           } catch (e) { }
         }));
@@ -148,29 +164,36 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Load messages for a specific chat
   const loadMessages = useCallback(async (chatId: string, type?: 'individual' | 'group', silent = false) => {
     // Only show loading if we don't have any messages yet for this chat
-    const hasMessages = messages.length > 0 && messages[0].chatId === chatId;
+    const hasMessages = messagesRef.current.some(m => String(m.chatId) === String(chatId));
     if (!silent && !hasMessages) setIsLoading(true);
     try {
       let chatType = type;
       if (!chatType) {
         // Use ref instead of closing over chats state — avoids dependency on chats
-        const chat = chatsRef.current.find(c => c.id === chatId);
+        const chat = chatsRef.current.find(c => String(c.id) === String(chatId));
         chatType = chat?.type || (chatId.includes('_') ? 'individual' : 'group');
       }
 
       const fetchedMessages = await chatService.getChatMessages(chatId, chatType);
+
+      // Guard against stale response if user switched to another chat or exited while loading
+      if (!activeChatRef.current || String(activeChatRef.current.id) !== String(chatId)) {
+        return;
+      }
+
       const serverMessages = [...fetchedMessages].reverse();
 
       setMessages(prev => {
+        const sameChatPrev = prev.filter(m => String(m.chatId) === String(chatId));
         const mergedServerMessages = serverMessages.map(sm => {
-          const localMatch = prev.find(pm => pm.id === sm.id);
+          const localMatch = sameChatPrev.find(pm => pm.id === sm.id);
           if (localMatch && localMatch.content.length > sm.content.length) {
             return { ...sm, content: localMatch.content, messageType: localMatch.messageType };
           }
           return sm;
         });
 
-        const localOnly = prev.filter(m => typeof m.id === 'string' && m.id.startsWith('local_') && m.chatId === chatId);
+        const localOnly = sameChatPrev.filter(m => typeof m.id === 'string' && m.id.startsWith('local_'));
         const unsyncedLocals = localOnly.filter(lm =>
           !mergedServerMessages.some(sm =>
             sm.senderId === lm.senderId &&
@@ -181,33 +204,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
 
         const existingIds = new Set(mergedServerMessages.map(m => m.id));
-        const missingButRecent = prev.filter(m =>
-          m.chatId === chatId && typeof m.id === 'string' && !m.id.startsWith('local_') && !existingIds.has(m.id) &&
+        const missingButRecent = sameChatPrev.filter(m =>
+          typeof m.id === 'string' && !m.id.startsWith('local_') && !existingIds.has(m.id) &&
           Math.abs(Date.now() - new Date(m.timestamp).getTime()) < 15000
         );
 
-        const finalMessages = [...mergedServerMessages, ...unsyncedLocals, ...missingButRecent];
-
-        // Sync the latest message back to the chats sidebar state
-        if (finalMessages.length > 0) {
-          // Since mergedServerMessages is already reversed (oldest -> newest), 
-          // the last item is the latest.
-          const latest = finalMessages[finalMessages.length - 1];
-          setChats(prevChats => prevChats.map(c =>
-            c.id === chatId
-              ? { ...c, lastMessage: latest, updatedAt: latest.timestamp }
-              : c
-          ));
-        }
-
-        return finalMessages;
+        return [...mergedServerMessages, ...unsyncedLocals, ...missingButRecent];
       });
+
+      if (serverMessages.length > 0) {
+        const latest = serverMessages[serverMessages.length - 1];
+        setChats(prevChats => prevChats.map(c =>
+          String(c.id) === String(chatId) && (c.lastMessage?.id !== latest.id || c.lastMessage?.content !== latest.content)
+            ? { ...c, lastMessage: latest, updatedAt: latest.timestamp }
+            : c
+        ));
+      }
     } catch (error) {
       console.error('Failed to load messages:', error);
     } finally {
       if (!silent) setIsLoading(false);
     }
-  }, []); // No deps: uses chatsRef.current instead of chats
+  }, []); // No deps: uses chatsRef.current and activeChatRef.current
 
   // Load available users — only depends on user, not on isUserVisible
   const loadAvailableUsers = useCallback(async () => {
@@ -643,16 +661,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Handle active chat change
   const handleSetActiveChat = useCallback((chat: Chat | null) => {
-    // Prevent redundant state updates if same chat is selected
-    if (activeChat?.id === chat?.id && messages.length > 0) return;
+    const prevChatId = activeChatRef.current?.id;
+    const nextChatId = chat?.id;
+    const isSameChat = Boolean(prevChatId && nextChatId && String(prevChatId) === String(nextChatId));
 
+    if (!chat && !prevChatId) return;
+    if (isSameChat && messagesRef.current.some(m => String(m.chatId) === String(nextChatId))) return;
+
+    activeChatRef.current = chat;
     setActiveChat(chat);
+
     if (chat) {
+      if (!isSameChat) {
+        setMessages([]);
+      }
       loadMessages(chat.id, chat.type);
     } else {
       setMessages([]);
     }
-  }, [loadMessages, activeChat, messages.length]);
+  }, [loadMessages]);
 
   // Refs for polling to avoid interval restarts
   const activeChatRef = React.useRef<Chat | null>(null);

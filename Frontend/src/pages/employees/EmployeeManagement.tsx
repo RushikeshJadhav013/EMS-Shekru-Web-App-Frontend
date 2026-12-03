@@ -51,7 +51,6 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatDateIST } from '@/utils/timezone';
 import { apiService, type EmployeeData } from '@/lib/api';
-import { useFieldValidation } from '@/hooks/useFieldValidation';
 import SummaryCard from '@/components/ui/SummaryCard';
 import { UserCheck, UserX, UserPlus } from 'lucide-react';
 
@@ -550,18 +549,19 @@ export default function EmployeeManagement() {
         status: 'active'
       });
 
-      if (newDept) {
-        setDepartments(prev => [...prev, newDept.name].sort());
-        setFormData(prev => ({ ...prev, department: newDept.name }));
+      if (newDept?.name && newDept.name.trim()) {
+        const cleanDeptName = newDept.name.trim();
+        setDepartments(prev => Array.from(new Set([...prev, cleanDeptName])).sort());
+        setFormData(prev => ({ ...prev, department: cleanDeptName }));
         if (isHROrManager) {
           setSelectedDepartments(prev =>
-            prev.includes(newDept.name) ? prev : [...prev, newDept.name]
+            prev.includes(cleanDeptName) ? prev : [...prev, cleanDeptName]
           );
         }
         setIsDeptPopoverOpen(false);
         setDeptSearchValue('');
-        toast({ title: 'Success', description: `Department "${newDept.name}" created successfully` });
-        return newDept.name;
+        toast({ title: 'Success', description: `Department "${cleanDeptName}" created successfully` });
+        return cleanDeptName;
       }
     } catch (error: any) {
       console.error('Failed to create department:', error);
@@ -701,9 +701,13 @@ export default function EmployeeManagement() {
     const fetchDepartments = async () => {
       try {
         const departmentData = await apiService.getDepartmentNames();
-        const departmentNames = departmentData
-          .map(dept => dept.name)
-          .sort();
+        const departmentNames = Array.from(
+          new Set(
+            (Array.isArray(departmentData) ? departmentData : [])
+              .map(dept => (typeof dept?.name === 'string' ? dept.name.trim() : ''))
+              .filter(Boolean)
+          )
+        ).sort();
         setDepartments(departmentNames);
       } catch (error) {
         console.error('Failed to fetch departments:', error);
@@ -3064,8 +3068,8 @@ export default function EmployeeManagement() {
                         <SelectContent>
                           <SelectItem value="contract">Contract-based</SelectItem>
                           <SelectItem value="permanent">Permanent</SelectItem>
-                          {formData.employeeType && !['contract', 'permanent'].includes(formData.employeeType) && (
-                            <SelectItem value={formData.employeeType}>{formData.employeeType}</SelectItem>
+                          {formData.employeeType?.trim() && !['contract', 'permanent'].includes(formData.employeeType.trim()) && (
+                            <SelectItem value={formData.employeeType.trim()}>{formData.employeeType.trim()}</SelectItem>
                           )}
                         </SelectContent>
                       </Select>
@@ -3118,7 +3122,7 @@ export default function EmployeeManagement() {
               <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
                 <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-[#000000] hover:border-purple-300 dark:hover:border-purple-700 transition-all duration-300 hover:shadow-md flex-shrink-0">
                   <UserIcon className="h-4 w-4 mr-2 text-purple-600" />
-                  <SelectValue placeholder="Role" />
+                  <SelectValue placeholder="All Departments" />
                 </SelectTrigger>
                 <SelectContent className="border-2 shadow-2xl">
                   <SelectItem value="all" className="cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950 transition-colors font-medium">
@@ -3126,11 +3130,12 @@ export default function EmployeeManagement() {
                       All Departments
                     </div>
                   </SelectItem>
-                  {departments.map((dept, index) => {
+                  {departments.filter((dept) => Boolean(dept && dept.trim())).map((dept) => {
+                    const cleanDept = dept.trim();
                     return (
-                      <SelectItem key={dept} value={dept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
+                      <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
                         <div className="flex items-center gap-2">
-                          {dept}
+                          {cleanDept}
                         </div>
                       </SelectItem>
                     );
@@ -3143,7 +3148,7 @@ export default function EmployeeManagement() {
               <Select value={selectedRole} onValueChange={setSelectedRole}>
                 <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-[#000000] hover:border-purple-300 dark:hover:border-purple-700 transition-all duration-300 hover:shadow-md flex-shrink-0">
                   <UserIcon className="h-4 w-4 mr-2 text-purple-600" />
-                  <SelectValue placeholder="Role" />
+                  <SelectValue placeholder="All Roles" />
                 </SelectTrigger>
                 <SelectContent className="border-2 shadow-2xl">
                   <SelectItem value="all" className="cursor-pointer hover:bg-purple-50 dark:hover:bg-purple-950 transition-colors font-medium">
@@ -3969,8 +3974,8 @@ export default function EmployeeManagement() {
                   <SelectContent>
                     <SelectItem value="contract">Contract-based</SelectItem>
                     <SelectItem value="permanent">Permanent</SelectItem>
-                    {formData.employeeType && !['contract', 'permanent'].includes(formData.employeeType) && (
-                      <SelectItem value={formData.employeeType}>{formData.employeeType}</SelectItem>
+                    {formData.employeeType?.trim() && !['contract', 'permanent'].includes(formData.employeeType.trim()) && (
+                      <SelectItem value={formData.employeeType.trim()}>{formData.employeeType.trim()}</SelectItem>
                     )}
                   </SelectContent>
                 </Select>
@@ -4187,11 +4192,14 @@ export default function EmployeeManagement() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Departments</SelectItem>
-                    {departments.map((dept) => (
-                      <SelectItem key={dept} value={dept}>
-                        {dept}
-                      </SelectItem>
-                    ))}
+                    {departments.filter((dept) => Boolean(dept && dept.trim())).map((dept) => {
+                      const cleanDept = dept.trim();
+                      return (
+                        <SelectItem key={cleanDept} value={cleanDept}>
+                          {cleanDept}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
               </div>

@@ -1,8 +1,9 @@
+import { Suspense, lazy } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/contexts/AuthContext";
 import { LanguageProvider } from "@/contexts/LanguageContext";
 import { NotificationProvider } from "@/contexts/NotificationContext";
@@ -12,44 +13,49 @@ import { LeaveBalanceProvider } from "@/contexts/LeaveBalanceContext";
 import { HolidayProvider } from "@/contexts/HolidayContext";
 import ProtectedRoute from "@/components/ProtectedRoute";
 import MainLayout from "@/components/layout/MainLayout";
-import LandingPage from "@/pages/LandingPage";
-import Login from "@/pages/Login";
-import Chat from "@/pages/attendance/chat/Chat";
-import AdminDashboard from "@/pages/admin/AdminDashboard";
-import HRDashboard from "@/pages/hr/HRDashboard";
-import ManagerDashboard from "@/pages/manager/ManagerDashboard";
-import TeamLeadDashboard from "@/pages/team_lead/TeamLeadDashboard";
-import EmployeeDashboard from "@/pages/employee/EmployeeDashboard";
-import NotFound from "./pages/NotFound";
-import AttendancePage from "@/pages/attendance/AttendancePage";
-import AttendanceWithToggle from "@/pages/attendance/AttendanceWithToggle";
-import AttendanceManager from "@/pages/attendance/AttendanceManager";
-import TaskManagement from "@/pages/tasks/TaskManagement";
-import EmployeeManagement from "@/pages/employees/EmployeeManagement";
-import BranchManagement from "@/pages/departments/DepartmentManagement";
-import Reports from "@/pages/reports/Reports";
-import LeaveManagement from "@/pages/leaves/LeaveManagement";
-import HiringManagement from "@/pages/hiring/HiringManagement";
-import TeamManagement from "@/pages/teams/TeamManagement";
-import ShiftScheduleManagement from "@/pages/shifts/ShiftScheduleManagement";
-import TeamShifts from "@/pages/shifts/TeamShifts";
-import AccessControl from "@/pages/access/AccessControl";
-import Profile from "@/pages/profile/Profile";
-import SettingsPage from "@/pages/settings/SettingsPage";
-import ContactSupport from "@/pages/ContactSupport";
-import WFHRequests from "@/pages/wfh/WFHRequests";
 import RouteRestorer from "@/components/RouteRestorer";
-import SalaryDashboard from "@/pages/salary/SalaryDashboard";
-import AddEditSalary from "@/pages/salary/AddEditSalary";
-import SalaryDetails from "@/pages/salary/SalaryDetails";
-import AddIncrement from "@/pages/salary/AddIncrement";
 import { WFHProvider } from "@/contexts/WFHContext";
-import ProjectManagement from "@/pages/projects/ProjectManagement";
-import MeetingsPage from "@/pages/meetings/MeetingsPage";
-import ExpensesPage from "@/pages/expenses/ExpensesPage";
-import AddExpensePage from "@/pages/expenses/AddExpensePage";
-import EmployeeExpensesPage from "@/pages/expenses/EmployeeExpensesPage";
-import { Video } from 'lucide-react';
+
+const LandingPage = lazy(() => import("@/pages/LandingPage"));
+const Login = lazy(() => import("@/pages/Login"));
+const Chat = lazy(() => import("@/pages/attendance/chat/Chat"));
+const AdminDashboard = lazy(() => import("@/pages/admin/AdminDashboard"));
+const HRDashboard = lazy(() => import("@/pages/hr/HRDashboard"));
+const ManagerDashboard = lazy(() => import("@/pages/manager/ManagerDashboard"));
+const TeamLeadDashboard = lazy(() => import("@/pages/team_lead/TeamLeadDashboard"));
+const EmployeeDashboard = lazy(() => import("@/pages/employee/EmployeeDashboard"));
+const NotFound = lazy(() => import("./pages/NotFound"));
+const AttendanceWithToggle = lazy(() => import("@/pages/attendance/AttendanceWithToggle"));
+const AttendanceManager = lazy(() => import("@/pages/attendance/AttendanceManager"));
+const TaskManagement = lazy(() => import("@/pages/tasks/TaskManagement"));
+const EmployeeManagement = lazy(() => import("@/pages/employees/EmployeeManagement"));
+const BranchManagement = lazy(() => import("@/pages/departments/DepartmentManagement"));
+const Reports = lazy(() => import("@/pages/reports/Reports"));
+const LeaveManagement = lazy(() => import("@/pages/leaves/LeaveManagement"));
+const HiringManagement = lazy(() => import("@/pages/hiring/HiringManagement"));
+const TeamManagement = lazy(() => import("@/pages/teams/TeamManagement"));
+const ShiftScheduleManagement = lazy(() => import("@/pages/shifts/ShiftScheduleManagement"));
+const TeamShifts = lazy(() => import("@/pages/shifts/TeamShifts"));
+const AccessControl = lazy(() => import("@/pages/access/AccessControl"));
+const Profile = lazy(() => import("@/pages/profile/Profile"));
+const SettingsPage = lazy(() => import("@/pages/settings/SettingsPage"));
+const ContactSupport = lazy(() => import("@/pages/ContactSupport"));
+const WFHRequests = lazy(() => import("@/pages/wfh/WFHRequests"));
+const SalaryDashboard = lazy(() => import("@/pages/salary/SalaryDashboard"));
+const AddEditSalary = lazy(() => import("@/pages/salary/AddEditSalary"));
+const SalaryDetails = lazy(() => import("@/pages/salary/SalaryDetails"));
+const AddIncrement = lazy(() => import("@/pages/salary/AddIncrement"));
+const ProjectManagement = lazy(() => import("@/pages/projects/ProjectManagement"));
+const MeetingsPage = lazy(() => import("@/pages/meetings/MeetingsPage"));
+const ExpensesPage = lazy(() => import("@/pages/expenses/ExpensesPage"));
+const AddExpensePage = lazy(() => import("@/pages/expenses/AddExpensePage"));
+const EmployeeExpensesPage = lazy(() => import("@/pages/expenses/EmployeeExpensesPage"));
+
+const PageFallback = () => (
+  <div className="min-h-screen flex items-center justify-center">
+    <div className="h-12 w-12 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+  </div>
+);
 
 const queryClient = new QueryClient();
 
@@ -70,6 +76,7 @@ const App = () => {
                           <ChatProvider>
                             <Toaster />
                             <Sonner />
+                            <Suspense fallback={<PageFallback />}>
                             <Routes>
                               {/* Public Routes */}
                               <Route path="/" element={<LandingPage />} />
@@ -492,6 +499,7 @@ const App = () => {
                               {/* 404 Route */}
                               <Route path="*" element={<NotFound />} />
                             </Routes>
+                            </Suspense>
                           </ChatProvider>
                         </NotificationProvider>
                       </HolidayProvider>

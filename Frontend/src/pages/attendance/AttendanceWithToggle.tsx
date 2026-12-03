@@ -897,6 +897,35 @@ const AttendanceWithToggle: React.FC = () => {
     }
   }, [viewMode, canViewEmployeeAttendance, loadAllWfhRequests]);
 
+  // Scroll & highlight target WFH request when navigated from a notification (?wfhId=...)
+  useEffect(() => {
+    if (viewMode !== "wfh_requests" || isLoadingWfhRequests || allWfhRequests.length === 0) return;
+    const wfhId = new URLSearchParams(routerLocation.search).get("wfhId");
+    if (!wfhId) return;
+
+    const pendingList = allWfhRequests.filter((req) => req.status === "pending");
+    const pendingIdx = pendingList.findIndex((req) => String(req.wfhId || req.id) === String(wfhId));
+    if (pendingIdx >= 0) {
+      const targetPage = Math.floor(pendingIdx / pendingWfhItemsPerPage) + 1;
+      if (targetPage !== pendingWfhCurrentPage) {
+        setPendingWfhCurrentPage(targetPage);
+      }
+    }
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`wfh-request-${wfhId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.add("ring-2", "ring-primary", "ring-offset-2");
+        window.setTimeout(() => {
+          el.classList.remove("ring-2", "ring-primary", "ring-offset-2");
+        }, 3000);
+      }
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [viewMode, isLoadingWfhRequests, allWfhRequests, routerLocation.search, pendingWfhItemsPerPage, pendingWfhCurrentPage]);
+
   // Reset pagination on filter change
   useEffect(() => {
     setCurrentPage(1);
@@ -2332,6 +2361,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Submitted",
@@ -2406,6 +2436,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Updated",
@@ -2439,6 +2470,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Deleted",
@@ -2475,6 +2507,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadAllWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: `Request ${action === "approve" ? "Approved" : "Rejected"}`,
@@ -3996,7 +4029,7 @@ const AttendanceWithToggle: React.FC = () => {
                           ),
                         )
                       }
-                      className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-gray-200 dark:border-gray-800 focus:ring-2 focus:ring-blue-500 rounded-xl"
+                      className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-gray-200 dark:border-gray-800 focus:ring-2 focus:ring-blue-500 rounded-xl placeholder:not-italic placeholder:font-normal"
                     />
                   </div>
                 </div>
@@ -4477,6 +4510,7 @@ const AttendanceWithToggle: React.FC = () => {
                       .map((request) => (
                         <div
                           key={request.id}
+                          id={`wfh-request-${request.wfhId || request.id}`}
                           className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
                         >
                           <div className="flex items-start justify-between">
@@ -5671,7 +5705,7 @@ const AttendanceWithToggle: React.FC = () => {
                             ),
                           )
                         }
-                        className="pl-10"
+                        className="pl-10 placeholder:not-italic placeholder:font-normal"
                       />
                     </div>
                     <div className="border rounded-md max-h-40 overflow-y-auto mt-2">

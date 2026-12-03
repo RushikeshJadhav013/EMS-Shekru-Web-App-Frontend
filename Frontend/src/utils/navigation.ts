@@ -12,6 +12,7 @@ export const normalizeRole = (role?: string | null): string => {
   const clean = role.toLowerCase().trim();
   if (clean === 'teamlead') return 'team_lead';
   if (clean === 'staff') return 'employee';
+  if (clean === 'superadmin') return 'admin';
   return clean;
 };
 

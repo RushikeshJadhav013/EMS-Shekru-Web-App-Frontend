@@ -84,7 +84,7 @@ export const NotificationBell: React.FC = () => {
       markAsRead(notification.id);
     }
     const rawRole = (user?.role || 'employee').toLowerCase();
-    const userRole = rawRole === 'teamlead' ? 'team_lead' : rawRole;
+    const userRole = rawRole === 'teamlead' ? 'team_lead' : rawRole === 'superadmin' ? 'admin' : rawRole;
     const isApprover = ['admin', 'hr', 'manager', 'team_lead'].some(r => userRole.includes(r));
     const roleBase = getRoleBasePath(userRole);
     if (notification.type === 'leave') {
@@ -369,14 +369,6 @@ export const NotificationBell: React.FC = () => {
             <p className="text-sm font-medium text-red-600 dark:text-red-400">Unable to load notifications</p>
             <p className="text-xs text-muted-foreground mt-1">Please try again later</p>
           </div>
-        ) : allNotifications.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-            <div className="h-20 w-20 rounded-full bg-gradient-to-br from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 flex items-center justify-center mb-4">
-              <Bell className="h-10 w-10 text-blue-400 dark:text-blue-600" />
-            </div>
-            <p className="text-sm font-medium">No notifications found</p>
-            <p className="text-xs text-muted-foreground mt-1">You're all caught up!</p>
-          </div>
         ) : (
           <Tabs defaultValue="all" value={activeTab} onValueChange={setActiveTab} className="w-full">
             <div className="w-full overflow-x-auto scrollbar-hide border-b bg-muted/30">
@@ -425,18 +417,18 @@ export const NotificationBell: React.FC = () => {
                   </TabsTrigger>
                 )}
 
-                {wfhNotifications.length > 0 && (
-                  <TabsTrigger
-                    value="wfh"
-                    className="rounded-none border-b-2 border-transparent data-[state=active]:border-teal-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
-                  >
-                    <Home className="h-3.5 w-3.5 mr-2 text-teal-500" />
-                    <span className="text-xs font-semibold uppercase tracking-wider">WFH</span>
+                <TabsTrigger
+                  value="wfh"
+                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-teal-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
+                >
+                  <Home className="h-3.5 w-3.5 mr-2 text-teal-500" />
+                  <span className="text-xs font-semibold uppercase tracking-wider">WFH</span>
+                  {wfhNotifications.length > 0 && (
                     <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-teal-500 text-white border-0">
                       {wfhNotifications.length}
                     </Badge>
-                  </TabsTrigger>
-                )}
+                  )}
+                </TabsTrigger>
 
                 {meetingNotifications.length > 0 && (
                   <TabsTrigger
@@ -534,8 +526,12 @@ export const NotificationBell: React.FC = () => {
             <ScrollArea className="h-[450px] w-full max-w-full overflow-x-hidden [&>div>div]:!block [&>div>div]:!w-full [&>div>div]:!min-w-0 [&_[data-radix-scroll-area-viewport]>div]:!block [&_[data-radix-scroll-area-viewport]>div]:!w-full [&_[data-radix-scroll-area-viewport]>div]:!max-w-full [&_[data-radix-scroll-area-viewport]]:!overflow-x-hidden">
               <TabsContent value="all" className="m-0 divide-y w-full max-w-full overflow-hidden">
                 {allNotifications.length === 0 ? (
-                  <div className="flex items-center justify-center py-8 text-muted-foreground">
-                    <p className="text-sm">No notifications found</p>
+                  <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+                    <div className="h-20 w-20 rounded-full bg-gradient-to-br from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 flex items-center justify-center mb-4">
+                      <Bell className="h-10 w-10 text-blue-400 dark:text-blue-600" />
+                    </div>
+                    <p className="text-sm font-medium">No notifications found</p>
+                    <p className="text-xs text-muted-foreground mt-1">You're all caught up!</p>
                   </div>
                 ) : (
                   allNotifications.map((notification) => (

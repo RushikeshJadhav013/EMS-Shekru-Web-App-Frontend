@@ -81,7 +81,7 @@ import {
   getExpenseDateYMD,
   getTodayYMD,
   getPastMonthsYMD,
-} from '@/pages/expenses/ExpensesPage';
+} from '@/constants/expenseConstants';
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 

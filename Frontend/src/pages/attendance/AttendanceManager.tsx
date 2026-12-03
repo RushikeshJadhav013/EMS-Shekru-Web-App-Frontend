@@ -241,7 +241,8 @@ const AttendanceManager: React.FC = () => {
   useEffect(() => {
     const queryParams = new URLSearchParams(routerLocation.search);
     const tab = queryParams.get("tab");
-    if (tab === "wfh-requests" || tab === "wfh_requests" || tab === "wfh") {
+    const wfhId = queryParams.get("wfhId");
+    if (tab === "wfh-requests" || tab === "wfh_requests" || tab === "wfh" || wfhId) {
       setActiveTab("wfh-requests");
     } else if (tab === "office-hours" || tab === "office_hours") {
       setActiveTab("office-hours");
@@ -751,7 +752,43 @@ const AttendanceManager: React.FC = () => {
     if (activeTab === "wfh-requests" && isAdmin) {
       loadAdminWfhRequests();
     }
-  }, [activeTab, isAdmin]);
+  }, [activeTab, isAdmin, routerLocation.search]);
+
+  useEffect(() => {
+    if (activeTab !== "wfh-requests" || isLoadingWfhRequests || allWfhRequests.length === 0) return;
+    const wfhId = new URLSearchParams(routerLocation.search).get("wfhId");
+    if (!wfhId) return;
+
+    const pendingList = allWfhRequests.filter((req) => req.status === "pending");
+    const pendingIdx = pendingList.findIndex((req) => String(req.id) === String(wfhId));
+    if (pendingIdx >= 0) {
+      const targetPage = Math.floor(pendingIdx / pendingWfhItemsPerPage) + 1;
+      if (targetPage !== pendingWfhCurrentPage) {
+        setPendingWfhCurrentPage(targetPage);
+      }
+    } else {
+      const decisionIdx = filteredRecentDecisions.findIndex((req) => String(req.id) === String(wfhId));
+      if (decisionIdx >= 0) {
+        const targetPage = Math.floor(decisionIdx / wfhItemsPerPage) + 1;
+        if (targetPage !== wfhCurrentPage) {
+          setWfhCurrentPage(targetPage);
+        }
+      }
+    }
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`wfh-request-${wfhId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.add("ring-2", "ring-blue-600", "ring-offset-2");
+        window.setTimeout(() => {
+          el.classList.remove("ring-2", "ring-blue-600", "ring-offset-2");
+        }, 3000);
+      }
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [activeTab, isLoadingWfhRequests, allWfhRequests, routerLocation.search, pendingWfhItemsPerPage, pendingWfhCurrentPage, filteredRecentDecisions, wfhItemsPerPage, wfhCurrentPage]);
 
   // Refresh office hours data and department list whenever the admin opens the tab.
   useEffect(() => {
@@ -2034,6 +2071,7 @@ const AttendanceManager: React.FC = () => {
 
       // Reload requests to ensure consistency
       await loadAdminWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
     } catch (error) {
       console.error("Error processing WFH request:", error);
       toast({
@@ -2214,7 +2252,7 @@ const AttendanceManager: React.FC = () => {
                       ),
                     )
                   }
-                  className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-black rounded-xl focus:ring-2 focus:ring-blue-500 font-bold text-sm"
+                  className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-black rounded-xl focus:ring-2 focus:ring-blue-500 font-bold text-sm placeholder:not-italic placeholder:font-normal"
                 />
               </div>
             </div>
@@ -3034,7 +3072,7 @@ const AttendanceManager: React.FC = () => {
                             placeholder="Type employee name or ID..."
                             value={employeeSearch}
                             onChange={(e) => setEmployeeSearch(e.target.value)}
-                            className="pl-10 h-11 border-2 border-black rounded-xl bg-white font-bold"
+                            className="pl-10 h-11 border-2 border-black rounded-xl bg-white font-bold placeholder:not-italic placeholder:font-normal"
                           />
                         </div>
                       </div>
@@ -3626,6 +3664,7 @@ const AttendanceManager: React.FC = () => {
                           .map((request) => (
                             <div
                               key={request.id}
+                              id={`wfh-request-${request.id}`}
                               className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
                             >
                               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
@@ -3843,6 +3882,7 @@ const AttendanceManager: React.FC = () => {
                             .map((request) => (
                               <div
                                 key={request.id}
+                                id={`wfh-request-${request.id}`}
                                 className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
                               >
                                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">

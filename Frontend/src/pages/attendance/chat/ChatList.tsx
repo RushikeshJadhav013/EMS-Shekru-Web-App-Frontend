@@ -11,6 +11,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { formatChatTimestampIST } from '@/utils/timezone';
 import { cn } from '@/lib/utils';
+import { getChatNavigationUrl } from '@/utils/navigation';
 import AddChatModal from '@/components/chat/AddChatModal';
 import ChatTypeSelectorModal from '@/components/chat/ChatTypeSelectorModal';
 
@@ -76,8 +77,8 @@ const ChatList: React.FC = () => {
   const filteredChats = useMemo(() => {
     // Sort chats by updatedAt (most recent first)
     const sortedChats = [...chats].sort((a, b) => {
-      const dateA = new Date(a.updatedAt || a.createdAt).getTime();
-      const dateB = new Date(b.updatedAt || b.createdAt).getTime();
+      const dateA = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
+      const dateB = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
       return dateB - dateA;
     });
 
@@ -113,9 +114,8 @@ const ChatList: React.FC = () => {
 
   const handleChatClick = (chat: any) => {
     setActiveChat(chat);
-    const slug = localStorage.getItem('company_slug');
-    const basePath = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-    navigate(`${basePath}/${chat.id}`);
+    const { url, state } = getChatNavigationUrl(user?.role, chat.id);
+    navigate(url, state ? { state } : undefined);
   };
 
   const getLastMessagePreview = (chat: any) => {
@@ -334,6 +334,9 @@ const ChatList: React.FC = () => {
                     <p className={cn("truncate text-xs font-normal flex-1 min-w-0 mr-2", themeClasses.textSecondary)}>
                       {chat.type === 'group'
                         ? (chat.participants?.map((p: any) => {
+                          if (String(p.userId) === String(user?.id)) {
+                            return user?.name || p.userName || 'You';
+                          }
                           const userDetails = availableUsers?.find((u: any) => u.id?.toString() === p.userId?.toString());
                           return userDetails?.name || p.userName || 'Member';
                         }).join(', ') || 'No members')

@@ -22,7 +22,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { EXPENSE_CATEGORIES } from '@/pages/expenses/ExpensesPage';
+import {
+  EXPENSE_CATEGORIES,
+  CATEGORY_SUBCATEGORY_MAP,
+  COST_CENTERS,
+  CLIENT_PROJECTS,
+  PAYMENT_MODES,
+} from '@/constants/expenseConstants';
 import {
   expensesService,
   VendorResponse,
@@ -33,52 +39,6 @@ import {
 
 // Local storage key shared with Admin Expense management module
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
-
-// Dependent Category and Sub-category Mapping
-export const CATEGORY_SUBCATEGORY_MAP: Record<string, string[]> = {
-  travel_conveyance: ['Taxi / Cab', 'Flight', 'Fuel / Mileage', 'Train / Metro', 'Auto / Bus', 'Parking & Toll'],
-  food_refreshments: ['Client Lunch / Dinner', 'Team Lunch', 'Daily Snacks & Beverages', 'Overtime Meal'],
-  office_supplies: ['Desk Accessories', 'Printer Cartridges', 'Pantry Essentials', 'Cleaning Supplies'],
-  stationery: ['Notepads & Pens', 'Printing Paper', 'Folders & Binders', 'Stamps & Envelopes'],
-  electricity: ['Office Utility Power', 'Generator Fuel / Back-up'],
-  internet_telephone: ['Office Broadband / Fiber', 'Mobile Bill Reimbursement', 'VoIP / Landline'],
-  rent_maintenance: ['Office Space Rent', 'HVAC / AC Maintenance', 'Building Maintenance Charges', 'Plumbing / Electrical Repairs'],
-  software_subscription: ['Cloud Hosting (AWS/GCP/Azure)', 'SaaS Tools & Licenses', 'Developer Tools', 'Domain & Security Certificates'],
-  employee_welfare: ['Team Outing', 'Employee Health / Medical First Aid', 'Celebrations & Festivals', 'Training / Workshop'],
-  client_meeting: ['Conference Room Rental', 'Client Entertainment', 'Gifts / Hampers for Clients'],
-  marketing: ['Online Ads (Google/Meta)', 'Print Material / Brochures', 'Events & Sponsorship', 'Promotional Merchandise'],
-  courier: ['Domestic Courier', 'International Shipping', 'Local Document Delivery'],
-  repairs_maintenance: ['IT Hardware Repairs', 'Furniture Maintenance', 'Office Equipment Overhaul'],
-  miscellaneous: ['Bank Charges', 'Government / Filing Fees', 'General Miscellaneous'],
-};
-
-export const COST_CENTERS = [
-  'CC-01: Engineering & Technology',
-  'CC-02: Human Resources & Admin',
-  'CC-03: Sales & Business Development',
-  'CC-04: Marketing & Growth',
-  'CC-05: Product & Design',
-  'CC-06: Operations & Support',
-  'CC-07: Finance & Legal',
-];
-
-export const CLIENT_PROJECTS = [
-  'Internal / Corporate Operations',
-  'Project Alpha (FinTech Client)',
-  'EMS Shekru Web App',
-  'Client Portal Migration',
-  'Enterprise CRM Implementation',
-  'Cloud Infrastructure Modernization',
-  'Client Onboarding - Q4 Initiative',
-];
-
-export const PAYMENT_MODES = [
-  'Corporate Card',
-  'Personal Card (Reimbursement)',
-  'UPI / QR Code',
-  'Bank Transfer (NEFT/RTGS)',
-  'Cash',
-];
 
 export default function AddExpensePage() {
   const { user } = useAuth();

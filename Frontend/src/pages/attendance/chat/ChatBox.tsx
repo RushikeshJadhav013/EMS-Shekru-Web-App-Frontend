@@ -161,20 +161,25 @@ const ChatBox: React.FC = () => {
 
 
   useEffect(() => {
-    if (chatId) {
+    if (chatId && availableUsers.length === 0) {
       loadAvailableUsers();
-      if (!activeChat || activeChat.id !== chatId) {
+    }
+  }, [chatId, availableUsers.length, loadAvailableUsers]);
+
+  useEffect(() => {
+    if (chatId) {
+      if (!activeChat || String(activeChat.id) !== String(chatId)) {
         const foundChat = chats.find(chat => chat.id?.toString() === chatId?.toString());
         if (foundChat) {
           setActiveChat(foundChat);
         }
       }
     }
-  }, [chatId, activeChat, chats, setActiveChat, loadAvailableUsers]);
+  }, [chatId, activeChat, chats, setActiveChat]);
 
   // Synchronously compute the chat to display to prevent "Loading..." flickers
   const displayedChat = useMemo(() => {
-    if (activeChat?.id === chatId) return activeChat;
+    if (activeChat && String(activeChat.id) === String(chatId)) return activeChat;
     const found = chats.find(c => c.id?.toString() === chatId?.toString());
     return found || activeChat;
   }, [activeChat, chats, chatId]);
@@ -184,13 +189,13 @@ const ChatBox: React.FC = () => {
   }, [displayedChat, user]);
 
   useEffect(() => {
-    if (activeChat && messages.length > 0) {
+    if (activeChat && chatId && String(activeChat.id) === String(chatId) && messages.length > 0) {
       const unreadMessageIds = messages
-        .filter(m => !m.isRead && m.senderId?.toString() !== user?.id?.toString())
+        .filter(m => String(m.chatId) === String(chatId) && !m.isRead && m.senderId?.toString() !== user?.id?.toString())
         .map(m => m.id);
       if (unreadMessageIds.length > 0) markAsRead(activeChat.id, unreadMessageIds);
     }
-  }, [activeChat, messages, markAsRead, user?.id]);
+  }, [activeChat, chatId, messages, markAsRead, user?.id]);
 
   const handleExitChat = useCallback(() => {
     setActiveChat(null);
@@ -477,7 +482,12 @@ const ChatBox: React.FC = () => {
   }, [displayedChat, availableUsers, user]);
 
   const enrichedMessages = useMemo(() => {
-    return messages.map(msg => {
+    const activeChatIdStr = displayedChat?.id ? String(displayedChat.id) : chatId ? String(chatId) : null;
+    const chatMessages = activeChatIdStr
+      ? messages.filter(msg => !msg.chatId || String(msg.chatId) === activeChatIdStr)
+      : messages;
+
+    return chatMessages.map(msg => {
       const isOwn = msg.senderId?.toString() === user?.id?.toString();
       if (isOwn) {
         return {
@@ -489,7 +499,7 @@ const ChatBox: React.FC = () => {
       }
 
       const userDetails = availableUsers?.find(u => u.id?.toString() === msg.senderId?.toString());
-      const participantDetails = activeChat?.participants?.find(p => p.userId?.toString() === msg.senderId?.toString());
+      const participantDetails = displayedChat?.participants?.find(p => p.userId?.toString() === msg.senderId?.toString());
 
       return {
         ...msg,
@@ -498,7 +508,7 @@ const ChatBox: React.FC = () => {
         senderAvatar: userDetails?.profilePhoto || msg.senderAvatar
       };
     });
-  }, [messages, availableUsers, displayedChat, user]);
+  }, [messages, availableUsers, displayedChat, chatId, user]);
 
   const isDark = themeMode === 'dark' || (themeMode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
 
@@ -619,11 +629,17 @@ const ChatBox: React.FC = () => {
               <p
                 className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5"
                 title={displayedChat.participants?.map((p: any) => {
+                  if (String(p.userId) === String(user?.id)) {
+                    return user?.name || p.userName || 'You';
+                  }
                   const userDetails = availableUsers?.find((u: any) => u.id?.toString() === p.userId?.toString());
                   return userDetails?.name || p.userName || 'Member';
                 }).join(', ')}
               >
                 {displayedChat.participants?.map((p: any) => {
+                  if (String(p.userId) === String(user?.id)) {
+                    return user?.name || p.userName || 'You';
+                  }
                   const userDetails = availableUsers?.find((u: any) => u.id?.toString() === p.userId?.toString());
                   return userDetails?.name || p.userName || 'Member';
                 }).join(', ')}
@@ -1025,7 +1041,7 @@ const ChatBox: React.FC = () => {
                         <div className="flex items-center gap-3">
                           <Avatar className="h-9 w-9">
                             <AvatarImage src={memberDetails?.profilePhoto} />
-                            <AvatarFallback className="bg-slate-100 font-bold text-xs">{p.userName.charAt(0)}</AvatarFallback>
+                            <AvatarFallback className="bg-slate-100 font-bold text-xs">{(memberDetails?.name || p.userName || 'M').charAt(0).toUpperCase()}</AvatarFallback>
                           </Avatar>
                           <div>
                             <p className="text-sm font-bold leading-none mb-1">{memberDetails?.name || p.userName} {p.userId === user?.id && <span className="text-[10px] text-green-500 font-black ml-1">(You)</span>}</p>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation, useParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
@@ -66,6 +66,7 @@ import { Badge } from '@/components/ui/badge';
 import ChatNotificationBadge from '@/components/chat/ChatNotificationBadge';
 import { useChatSafe } from '@/contexts/ChatContext';
 import { ScopeSelectorDialog } from '@/components/common/ScopeSelectorDialog';
+import ErrorBoundary from '@/components/ErrorBoundary';
 import { useEffect } from 'react';
 
 const MainLayout: React.FC = () => {
@@ -136,20 +137,33 @@ const MainLayout: React.FC = () => {
 
   if (!user) return null;
 
+  const normalizeNavRole = (role: UserRole): string => {
+    if (role === 'teamlead') return 'team_lead';
+    if (role === 'staff') return 'employee';
+    return role;
+  };
+
   const getNavigationItems = () => {
-    const commonItems = [
-      { icon: Home, label: t.navigation.home, path: `/${user.role}` },
-      { icon: Clock, label: t.navigation.attendance, path: `/${user.role}/attendance` },
-      { icon: CalendarDays, label: t.navigation.leaves, path: `/${user.role}/leaves`, badgeCount: unreadLeavesCount },
-      { icon: ClipboardList, label: t.navigation.tasks, path: `/${user.role}/tasks`, badgeCount: unreadTasksCount },
-      { icon: MessageCircle, label: t.navigation.chat, path: `/${user.role}/chat` },
+    const baseRole = normalizeNavRole(user.role);
+    const commonItems: Array<{
+      icon: typeof Home;
+      label: string;
+      path: string;
+      badgeCount?: number;
+      isHome?: boolean;
+    }> = [
+      { icon: Home, label: t.navigation.home, path: `/${baseRole}`, isHome: true },
+      { icon: Clock, label: t.navigation.attendance, path: `/${baseRole}/attendance` },
+      { icon: CalendarDays, label: t.navigation.leaves, path: `/${baseRole}/leaves`, badgeCount: unreadLeavesCount },
+      { icon: ClipboardList, label: t.navigation.tasks, path: `/${baseRole}/tasks`, badgeCount: unreadTasksCount },
+      { icon: MessageCircle, label: t.navigation.chat, path: `/${baseRole}/chat` },
       { icon: Banknote, label: t.navigation.salary, path: '/salary' },
       { icon: Video, label: t.navigation.meetings, path: '/meetings', badgeCount: unreadMeetingsCount },
     ];
 
     const roleSpecificItems: Record<UserRole, typeof commonItems> = {
       admin: [
-        { icon: Home, label: t.navigation.home, path: '/admin' },
+        { icon: Home, label: t.navigation.home, path: '/admin', isHome: true },
         { icon: Clock, label: t.navigation.attendance, path: '/admin/attendance' },
         { icon: Users, label: t.navigation.employees, path: '/admin/employees' },
         { icon: Briefcase, label: t.navigation.departments, path: '/admin/branches' },
@@ -164,7 +178,7 @@ const MainLayout: React.FC = () => {
         { icon: BarChart3, label: t.navigation.reports, path: '/admin/reports' },
       ],
       hr: [
-        { icon: Home, label: t.navigation.home, path: '/hr' },
+        { icon: Home, label: t.navigation.home, path: '/hr', isHome: true },
         { icon: Clock, label: t.navigation.attendance, path: '/hr/attendance' },
         { icon: Users, label: t.navigation.employees, path: '/hr/employees' },
         { icon: Briefcase, label: t.navigation.departments, path: '/hr/branches' },
@@ -225,21 +239,36 @@ const MainLayout: React.FC = () => {
 
   const navigationItems = getNavigationItems();
 
+  const stripTrailingSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') : p);
+
+  const supportsSubRoutes = (itemPath: string, isHome?: boolean) => {
+    if (isHome) return false;
+    const clean = stripTrailingSlash(itemPath);
+    const withoutSlug = companySlug && clean.startsWith(`/${companySlug}/`)
+      ? clean.slice(companySlug.length + 1)
+      : clean;
+
+    return ['/chat', '/expenses', '/employees', '/hiring', '/projects', '/reports', '/branches', '/salary'].some(
+      (segment) => withoutSlug === segment || withoutSlug.endsWith(segment)
+    );
+  };
+
   // Custom function to determine if a navigation item should be active
-  const isNavItemActive = (itemPath: string) => {
-    const currentPath = location.pathname;
+  const isNavItemActive = (itemPath: string, isHome?: boolean) => {
+    const cleanCurrentPath = stripTrailingSlash(location.pathname);
+    const cleanItemPath = stripTrailingSlash(itemPath);
 
-    // Exact match for home/dashboard
-    if (itemPath === `/${user.role}`) {
-      return currentPath === itemPath;
+    // Exact match only for Home/Dashboard (with or without companySlug)
+    if (isHome) {
+      return cleanCurrentPath === cleanItemPath;
     }
 
-    // For chat and other main management routes, use startsWith to catch sub-routes
-    if (itemPath.includes('/chat') || itemPath.includes('/expenses') || itemPath.includes('/employees') || itemPath.includes('/hiring') || itemPath.includes('/projects') || itemPath.includes('/reports') || itemPath.includes('/branches')) {
-      return currentPath.startsWith(itemPath);
+    // For routes with nested sub-pages (e.g. /chat/:id, /employees/new, /salary/employee/:id)
+    if (supportsSubRoutes(cleanItemPath, isHome)) {
+      return cleanCurrentPath === cleanItemPath || cleanCurrentPath.startsWith(`${cleanItemPath}/`);
     }
 
-    return currentPath === itemPath;
+    return cleanCurrentPath === cleanItemPath;
   };
 
   return (
@@ -269,7 +298,10 @@ const MainLayout: React.FC = () => {
             </Button>
 
             {/* Logo */}
-            <div className="flex items-center cursor-pointer group" onClick={() => navigate(companySlug ? `/${companySlug}/${user.role}` : `/${user.role}`)}>
+            <div className="flex items-center cursor-pointer group" onClick={() => {
+              const baseRole = normalizeNavRole(user.role);
+              navigate(companySlug ? `/${companySlug}/${baseRole}` : `/${baseRole}`);
+            }}>
               <Logo
                 className="flex items-center gap-2 group-hover:scale-[1.02] transition-transform duration-200"
                 iconClassName="h-10 w-10 drop-shadow-sm"
@@ -404,19 +436,19 @@ const MainLayout: React.FC = () => {
             className={`${sidebarOpen ? 'w-80' : 'w-[72px]'
               } hidden lg:flex flex-shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground backdrop-blur-xl transition-all duration-300 shadow-[20px_0_30px_-15px_rgba(0,0,0,0.05)] overflow-hidden relative z-40`}
           >
-            <div className="flex-1 space-y-2 px-2 py-4 overflow-y-auto scrollbar-none transition-all">
+            <div className="flex-1 space-y-2 px-3 py-4 overflow-y-auto scrollbar-none transition-all">
               <nav className="space-y-1 focus:outline-none">
                 {navigationItems.map((item) => {
-                  const isActive = isNavItemActive(item.path);
+                  const isActive = isNavItemActive(item.path, item.isHome);
                   return (
                     <NavLink
                       key={item.path}
                       to={item.path}
-                      end={!item.path.includes('/chat')}
+                      end={!supportsSubRoutes(item.path, item.isHome)}
                       title={!sidebarOpen ? item.label : ''}
-                      className={`group relative flex items-center rounded-xl transition-all duration-300 ${sidebarOpen ? 'gap-4 px-2 py-3.5' : 'justify-center w-[56px] h-[56px] mx-auto mb-2'
+                      className={`group relative flex items-center rounded-xl transition-all duration-300 ${sidebarOpen ? 'gap-3 px-2.5 py-3' : 'justify-center w-[56px] h-[56px] mx-auto mb-2'
                         } ${isActive
-                          ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/25 font-bold scale-[1.02]'
+                          ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/25 font-bold'
                           : 'text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:translate-x-1'
                         }`}
                     >
@@ -434,26 +466,26 @@ const MainLayout: React.FC = () => {
                           ? 'text-primary-foreground scale-110'
                           : 'text-sidebar-foreground/70 group-hover:text-primary'
                           }`} />
-                        {item.path.includes('/chat') && <ChatNotificationBadge />}
+                        {supportsSubRoutes(item.path, item.isHome) && item.path.endsWith('/chat') && <ChatNotificationBadge />}
 
                         {/* Badge for Collapsed State */}
-                        {!sidebarOpen && 'badgeCount' in item && item.badgeCount > 0 && (
+                        {!sidebarOpen && 'badgeCount' in item && (item.badgeCount ?? 0) > 0 && (
                           <div className="absolute -top-1.5 -right-1.5 h-5 w-5 bg-destructive rounded-full border-2 border-sidebar flex items-center justify-center">
-                            <span className="text-[10px] font-bold text-destructive-foreground">{item.badgeCount > 9 ? '9+' : item.badgeCount}</span>
+                            <span className="text-[10px] font-bold text-destructive-foreground">{(item.badgeCount ?? 0) > 9 ? '9+' : item.badgeCount}</span>
                           </div>
                         )}
                       </div>
 
                       {/* Label */}
                       {sidebarOpen && (
-                        <div className="flex flex-col flex-1 overflow-hidden">
+                        <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
                           <span className="font-bold text-[15px] tracking-tight truncate">
                             {item.label}
                           </span>
                           {/* Notification Badge */}
-                          {'badgeCount' in item && item.badgeCount > 0 && (
-                            <Badge className="ml-auto bg-destructive text-destructive-foreground border-0 text-[10px] h-5 min-w-[20px] px-1 flex items-center justify-center font-bold">
-                              {item.badgeCount > 9 ? '9+' : item.badgeCount}
+                          {'badgeCount' in item && (item.badgeCount ?? 0) > 0 && (
+                            <Badge className="ml-auto shrink-0 bg-destructive text-destructive-foreground border-0 text-[10px] h-5 min-w-[20px] px-1.5 flex items-center justify-center font-bold">
+                              {(item.badgeCount ?? 0) > 9 ? '9+' : item.badgeCount}
                             </Badge>
                           )}
                         </div>
@@ -461,7 +493,7 @@ const MainLayout: React.FC = () => {
 
                       {/* Arrow for non-active items */}
                       {sidebarOpen && !isActive && (
-                        <ChevronRight className="h-5 w-5 opacity-0 group-hover:opacity-40 transition-all -translate-x-2 group-hover:translate-x-0" />
+                        <ChevronRight className="h-5 w-5 shrink-0 opacity-0 group-hover:opacity-40 transition-all -translate-x-2 group-hover:translate-x-0" />
                       )}
                     </NavLink>
                   )
@@ -508,14 +540,14 @@ const MainLayout: React.FC = () => {
               <div className="flex-1 space-y-2 px-2 py-4 overflow-y-auto scrollbar-none">
                 <nav className="space-y-1.5 focus:outline-none">
                   {navigationItems.map((item) => {
-                    const isActive = isNavItemActive(item.path);
+                    const isActive = isNavItemActive(item.path, item.isHome);
                     return (
                       <NavLink
                         key={item.path}
                         to={item.path}
-                        end={!item.path.includes('/chat')}
+                        end={!supportsSubRoutes(item.path, item.isHome)}
                         onClick={() => setMobileMenuOpen(false)}
-                        className={`group relative flex items-center gap-4 rounded-2xl px-2 py-3.5 transition-all duration-300 ${isActive
+                        className={`group relative flex items-center gap-3 rounded-2xl px-2.5 py-3 transition-all duration-300 ${isActive
                           ? 'bg-primary text-primary-foreground shadow-lg shadow-primary/25 font-bold'
                           : 'text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
                           }`}
@@ -534,15 +566,17 @@ const MainLayout: React.FC = () => {
                             ? 'text-primary-foreground scale-110'
                             : 'text-sidebar-foreground/70'
                             }`} />
-                          {item.path.includes('/chat') && <ChatNotificationBadge />}
+                          {supportsSubRoutes(item.path, item.isHome) && item.path.endsWith('/chat') && <ChatNotificationBadge />}
                         </div>
 
-                        <span className="font-bold text-[15px] tracking-tight truncate">{item.label}</span>
-                        {'badgeCount' in item && item.badgeCount > 0 && (
-                          <Badge className="ml-auto bg-destructive text-destructive-foreground border-0 text-[10px] h-5 min-w-[20px] px-1 flex items-center justify-center font-bold">
-                            {item.badgeCount > 9 ? '9+' : item.badgeCount}
-                          </Badge>
-                        )}
+                        <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                          <span className="font-bold text-[15px] tracking-tight truncate">{item.label}</span>
+                          {'badgeCount' in item && (item.badgeCount ?? 0) > 0 && (
+                            <Badge className="ml-auto shrink-0 bg-destructive text-destructive-foreground border-0 text-[10px] h-5 min-w-[20px] px-1.5 flex items-center justify-center font-bold">
+                              {(item.badgeCount ?? 0) > 9 ? '9+' : item.badgeCount}
+                            </Badge>
+                          )}
+                        </div>
                       </NavLink>
                     )
                   })}
@@ -596,7 +630,17 @@ const MainLayout: React.FC = () => {
             }
           >
             <div className={location.pathname.includes('/chat') ? 'w-full h-full flex flex-col flex-1 min-w-0 overflow-hidden' : 'w-full max-w-7xl'}>
-              <Outlet />
+              <ErrorBoundary key={location.pathname.replace(/\/chat\/.*$/, '/chat')}>
+                <Suspense
+                  fallback={
+                    <div className="flex items-center justify-center py-24">
+                      <div className="h-10 w-10 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+                    </div>
+                  }
+                >
+                  <Outlet />
+                </Suspense>
+              </ErrorBoundary>
             </div>
 
             {!location.pathname.includes('/chat') && (
