@@ -92,6 +92,7 @@ import {
   Layers,
 } from "lucide-react";
 import { format } from "date-fns";
+import { jsPDF } from "jspdf";
 import {
   formatIST,
   formatDateTimeIST,
@@ -468,6 +469,8 @@ const TaskManagement: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+  const [projectViewMode, setProjectViewMode] = useState<"list" | "grid">("list");
+  
   const [taskOwnershipFilter, setTaskOwnershipFilter] = useState<
     "all" | "received" | "created"
   >("received");
@@ -519,6 +522,7 @@ const TaskManagement: React.FC = () => {
   const [isProjectsLoading, setIsProjectsLoading] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const createTaskInFlightRef = React.useRef(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskWithPassMeta | null>(null);
@@ -598,12 +602,14 @@ const TaskManagement: React.FC = () => {
   const [exportDepartmentFilter, setExportDepartmentFilter] =
     useState<string>("all");
   const [isExporting, setIsExporting] = useState(false);
+  const [isProjectExporting, setIsProjectExporting] = useState(false);
 
   // Pagination states
   const [taskCurrentPage, setTaskCurrentPage] = useState(1);
   const [taskItemsPerPage, setTaskItemsPerPage] = useState(10);
   const [projectCurrentPage, setProjectCurrentPage] = useState(1);
   const [projectItemsPerPage, setProjectItemsPerPage] = useState(10);
+  const [projectTaskPages, setProjectTaskPages] = useState<Record<string, number>>({});
   const [activeScopeError, setActiveScopeError] = useState(false);
   const [debugBranchId, setDebugBranchId] = useState(localStorage.getItem('branchId') || '');
   const [debugCompanyId, setDebugCompanyId] = useState(localStorage.getItem('companyId') || '');
@@ -616,6 +622,7 @@ const TaskManagement: React.FC = () => {
           : p
       )
     );
+    setProjectTaskPages((pages) => ({ ...pages, [projectId]: 1 }));
   }, []);
 
   const isCreateDisabled =
@@ -1015,27 +1022,16 @@ const TaskManagement: React.FC = () => {
       }
 
       // Sort tasks by status priority first, then by deadline within each status
-      const sortedTasks = updatedConverted.sort((a, b) => {
-        // Define status priority order: todo -> in-progress -> overdue -> completed -> cancelled
-        const statusOrder = {
-          todo: 0,
-          "in-progress": 1,
-          overdue: 2,
-          completed: 3,
-          cancelled: 4,
-        };
-        const aStatusPriority = statusOrder[a.status] ?? 999;
-        const bStatusPriority = statusOrder[b.status] ?? 999;
+      
+const sortedTasks = [...updatedConverted].sort((a: any, b: any) => {
+  const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+  const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
 
-        // First sort by status priority
-        if (aStatusPriority !== bStatusPriority) {
-          return aStatusPriority - bStatusPriority;
-        }
+  return dateB - dateA;
+});
 
-        // Within same status, sort by ID (latest first) to show newest tasks at the top
-        return Number(b.id) - Number(a.id);
-      });
-      setTasks(sortedTasks);
+setTasks(sortedTasks);
+
       setTaskHistory({});
       await Promise.all(
         sortedTasks.map((task) => fetchAndStoreHistory(task.id)),
@@ -1986,11 +1982,18 @@ const TaskManagement: React.FC = () => {
           return true;
         });
 
-        return {
-          ...p,
-          filteredTasks: filteredProjectTasks,
-          projectMatchesSearch,
-        };
+        const sortedProjectTasks = [...filteredProjectTasks].sort((a: any, b: any) => {
+  const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+  const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+
+  return dateB - dateA;
+});
+
+return {
+  ...p,
+  filteredTasks: sortedProjectTasks,
+  projectMatchesSearch,
+};
       })
       .filter((p) => p.projectMatchesSearch || p.filteredTasks.length > 0);
   }, [projects, tasks, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch]);
@@ -2002,12 +2005,61 @@ const TaskManagement: React.FC = () => {
     return filteredProjects.slice(startIndex, endIndex);
   }, [filteredProjects, projectCurrentPage, projectItemsPerPage]);
 
+  const projectsWithPaginatedTasks = useMemo(
+    () =>
+      paginatedProjects.map((project) => {
+        const projectId = String(project.project_id ?? project.id);
+        const taskCount = project.filteredTasks.length;
+        const totalPages = Math.ceil(taskCount / 10);
+        const currentPage = Math.min(
+          projectTaskPages[projectId] || 1,
+          Math.max(totalPages, 1),
+        );
+        const startIndex = (currentPage - 1) * 10;
+
+        return {
+          ...project,
+          taskPagination: {
+            currentPage,
+            totalPages,
+            startIndex,
+            endIndex: Math.min(startIndex + 10, taskCount),
+            paginatedTasks: project.filteredTasks.slice(startIndex, startIndex + 10),
+          },
+        };
+      }),
+    [paginatedProjects, projectTaskPages],
+  );
+
+  useEffect(() => {
+    setProjectTaskPages((currentPages) => {
+      let hasInvalidPage = false;
+      const nextPages = { ...currentPages };
+
+      filteredProjects.forEach((project) => {
+        const projectId = String(project.project_id ?? project.id);
+        const totalPages = Math.ceil(project.filteredTasks.length / 10);
+        const lastPage = Math.max(totalPages, 1);
+        if ((nextPages[projectId] || 1) > lastPage) {
+          nextPages[projectId] = lastPage;
+          hasInvalidPage = true;
+        }
+      });
+
+      return hasInvalidPage ? nextPages : currentPages;
+    });
+  }, [filteredProjects]);
+
   const projectTotalPages = Math.ceil(filteredProjects.length / projectItemsPerPage);
+  const expandedProjectsForExport = filteredProjects.filter(
+    (project) => project.isExpanded,
+  );
 
   // Reset project pagination when filters change
   useEffect(() => {
     setProjectCurrentPage(1);
-  }, [searchQuery, filterStatus, taskOwnershipFilter]);
+    setProjectTaskPages({});
+  }, [searchQuery, filterStatus, isOverdueFilterActive, taskOwnershipFilter]);
 
   // Counts for the Project View stat cards
   const projectCounts = useMemo(() => {
@@ -2182,6 +2234,8 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
+    if (createTaskInFlightRef.current) return;
+    createTaskInFlightRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -2287,6 +2341,7 @@ const TaskManagement: React.FC = () => {
         variant: "destructive",
       });
     } finally {
+      createTaskInFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -3345,6 +3400,254 @@ const TaskManagement: React.FC = () => {
     toast,
   ]);
 
+  const handleProjectExport = useCallback(() => {
+    // If no projects are loaded or filtered
+    if (filteredProjects.length === 0) {
+      toast({
+        title: "No projects to export",
+        description: "There are no projects available to export.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    // Determine target projects:
+    // 1. If user expanded specific project(s), export those expanded project(s).
+    // 2. If no project is expanded, export all currently filtered projects.
+    const targetProjects = expandedProjectsForExport.length > 0
+      ? expandedProjectsForExport
+      : filteredProjects;
+
+    const totalTasksCount = targetProjects.reduce(
+      (sum, p) => sum + (Array.isArray(p.filteredTasks) ? p.filteredTasks.length : 0),
+      0,
+    );
+
+    if (totalTasksCount === 0) {
+      toast({
+        title: "No tasks to export",
+        description: "The selected project(s) do not contain any tasks to export.",
+      });
+      return;
+    }
+
+    setIsProjectExporting(true);
+
+    const statusLabels: Record<BaseTask["status"], string> = {
+      todo: "To Do",
+      "in-progress": "In Progress",
+      overdue: "Overdue",
+      completed: "Completed",
+      cancelled: "Cancelled",
+    };
+
+    try {
+      const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+      const margin = 36;
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const tableWidth = pageWidth - margin * 2;
+      const columns = [
+        { title: "Task / Description", width: tableWidth * 0.28 },
+        { title: "Assigned To", width: tableWidth * 0.17 },
+        { title: "Assigned By", width: tableWidth * 0.17 },
+        { title: "Priority", width: tableWidth * 0.1 },
+        { title: "Deadline", width: tableWidth * 0.14 },
+        { title: "Status", width: tableWidth * 0.14 },
+      ];
+      const headerHeight = 24;
+      let y = 112;
+
+      const isSingleProject = targetProjects.length === 1;
+      const singleProject = targetProjects[0];
+
+      // Draw Main Header
+      const drawMainHeader = (projectName?: string) => {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(18);
+        doc.setTextColor(15, 23, 42);
+        doc.text("Project Task Report", margin, 48);
+
+        doc.setFontSize(11);
+        if (isSingleProject) {
+          doc.text(`Project: ${singleProject.name}`, margin, 72);
+          doc.setFont("helvetica", "normal");
+          doc.text(`Total Tasks: ${singleProject.filteredTasks?.length || 0}`, pageWidth - margin, 72, {
+            align: "right",
+          });
+        } else {
+          doc.text(
+            projectName ? `Project: ${projectName}` : `All Filtered Projects (${targetProjects.length} Projects)`,
+            margin,
+            72,
+          );
+          doc.setFont("helvetica", "normal");
+          doc.text(`Total Tasks: ${totalTasksCount}`, pageWidth - margin, 72, {
+            align: "right",
+          });
+        }
+
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Generated: ${formatDateIST(new Date(), "MMM dd, yyyy")}`, margin, 90);
+      };
+
+      const drawTableHeader = () => {
+        doc.setFillColor(79, 70, 229);
+        doc.rect(margin, y, tableWidth, headerHeight, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(9);
+        doc.setTextColor(255, 255, 255);
+
+        let x = margin;
+        columns.forEach((column) => {
+          doc.text(column.title, x + 6, y + 16);
+          x += column.width;
+        });
+        y += headerHeight;
+      };
+
+      drawMainHeader();
+      drawTableHeader();
+
+      targetProjects.forEach((proj, projIndex) => {
+        const tasksToExport = Array.isArray(proj.filteredTasks) ? proj.filteredTasks : [];
+
+        // If multiple projects, print a project subheader bar if not single project
+        if (!isSingleProject) {
+          if (y + 36 > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(proj.name);
+            drawTableHeader();
+          }
+
+          // Project separator section
+          doc.setFillColor(241, 245, 249);
+          doc.rect(margin, y, tableWidth, 24, "F");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(10);
+          doc.setTextColor(30, 41, 59);
+          doc.text(`📁 Project: ${proj.name} (${tasksToExport.length} task${tasksToExport.length === 1 ? "" : "s"})`, margin + 8, y + 16);
+          y += 24;
+        }
+
+        if (tasksToExport.length === 0) {
+          if (y + 24 > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(proj.name);
+            drawTableHeader();
+          }
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(8);
+          doc.setTextColor(100, 116, 139);
+          doc.text("No tasks found for this project.", margin + 12, y + 16);
+          y += 24;
+          return;
+        }
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+
+        tasksToExport.forEach((task, index) => {
+          const assignedTo = getAssignedToInfo(
+            task.assignedTo?.[0] || "",
+            task.assignedToRole,
+            task.assignedToName,
+          ).name;
+          const assignedBy = getAssignedByInfo(
+            task.assignedBy,
+            task.assignedByRole,
+            task.assignedByName,
+          ).name;
+          const taskDetails = [
+            `#${task.id || "—"} ${task.title || "Untitled task"}`,
+            task.description ? `Description: ${task.description}` : "",
+          ].filter(Boolean).join("\n");
+          const values = [
+            taskDetails,
+            assignedTo,
+            assignedBy,
+            capitalizePriority(task.priority || "medium"),
+            formatDisplayDate(task.deadline),
+            statusLabels[task.status] || String(task.status || "Unknown"),
+          ];
+          const cellLines = values.map((value, cellIndex) => {
+            const lines = doc.splitTextToSize(String(value || "-"), columns[cellIndex].width - 12);
+            if (lines.length <= 5) return lines;
+            const truncatedLines = lines.slice(0, 5);
+            truncatedLines[4] = `${truncatedLines[4].slice(0, -3)}...`;
+            return truncatedLines;
+          });
+          const rowHeight = Math.max(
+            28,
+            Math.max(...cellLines.map((lines) => lines.length)) * 11 + 12,
+          );
+
+          if (y + rowHeight > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(!isSingleProject ? proj.name : undefined);
+            drawTableHeader();
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(15, 23, 42);
+          }
+
+          doc.setFillColor(index % 2 === 0 ? 248 : 255, index % 2 === 0 ? 250 : 255, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.rect(margin, y, tableWidth, rowHeight, "FD");
+
+          let x = margin;
+          columns.forEach((column, cellIndex) => {
+            cellLines[cellIndex].forEach((line, lineIndex) => {
+              doc.text(line, x + 6, y + 14 + lineIndex * 11);
+            });
+            x += column.width;
+            if (cellIndex < columns.length - 1) {
+              doc.line(x, y, x, y + rowHeight);
+            }
+          });
+          y += rowHeight;
+        });
+
+        // Add small spacing between projects if multi-project
+        if (!isSingleProject && projIndex < targetProjects.length - 1) {
+          y += 12;
+        }
+      });
+
+      const fileName = isSingleProject
+        ? `${String(singleProject.name || "project").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "project"}_task_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`
+        : `projects_task_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`;
+
+      doc.save(fileName);
+      toast({
+        title: "Export Successful",
+        description: isSingleProject
+          ? `${singleProject.name} task report downloaded as PDF.`
+          : `${targetProjects.length} project(s) task report downloaded as PDF.`,
+      });
+    } catch (error) {
+      console.error("Project task export failed:", error);
+      toast({
+        title: "Export Failed",
+        description: error instanceof Error ? error.message : "Failed to export project report.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsProjectExporting(false);
+    }
+  }, [
+    filteredProjects,
+    expandedProjectsForExport,
+    getAssignedByInfo,
+    getAssignedToInfo,
+    toast,
+  ]);
+
   return (
     <div className="w-full space-y-6">
       {/* Modern Header */}
@@ -3811,10 +4114,17 @@ const TaskManagement: React.FC = () => {
                                     if (checked) {
                                       setNewTask((prev) => ({
                                         ...prev,
-                                        assignedTo: [
-                                          ...prev.assignedTo,
-                                          emp.userId,
-                                        ],
+                                        assignedTo:
+                                          emp.userId !== userId &&
+                                          prev.assignedTo.length === 1 &&
+                                          prev.assignedTo[0] === userId
+                                            ? [emp.userId]
+                                            : Array.from(
+                                                new Set([
+                                                  ...prev.assignedTo,
+                                                  emp.userId,
+                                                ]),
+                                              ),
                                       }));
                                     } else {
                                       setNewTask((prev) => ({
@@ -4832,59 +5142,130 @@ const TaskManagement: React.FC = () => {
               <CardHeader className="border-b-2 border-[#000000] bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 pb-6">
                 <div className="flex flex-col gap-6">
                   <div className="flex items-center gap-2 border-b border-black/5 dark:border-white/5 pb-4">
-                    <div className="h-10 w-10 rounded-lg bg-slate-950 dark:bg-slate-50 flex items-center justify-center">
-                      <Filter className="h-5 w-5 text-white dark:text-black" />
+                    <div className="h-10 w-10 rounded-lg bg-[#4F46E5] dark:bg-[#4F46E5] flex items-center justify-center">
+                      <Filter className="h-5 w-5 text-white" />
                     </div>
                     <CardTitle className="text-[20px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>Filter Projects</CardTitle>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
-                      <div className="relative">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
-                        <Input
-                          className="pl-9 w-full sm:w-[280px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm"
-                          placeholder="Search projects, tasks, assignees..."
-                          style={{ color: '#000000', fontSize: '14px' }}
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                        />
+                  <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-end gap-4">
+                      <div className="flex flex-col gap-2">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
+                        <div className="relative">
+                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
+                          <Input
+                            className="pl-9 w-full sm:w-[280px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm"
+                            placeholder="Search projects, tasks, assignees..."
+                            style={{ color: '#000000', fontSize: '14px' }}
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
+                        <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
+                          <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Status</SelectItem>
+                            <SelectItem value="todo">To Do</SelectItem>
+                            <SelectItem value="in-progress">In Progress</SelectItem>
+                            <SelectItem value="overdue">Overdue</SelectItem>
+                            <SelectItem value="completed">Completed</SelectItem>
+                            <SelectItem value="cancelled">Cancelled</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="flex flex-col gap-2">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
+                        <Select
+                          value={taskOwnershipFilter}
+                          onValueChange={(value: "all" | "received" | "created") =>
+                            setTaskOwnershipFilter(value)
+                          }
+                        >
+                          <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="received">Assigned to Me</SelectItem>
+                            <SelectItem value="created">Created by Me</SelectItem>
+                            <SelectItem value="all">Entire View</SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
                     </div>
 
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
-                      <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
-                        <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All Status</SelectItem>
-                          <SelectItem value="todo">To Do</SelectItem>
-                          <SelectItem value="in-progress">In Progress</SelectItem>
-                          <SelectItem value="overdue">Overdue</SelectItem>
-                          <SelectItem value="completed">Completed</SelectItem>
-                          <SelectItem value="cancelled">Cancelled</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <div className="ml-auto flex flex-wrap items-end gap-3">
+                      <div className="flex flex-col gap-2">
+                        <Label className="text-[14px] font-black text-black dark:text-white">View Mode</Label>
+                        <div className="flex h-11 rounded-xl border-2 border-black/10 bg-slate-100 p-1 shadow-inner dark:border-white/10 dark:bg-slate-800">
+                          <Button
+                            variant={projectViewMode === "list" ? "default" : "ghost"}
+                            size="sm"
+                            onClick={() => setProjectViewMode("list")}
+                            className={cn(
+                              "h-full rounded-lg px-4 transition-all duration-200",
+                              projectViewMode === "list"
+                                ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
+                                : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                            )}
+                          >
+                            <ListTodo className="mr-2 h-4 w-4" />
+                            List
+                          </Button>
+                          <Button
+                            variant={projectViewMode === "grid" ? "default" : "ghost"}
+                            size="sm"
+                            onClick={() => setProjectViewMode("grid")}
+                            className={cn(
+                              "h-full rounded-lg px-4 transition-all duration-200",
+                              projectViewMode === "grid"
+                                ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
+                                : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                            )}
+                          >
+                            <Grid3x3 className="mr-2 h-4 w-4" />
+                            Grid
+                          </Button>
+                        </div>
+                      </div>
 
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
-                      <Select
-                        value={taskOwnershipFilter}
-                        onValueChange={(value: "all" | "received" | "created") =>
-                          setTaskOwnershipFilter(value)
-                        }
-                      >
-                        <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="received">Assigned to Me</SelectItem>
-                          <SelectItem value="created">Created by Me</SelectItem>
-                          <SelectItem value="all">Entire View</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <div className="flex flex-col gap-2">
+                        <Label className="text-[14px] font-black text-black dark:text-white">Actions</Label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleProjectExport}
+                          disabled={isProjectExporting || filteredProjects.length === 0}
+                          title={
+                            filteredProjects.length === 0
+                              ? "No projects available to export"
+                              : expandedProjectsForExport.length === 1
+                              ? `Export PDF report for ${expandedProjectsForExport[0].name}`
+                              : expandedProjectsForExport.length > 1
+                              ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
+                              : "Export PDF report for all projects"
+                          }
+                          className="h-11 gap-2 rounded-lg border-2 border-black/20 bg-white px-6 text-[14px] font-black text-black shadow-sm transition-all duration-200 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-white/20 dark:bg-gray-950 dark:text-white dark:hover:border-blue-600 dark:hover:bg-blue-600 disabled:opacity-50"
+                        >
+                          {isProjectExporting ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Exporting...
+                            </>
+                          ) : (
+                            <>
+                              <Download className="h-4 w-4" />
+                              Export PDF
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -4902,10 +5283,26 @@ const TaskManagement: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    <div className="space-y-4">
-                      {paginatedProjects.map((project) => (
-                        <div key={project.project_id} className="group transition-all">
-                          <div className={`p-5 cursor-pointer rounded-2xl transition-all border-2 border-[#000000] ${project.isExpanded ? "bg-violet-50/50" : "bg-white hover:bg-slate-50"}`} onClick={() => toggleProject(project.project_id)}>
+                    <div className={projectViewMode === "grid"
+                      ? "grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3"
+                      : "space-y-4"}
+                    >
+                      {projectsWithPaginatedTasks.map((project) => (
+                        <div
+                          key={project.project_id}
+                          className={cn(
+                            "group transition-all",
+                            projectViewMode === "grid" && project.isExpanded && "col-span-full"
+                          )}
+                        >
+                          <div
+                            className={cn(
+                              "p-5 cursor-pointer rounded-2xl transition-all border-2 border-[#000000]",
+                              projectViewMode === "grid" && !project.isExpanded && "h-full",
+                              project.isExpanded ? "bg-violet-50/50" : "bg-white hover:bg-slate-50"
+                            )}
+                            onClick={() => toggleProject(project.project_id)}
+                          >
                             <div className="flex items-center justify-between gap-6">
                               <div className="flex items-center gap-5 flex-1 min-w-0">
                                 <div className={`h-14 w-14 rounded-xl flex items-center justify-center transition-all shadow-md ${project.isExpanded ? "bg-gradient-to-br from-violet-500 to-purple-600 text-white" : "bg-slate-100 text-slate-400 group-hover:text-violet-500"}`}>
@@ -4945,7 +5342,7 @@ const TaskManagement: React.FC = () => {
                                   </TableHeader>
                                   <TableBody>
                                     {project.filteredTasks && project.filteredTasks.length > 0 ? (
-                                      project.filteredTasks.map((task: any) => {
+                                      project.taskPagination.paginatedTasks.map((task: any) => {
                                         const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
                                         const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
                                         const isCreator = task.assignedBy === userId;
@@ -5123,6 +5520,74 @@ const TaskManagement: React.FC = () => {
                                     )}
                                   </TableBody>
                                 </Table>
+                                {project.filteredTasks.length > 0 && (
+                                  <div className="flex flex-col gap-3 border-t border-black/10 px-4 py-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
+                                    <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                                      Showing {project.taskPagination.startIndex + 1}–{project.taskPagination.endIndex} of {project.filteredTasks.length} tasks
+                                    </p>
+                                    {project.taskPagination.totalPages > 1 && (
+                                      <nav
+                                        aria-label={`Pagination for ${project.name} tasks`}
+                                        className="flex flex-wrap items-center justify-center gap-1"
+                                      >
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
+                                          disabled={project.taskPagination.currentPage === 1}
+                                          onClick={() =>
+                                            setProjectTaskPages((pages) => ({
+                                              ...pages,
+                                              [String(project.project_id ?? project.id)]: project.taskPagination.currentPage - 1,
+                                            }))
+                                          }
+                                        >
+                                          Previous
+                                        </Button>
+                                        {Array.from(
+                                          { length: project.taskPagination.totalPages },
+                                          (_, index) => index + 1,
+                                        ).map((page) => (
+                                          <Button
+                                            key={page}
+                                            type="button"
+                                            variant={project.taskPagination.currentPage === page ? "default" : "outline"}
+                                            size="sm"
+                                            aria-current={project.taskPagination.currentPage === page ? "page" : undefined}
+                                            aria-label={`Page ${page}`}
+                                            className={project.taskPagination.currentPage === page
+                                              ? "bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:hover:bg-violet-600"
+                                              : "border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"}
+                                            onClick={() =>
+                                              setProjectTaskPages((pages) => ({
+                                                ...pages,
+                                                [String(project.project_id ?? project.id)]: page,
+                                              }))
+                                            }
+                                          >
+                                            {page}
+                                          </Button>
+                                        ))}
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
+                                          disabled={project.taskPagination.currentPage === project.taskPagination.totalPages}
+                                          onClick={() =>
+                                            setProjectTaskPages((pages) => ({
+                                              ...pages,
+                                              [String(project.project_id ?? project.id)]: project.taskPagination.currentPage + 1,
+                                            }))
+                                          }
+                                        >
+                                          Next
+                                        </Button>
+                                      </nav>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           )}

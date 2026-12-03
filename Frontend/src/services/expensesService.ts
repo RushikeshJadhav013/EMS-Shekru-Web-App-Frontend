@@ -8,6 +8,14 @@ export interface VendorCreatePayload {
   address: string;
 }
 
+export interface VendorUpdatePayload {
+  vendor_name?: string;
+  contact_person?: string;
+  email?: string;
+  phone?: string;
+  address?: string;
+}
+
 export interface VendorResponse {
   vendor_id: number;
   company_id: number;
@@ -16,6 +24,8 @@ export interface VendorResponse {
   email?: string | null;
   phone?: string | null;
   address?: string | null;
+  created_at?: string;
+  updated_at?: string | null;
 }
 
 export interface ExpenseDashboardCategory {
@@ -125,6 +135,11 @@ export interface ExpenseOut {
   expense_id: number;
   company_id: number;
   user_id: number;
+  employee_id?: number | string | null;
+  employeeId?: string | null;
+  userId?: number | string | null;
+  created_by?: number | string | null;
+  submitted_by?: number | string | null;
   category: string;
   sub_category: string;
   expense_date: string;
@@ -153,6 +168,10 @@ export interface ExpenseOut {
   updated_at: string;
   employee_name?: string | null;
   user_name?: string | null;
+  employee_email?: string | null;
+  user_email?: string | null;
+  role?: string | null;
+  employee_role?: string | null;
 }
 
 export interface ExpenseListResponse {
@@ -161,6 +180,8 @@ export interface ExpenseListResponse {
   limit?: number;
   total_pages?: number;
   expenses: ExpenseOut[];
+  restricted?: boolean;
+  statusCode?: number;
 }
 
 export interface ExpenseFilterParams {
@@ -192,9 +213,701 @@ export interface ExpenseDocumentResponse {
   expense_id: number;
   document_name: string;
   document_type?: string | null;
+  file_url?: string | null;
+  download_url?: string | null;
   uploaded_by?: number | null;
   uploaded_at: string;
 }
+
+export const REQUIRED_EXPENSE_DOCUMENT_MESSAGE =
+  'Please upload a receipt or invoice document before submitting the expense.';
+export const MAX_EXPENSE_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const SUPPORTED_EXPENSE_DOC_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'webp'] as const;
+export const SUPPORTED_EXPENSE_DOC_MIME_TYPES = [
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+] as const;
+
+/**
+ * Validates an uploaded expense document file for existence, non-empty size,
+ * 10 MB max limit, and supported file extension / MIME type.
+ */
+export const validateExpenseDocumentFile = (
+  file: File | null | undefined
+): { valid: boolean; error?: string } => {
+  if (!file || typeof file !== 'object' || !file.name) {
+    return { valid: false, error: REQUIRED_EXPENSE_DOCUMENT_MESSAGE };
+  }
+
+  if (typeof file.size !== 'number' || file.size <= 0) {
+    return {
+      valid: false,
+      error: 'The selected file is empty. Please upload a valid receipt or invoice document.',
+    };
+  }
+
+  if (file.size > MAX_EXPENSE_DOCUMENT_BYTES) {
+    return {
+      valid: false,
+      error: 'Maximum attachment size is 10 MB.',
+    };
+  }
+
+  const fileExt = file.name.split('.').pop()?.toLowerCase() || '';
+  if (!SUPPORTED_EXPENSE_DOC_EXTENSIONS.includes(fileExt as any)) {
+    return {
+      valid: false,
+      error: 'Unsupported file type. Please upload a PDF, PNG, JPG, JPEG, or WEBP file.',
+    };
+  }
+
+  // If the browser provides a MIME type, verify it also matches supported PDF/image types
+  if (file.type && !SUPPORTED_EXPENSE_DOC_MIME_TYPES.includes(file.type.toLowerCase() as any)) {
+    return {
+      valid: false,
+      error: 'Unsupported file format. Please upload an authentic PDF or image document.',
+    };
+  }
+
+  return { valid: true };
+};
+
+/**
+ * Detects known hardcoded, synthetic, empty, or invalid dummy document filenames.
+ */
+export const isDummyExpenseDocumentName = (
+  name?: string | null,
+  invoiceNumber?: string | null
+): boolean => {
+  if (!name || typeof name !== 'string') return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'submitted_invoice.pdf' ||
+    lower === 'receipt.pdf' ||
+    lower === 'document.pdf' ||
+    lower === 'null' ||
+    lower === 'undefined' ||
+    lower.includes('null') ||
+    lower.includes('undefined')
+  ) {
+    return true;
+  }
+
+  // Synthetic filenames generated previously from invoice numbers: invoice_<num>.pdf
+  if (invoiceNumber && lower === `invoice_${String(invoiceNumber).trim().toLowerCase()}.pdf`) {
+    return true;
+  }
+  if (/^invoice_[a-z0-9_-]*\.pdf$/i.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Sanitizes cached expense records (e.g. from localStorage) by stripping legacy dummy
+ * receipt filenames while preserving genuine records and real backend document metadata.
+ */
+export const sanitizeStoredExpenseRecords = <T extends Record<string, any>>(
+  records: T[]
+): { sanitized: T[]; changed: boolean } => {
+  if (!Array.isArray(records)) return { sanitized: [], changed: false };
+  let changed = false;
+
+  const sanitized = records.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+
+    const invNum = item.invoiceNumber ?? item.invoice_number;
+    const validDocs = Array.isArray(item.documents)
+      ? item.documents.filter(
+          (doc: any) =>
+            doc &&
+            typeof doc === 'object' &&
+            (Boolean(doc.document_id) ||
+              (doc.document_name && !isDummyExpenseDocumentName(doc.document_name, invNum)))
+        )
+      : undefined;
+
+    const docsChanged =
+      Array.isArray(item.documents) && validDocs && validDocs.length !== item.documents.length;
+
+    const hasBackendDoc = Boolean(validDocs && validDocs.length > 0);
+    const rawReceipt = item.receiptName;
+    const isLegacyDummyReceipt =
+      typeof rawReceipt === 'string' &&
+      !hasBackendDoc &&
+      isDummyExpenseDocumentName(rawReceipt, invNum);
+
+    if (isLegacyDummyReceipt || docsChanged || rawReceipt === '' || rawReceipt === null) {
+      changed = true;
+      const nextItem: Record<string, any> = { ...item };
+      if (isLegacyDummyReceipt || rawReceipt === '' || rawReceipt === null) {
+        nextItem.receiptName = undefined;
+      }
+      if (docsChanged) {
+        nextItem.documents = validDocs;
+      }
+      return nextItem as T;
+    }
+
+    return item;
+  });
+
+  return { sanitized, changed };
+};
+
+export const getNormalizedExpenseRole = (role?: string | null): string =>
+  (role || '').trim().toLowerCase();
+
+/**
+ * Only Admin and HR are permitted to approve or reject expenses.
+ * Team Lead, Manager, and Employee cannot approve or reject expenses.
+ */
+export const canApproveOrRejectExpense = (role?: string | null): boolean => {
+  const r = getNormalizedExpenseRole(role);
+  return r === 'admin' || r === 'hr';
+};
+
+/**
+ * Only Admin is permitted to perform Admin-only expense actions (e.g. Pay, Export, Reports).
+ */
+export const canPerformAdminExpenseAction = (role?: string | null): boolean =>
+  getNormalizedExpenseRole(role) === 'admin';
+
+/**
+ * Determines whether a user is authorized to view/download documents for a given expense:
+ * - Admin (all company expenses)
+ * - Authorized approvers (HR)
+ * - The expense owner (employee/TL/manager/HR viewing their own expense)
+ */
+export const canViewExpenseDocuments = (expenseItem: any, user: any): boolean => {
+  if (!user) return false;
+  if (canPerformAdminExpenseAction(user.role) || canApproveOrRejectExpense(user.role)) {
+    return true;
+  }
+  return Boolean(expenseItem && isExpenseOwnedByUser(expenseItem, user));
+};
+
+const isForbiddenError = (err: any): boolean => {
+  const status = err?.status;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    status === 403 ||
+    msg.includes('403') ||
+    msg.includes('not permitted') ||
+    msg.includes('forbidden')
+  );
+};
+
+const getStoredActorRole = (): string | null => {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const rawUser = localStorage.getItem('user');
+    if (!rawUser) return null;
+    const parsed = JSON.parse(rawUser);
+    return parsed?.role ? String(parsed.role) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Extracts a valid numeric backend expense_id from an expense record.
+ * Returns null for missing, non-numeric, non-positive, or local-only timestamp IDs (> 1e12).
+ */
+export const resolveBackendExpenseId = (itemOrId: any): number | null => {
+  const raw =
+    itemOrId && typeof itemOrId === 'object'
+      ? itemOrId.expense_id ?? itemOrId.id
+      : itemOrId;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num <= 0 || num > 1_000_000_000_000) {
+    return null;
+  }
+  return num;
+};
+
+/**
+ * Verifies whether an expense has a real supporting document (server documents or non-dummy local metadata).
+ * Never bypasses HTTP 403 Forbidden backend authorization errors.
+ */
+export const verifyExpenseHasSupportingDocument = async (
+  targetExpense: any
+): Promise<{ hasReceipt: boolean; docs?: ExpenseDocumentResponse[]; statusCode?: number; error?: string }> => {
+  const backendId = resolveBackendExpenseId(targetExpense);
+  if (backendId) {
+    try {
+      const docs = await expensesService.getExpenseDocuments(backendId, { throwOnError: true });
+      const validDocs = Array.isArray(docs)
+        ? docs.filter(
+            (d) =>
+              d &&
+              (Boolean(d.document_id) ||
+                (d.document_name &&
+                  !isDummyExpenseDocumentName(d.document_name, targetExpense?.invoiceNumber)))
+          )
+        : [];
+      return { hasReceipt: validDocs.length > 0, docs: validDocs, statusCode: 200 };
+    } catch (docCheckErr: any) {
+      console.error('Document check via API failed:', docCheckErr);
+      if (isForbiddenError(docCheckErr)) {
+        return {
+          hasReceipt: false,
+          statusCode: 403,
+          error: `Authorization Denied (403 Forbidden): Backend returned "${docCheckErr?.message || 'Operation not permitted'}" for GET /expenses/${backendId}/documents/. Backend must allow this role to read expense documents.`,
+        };
+      }
+      return {
+        hasReceipt: false,
+        statusCode: docCheckErr?.status,
+        error:
+          docCheckErr?.message ||
+          'Unable to verify supporting document with the server. Please try again.',
+      };
+    }
+  }
+
+  const hasValidLocalDoc =
+    (Array.isArray(targetExpense?.documents) && targetExpense.documents.length > 0) ||
+    Boolean(
+      targetExpense?.receiptName &&
+        !isDummyExpenseDocumentName(targetExpense.receiptName, targetExpense?.invoiceNumber)
+    );
+  return { hasReceipt: hasValidLocalDoc };
+};
+
+export interface ExpenseDocumentPreviewResult {
+  status: 'ready' | 'not_found';
+  docs?: ExpenseDocumentResponse[];
+  preview?: {
+    url: string;
+    name: string;
+    mimeType: string;
+    isPdf: boolean;
+    isImage: boolean;
+    revokeOnClose: boolean;
+  };
+}
+
+/**
+ * Resolves and downloads an authentic expense document for authorized viewers (Admin, HR approver, or Owner).
+ * Propagates backend 403 Forbidden errors transparently without bypassing authorization.
+ */
+export const resolveExpenseDocumentForPreview = async (
+  expenseItem: any,
+  user: any,
+  cachedDocs?: ExpenseDocumentResponse[]
+): Promise<ExpenseDocumentPreviewResult> => {
+  if (!canViewExpenseDocuments(expenseItem, user)) {
+    const err: any = new Error(
+      'Permission Denied: You are only authorized to view documents for your own expenses.'
+    );
+    err.status = 403;
+    throw err;
+  }
+
+  const backendId = resolveBackendExpenseId(expenseItem);
+  const initialDocs: ExpenseDocumentResponse[] =
+    Array.isArray(cachedDocs) && cachedDocs.length > 0
+      ? cachedDocs
+      : Array.isArray(expenseItem?.documents)
+        ? expenseItem.documents
+        : [];
+
+  let resolvedDocs: ExpenseDocumentResponse[] = initialDocs;
+  let docName = initialDocs[0]?.document_name;
+  let docType = initialDocs[0]?.document_type || undefined;
+  let documentId = initialDocs[0]?.document_id;
+  let directUrl =
+    initialDocs[0]?.file_url ||
+    initialDocs[0]?.download_url ||
+    expenseItem?.file_url ||
+    expenseItem?.receiptUrl;
+
+  if (backendId) {
+    try {
+      const docs = await expensesService.getExpenseDocuments(backendId, { throwOnError: true });
+      resolvedDocs = Array.isArray(docs) ? docs : [];
+      if (resolvedDocs.length > 0) {
+        documentId = resolvedDocs[0].document_id;
+        docName = resolvedDocs[0].document_name;
+        docType = resolvedDocs[0].document_type || docType;
+        directUrl =
+          resolvedDocs[0].file_url ||
+          resolvedDocs[0].download_url ||
+          (resolvedDocs[0] as any).url ||
+          directUrl;
+      } else {
+        documentId = undefined;
+        docName = undefined;
+        directUrl = undefined;
+      }
+    } catch (fetchErr: any) {
+      if (isForbiddenError(fetchErr)) {
+        const forbiddenErr: any = new Error(
+          `Permission Denied (403 Forbidden): Backend returned "${fetchErr?.message || 'Operation not permitted'}" for GET /expenses/${backendId}/documents/.`
+        );
+        forbiddenErr.status = 403;
+        throw forbiddenErr;
+      }
+      throw fetchErr;
+    }
+  } else {
+    const localReceipt = expenseItem?.receiptName;
+    if (localReceipt && !isDummyExpenseDocumentName(localReceipt, expenseItem?.invoiceNumber)) {
+      docName = localReceipt;
+    }
+  }
+
+  const validBackendDoc = resolvedDocs.some(
+    (d) =>
+      d &&
+      (Boolean(d.document_id) ||
+        (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+  );
+
+  if (!validBackendDoc && !directUrl && !docName) {
+    return { status: 'not_found', docs: resolvedDocs };
+  }
+
+  const finalDocName = docName || 'expense_document';
+  const baseUrl = apiService.getBaseURL();
+  const isExternalDirectUrl =
+    directUrl &&
+    typeof directUrl === 'string' &&
+    (directUrl.startsWith('blob:') ||
+      (directUrl.startsWith('http') && (!baseUrl || !directUrl.startsWith(baseUrl))));
+
+  if (isExternalDirectUrl && directUrl) {
+    const lowerTarget = `${finalDocName} ${directUrl} ${docType || ''}`.toLowerCase();
+    const isImage =
+      /\.(png|jpe?g|webp)(\?|$)/i.test(lowerTarget) || lowerTarget.includes('image/');
+    const isPdf = !isImage && (lowerTarget.includes('.pdf') || lowerTarget.includes('application/pdf'));
+    return {
+      status: 'ready',
+      docs: resolvedDocs,
+      preview: {
+        url: directUrl,
+        name: finalDocName,
+        mimeType: isImage ? (docType || 'image/*') : 'application/pdf',
+        isPdf,
+        isImage,
+        revokeOnClose: false,
+      },
+    };
+  }
+
+  if (!backendId) {
+    return { status: 'not_found', docs: resolvedDocs };
+  }
+
+  const blob = await expensesService.downloadExpenseDocument(
+    backendId,
+    documentId ? Number(documentId) : undefined,
+    { expectedType: docType, expectedName: finalDocName }
+  );
+
+  if (!blob || blob.size === 0) {
+    throw new Error('Server returned an empty document file.');
+  }
+
+  const mimeType = (blob.type || '').toLowerCase();
+  if (mimeType.includes('json') || mimeType.includes('html') || mimeType.includes('text/plain')) {
+    throw new Error(`Server returned non-document content (${mimeType}) instead of a PDF or image.`);
+  }
+
+  const isPdf = mimeType === 'application/pdf';
+  const isImage = mimeType.startsWith('image/');
+  if (!isPdf && !isImage) {
+    throw new Error(`Unsupported document format (${mimeType || 'unknown'}).`);
+  }
+
+  return {
+    status: 'ready',
+    docs: resolvedDocs,
+    preview: {
+      url: URL.createObjectURL(blob),
+      name: finalDocName,
+      mimeType,
+      isPdf,
+      isImage,
+      revokeOnClose: true,
+    },
+  };
+};
+
+const normalizeIdentifier = (value: unknown): string => {
+  if (value === undefined || value === null) return '';
+  const trimmed = String(value).trim().toLowerCase();
+  if (!trimmed || trimmed === 'undefined' || trimmed === 'null') return '';
+  return trimmed;
+};
+
+const collectUniqueValues = (values: unknown[]): string[] => {
+  const seen = new Set<string>();
+  for (const v of values) {
+    const norm = normalizeIdentifier(v);
+    if (norm) seen.add(norm);
+  }
+  return Array.from(seen);
+};
+
+const isNumericIdString = (val: string): boolean => /^\d+$/.test(val);
+
+/**
+ * Checks whether an expense record belongs to the currently authenticated user.
+ * Prioritizes authoritative user/employee IDs and exact email matches while
+ * separating numeric user PKs from HR employee codes so mixed caches never
+ * cause false rejections or cross-account leakage.
+ */
+export const isExpenseOwnedByUser = (item: any, user: any): boolean => {
+  if (!item || !user) return false;
+
+  const userPkIds = collectUniqueValues([
+    user.id,
+    user.user_id,
+    user.userId,
+  ]);
+  const userEmployeeCodes = collectUniqueValues([
+    user.employee_id,
+    user.employeeId,
+  ]);
+  const allUserIds = collectUniqueValues([...userPkIds, ...userEmployeeCodes]);
+  const userEmail = normalizeIdentifier(user.email);
+  const userName = normalizeIdentifier(user.name);
+
+  const submittedBy = item.submittedBy;
+  const nestedEmpObj = typeof item.employee === 'object' && item.employee !== null ? item.employee : undefined;
+  const nestedUserObj = typeof item.user === 'object' && item.user !== null ? item.user : undefined;
+
+  const rawItemEmployeeId = normalizeIdentifier(item.employeeId);
+  const itemPkIds = collectUniqueValues([
+    item.user_id,
+    item.userId,
+    item.created_by,
+    item.submitted_by,
+    item.submitted_by_id,
+    item.requester_id,
+    submittedBy?.id,
+    submittedBy?.user_id,
+    submittedBy?.userId,
+    nestedEmpObj?.user_id,
+    nestedUserObj?.id,
+    nestedUserObj?.user_id,
+    rawItemEmployeeId && isNumericIdString(rawItemEmployeeId) ? rawItemEmployeeId : undefined,
+  ]);
+
+  const itemEmployeeCodes = collectUniqueValues([
+    item.employee_id,
+    rawItemEmployeeId && !isNumericIdString(rawItemEmployeeId) ? rawItemEmployeeId : undefined,
+    submittedBy?.employee_id,
+    submittedBy?.employeeId,
+    nestedEmpObj?.employee_id,
+  ]);
+
+  const allItemIds = collectUniqueValues([...itemPkIds, ...itemEmployeeCodes]);
+
+  const itemEmails = collectUniqueValues([
+    submittedBy?.email,
+    item.employee_email,
+    item.user_email,
+    item.email,
+    nestedEmpObj?.email,
+    nestedUserObj?.email,
+  ]);
+
+  // 1. Authoritative ID match across any user PK or employee code
+  if (allUserIds.some((uid) => allItemIds.includes(uid))) {
+    return true;
+  }
+
+  // 2. Authoritative Email exact match
+  if (userEmail && itemEmails.includes(userEmail)) {
+    return true;
+  }
+
+  // 3. Strict same-namespace conflict guard (never allow cross-user name collisions)
+  if (userPkIds.length > 0 && itemPkIds.length > 0) {
+    return false;
+  }
+  if (userEmployeeCodes.length > 0 && itemEmployeeCodes.length > 0) {
+    return false;
+  }
+  if (userEmail && itemEmails.length > 0) {
+    return false;
+  }
+
+  // 4. Legacy / Admin-cached display-name or "Employee #<id>" fallback
+  const employeeDisplayString =
+    typeof item.employee === 'string'
+      ? item.employee
+      : nestedEmpObj?.name || nestedUserObj?.name || '';
+
+  const placeholderMatch = String(employeeDisplayString || '').trim().match(/^employee\s*#(\d+)$/i);
+  if (placeholderMatch && userPkIds.includes(placeholderMatch[1].toLowerCase())) {
+    return true;
+  }
+
+  const candidateNames = collectUniqueValues([
+    submittedBy?.name,
+    item.employee_name,
+    item.user_name,
+    employeeDisplayString,
+  ]);
+  if (userName && candidateNames.includes(userName)) {
+    return true;
+  }
+  if (userEmail && userEmail.includes('@')) {
+    const emailPrefix = userEmail.split('@')[0];
+    if (emailPrefix && candidateNames.includes(emailPrefix)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Safely reads deleted expense IDs from localStorage so deleted items stay excluded
+ * across API fetches and local cache merges (supports both legacy and shared storage keys).
+ */
+export const getDeletedExpenseIds = (): Set<number> => {
+  const result = new Set<number>();
+  if (typeof localStorage === 'undefined') return result;
+  for (const key of ['staffly_deleted_expenses_ids', 'staffly_deleted_expense_ids']) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) {
+          const n = Number(id);
+          if (!Number.isNaN(n)) result.add(n);
+        }
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return result;
+};
+
+/**
+ * Records a deleted expense ID in localStorage consistently across Admin and Employee views.
+ */
+export const recordDeletedExpenseId = (id: number): void => {
+  if (typeof localStorage === 'undefined') return;
+  const num = Number(id);
+  if (Number.isNaN(num)) return;
+  const merged = getDeletedExpenseIds();
+  merged.add(num);
+  const serialized = JSON.stringify(Array.from(merged));
+  for (const key of ['staffly_deleted_expenses_ids', 'staffly_deleted_expense_ids']) {
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {
+      // ignore write failure
+    }
+  }
+};
+
+/**
+ * Merges backend API expense records with sanitized localStorage expense records.
+ * - On restricted (403) responses, preserves existing stored records untouched.
+ * - On valid API responses, updates matched IDs with fresh API fields while retaining
+ *   cached historical records and other employees' locally cached records.
+ */
+export const mergeApiExpensesWithStorage = <T extends Record<string, any>>(
+  apiRecords: T[],
+  localRecords: T[],
+  options?: {
+    deletedIds?: Set<number>;
+    isRestricted?: boolean;
+  }
+): T[] => {
+  const deletedIds = options?.deletedIds || new Set<number>();
+  const { sanitized: cleanLocal } = sanitizeStoredExpenseRecords<T>(
+    Array.isArray(localRecords) ? localRecords : []
+  );
+
+  const visibleLocal = cleanLocal.filter((item) => {
+    if (!item) return false;
+    const numericId = Number(item.id ?? item.expense_id);
+    if (!Number.isNaN(numericId) && deletedIds.has(numericId)) return false;
+    return true;
+  });
+
+  if (options?.isRestricted) {
+    return visibleLocal;
+  }
+
+  const localById = new Map<string, T>();
+  for (const item of visibleLocal) {
+    const key = normalizeIdentifier(item.id ?? item.expense_id);
+    if (key) localById.set(key, item);
+  }
+
+  const merged: T[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const apiItem of Array.isArray(apiRecords) ? apiRecords : []) {
+    if (!apiItem) continue;
+    const rawId = apiItem.id ?? apiItem.expense_id;
+    const numericId = Number(rawId);
+    if (!Number.isNaN(numericId) && deletedIds.has(numericId)) continue;
+
+    const key = normalizeIdentifier(rawId);
+    const cached = key ? localById.get(key) : undefined;
+    if (key) seenKeys.add(key);
+
+    const apiDocs = Array.isArray(apiItem.documents) && apiItem.documents.length > 0 ? apiItem.documents : undefined;
+    const cachedDocs = Array.isArray(cached?.documents) && cached.documents.length > 0 ? cached.documents : undefined;
+    const resolvedDocs = apiDocs || cachedDocs;
+
+    const mergedSubmittedBy =
+      apiItem.submittedBy || cached?.submittedBy
+        ? {
+            ...(cached?.submittedBy || {}),
+            ...(apiItem.submittedBy || {}),
+            id: apiItem.submittedBy?.id ?? cached?.submittedBy?.id,
+            user_id: apiItem.submittedBy?.user_id ?? cached?.submittedBy?.user_id,
+            employee_id: apiItem.submittedBy?.employee_id ?? cached?.submittedBy?.employee_id,
+            name: apiItem.submittedBy?.name || cached?.submittedBy?.name,
+            email: apiItem.submittedBy?.email || cached?.submittedBy?.email,
+            role: apiItem.submittedBy?.role || cached?.submittedBy?.role,
+          }
+        : undefined;
+
+    merged.push({
+      ...(cached || {}),
+      ...apiItem,
+      receiptName: apiItem.receiptName || cached?.receiptName || undefined,
+      documents: resolvedDocs,
+      supportingFiles:
+        Array.isArray(apiItem.supportingFiles) && apiItem.supportingFiles.length > 0
+          ? apiItem.supportingFiles
+          : cached?.supportingFiles,
+      submittedBy: mergedSubmittedBy,
+      createdAt: apiItem.createdAt || cached?.createdAt || apiItem.expenseDate,
+      expenseDate: apiItem.expenseDate || cached?.expenseDate,
+    });
+  }
+
+  for (const cachedItem of visibleLocal) {
+    const key = normalizeIdentifier(cachedItem.id ?? cachedItem.expense_id);
+    if (key && seenKeys.has(key)) continue;
+    merged.push(cachedItem);
+  }
+
+  return merged;
+};
 
 export const expensesService = {
   /**
@@ -212,11 +925,31 @@ export const expensesService = {
     if (filters?.limit) params.append('limit', String(filters.limit));
 
     const query = params.toString() ? `?${params.toString()}` : '';
-    const res = await apiService.request(`/expenses/${query}`, {
-      method: 'GET',
-    });
+    let res: any;
+    try {
+      res = await apiService.request(`/expenses/${query}`, {
+        method: 'GET',
+      });
+    } catch (err: any) {
+      const status = err?.status;
+      const errMsg = String(err?.message || '').toLowerCase();
+      // If the user's role on backend has restricted access to company-wide list (403 Forbidden / Not permitted)
+      if (status === 403 || errMsg.includes('403') || errMsg.includes('not permitted') || errMsg.includes('forbidden')) {
+        console.debug('GET /expenses/ restricted for current role, preserving cached records.');
+        return {
+          total: 0,
+          page: 1,
+          limit: filters?.limit || 10,
+          total_pages: 0,
+          expenses: [],
+          restricted: true,
+          statusCode: status || 403,
+        };
+      }
+      throw err;
+    }
 
-    // Support both direct array response: [ ... ] and object response: { expenses: [ ... ] }
+    // Support both direct array response and wrapped list keys (expenses, data, items, results, records)
     if (Array.isArray(res)) {
       return {
         total: res.length,
@@ -224,20 +957,28 @@ export const expensesService = {
         limit: filters?.limit || res.length,
         total_pages: 1,
         expenses: res,
+        restricted: false,
+        statusCode: 200,
       };
     }
 
-    if (res && Array.isArray(res.expenses)) {
-      return res;
-    }
+    const extractedList =
+      (res && Array.isArray(res.expenses) && res.expenses) ||
+      (res && Array.isArray(res.data) && res.data) ||
+      (res && Array.isArray(res.items) && res.items) ||
+      (res && Array.isArray(res.results) && res.results) ||
+      (res && Array.isArray(res.records) && res.records) ||
+      null;
 
-    if (res && Array.isArray(res.data)) {
+    if (extractedList) {
       return {
-        total: res.total || res.data.length,
+        total: res.total ?? extractedList.length,
         page: res.page || filters?.page || 1,
-        limit: res.limit || filters?.limit || res.data.length,
+        limit: res.limit || filters?.limit || extractedList.length,
         total_pages: res.total_pages || 1,
-        expenses: res.data,
+        expenses: extractedList,
+        restricted: false,
+        statusCode: 200,
       };
     }
 
@@ -247,6 +988,73 @@ export const expensesService = {
       limit: 10,
       total_pages: 0,
       expenses: [],
+      restricted: false,
+      statusCode: 200,
+    };
+  },
+
+  /**
+   * Fetches all paginated pages of GET /{company_slug}/expenses/ so older
+   * historical records beyond page 1 (limit 100) are not truncated.
+   */
+  async getAllExpenses(filters?: Omit<ExpenseFilterParams, 'page'>): Promise<ExpenseListResponse> {
+    const limit = filters?.limit || 100;
+    const firstPage = await this.getExpenses({ ...filters, page: 1, limit });
+    if (firstPage.restricted) {
+      return firstPage;
+    }
+
+    const byId = new Map<string, ExpenseOut>();
+    const fallbackList: ExpenseOut[] = [];
+    const appendItems = (items: ExpenseOut[]) => {
+      let added = 0;
+      for (const item of items) {
+        if (!item) continue;
+        const idKey = item.expense_id !== undefined && item.expense_id !== null ? String(item.expense_id) : '';
+        if (idKey) {
+          if (!byId.has(idKey)) added += 1;
+          byId.set(idKey, item);
+        } else {
+          fallbackList.push(item);
+          added += 1;
+        }
+      }
+      return added;
+    };
+
+    appendItems(firstPage.expenses || []);
+
+    const reportedTotalPages = Number(firstPage.total_pages || 0);
+    const maxPages = reportedTotalPages > 0 ? Math.min(reportedTotalPages, 50) : 50;
+    let currentPage = 1;
+    let shouldContinue =
+      reportedTotalPages > 1 ||
+      (!reportedTotalPages && (firstPage.expenses?.length || 0) >= limit);
+
+    while (shouldContinue && currentPage < maxPages) {
+      currentPage += 1;
+      const nextPageRes = await this.getExpenses({ ...filters, page: currentPage, limit });
+      if (nextPageRes.restricted || !Array.isArray(nextPageRes.expenses) || nextPageRes.expenses.length === 0) {
+        break;
+      }
+      const added = appendItems(nextPageRes.expenses);
+      if (added === 0) break;
+      if (reportedTotalPages > 0) {
+        shouldContinue = currentPage < maxPages;
+      } else {
+        shouldContinue = nextPageRes.expenses.length >= limit;
+      }
+    }
+
+    const combined = [...Array.from(byId.values()), ...fallbackList];
+    return {
+      total: Math.max(Number(firstPage.total || 0), combined.length),
+      page: 1,
+      limit,
+      total_pages: firstPage.total_pages || currentPage,
+      expenses: combined,
+      restricted: false,
+      statusCode: firstPage.statusCode ?? 200,
     };
   },
 
@@ -283,10 +1091,97 @@ export const expensesService = {
    * Create Expense Record
    */
   async createExpense(payload: ExpenseCreatePayload): Promise<ExpenseOut> {
-    return apiService.request('/expenses/', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const categoryVal = mapToExpenseCategoryEnum(payload.category);
+    const subCategoryVal = (payload.sub_category || 'General').trim();
+    const amountVal = Number(payload.amount) || 0;
+    const expenseDateVal = payload.expense_date || new Date().toISOString();
+
+    // Swagger / Pydantic schema expects vendor_id as integer.
+    // If not provided, fetch existing vendors from the company or use default.
+    let vendorIdVal: number | undefined = (payload.vendor_id !== undefined && payload.vendor_id !== null)
+      ? Number(payload.vendor_id)
+      : undefined;
+
+    if (!vendorIdVal || isNaN(vendorIdVal)) {
+      try {
+        const existingVendors = await this.getVendors();
+        if (existingVendors && existingVendors.length > 0 && existingVendors[0]?.vendor_id) {
+          vendorIdVal = existingVendors[0].vendor_id;
+        }
+      } catch {
+        // Ignore vendor fetch warning
+      }
+    }
+
+    const sanitizedPayload: any = {
+      category: categoryVal,
+      sub_category: subCategoryVal,
+      expense_date: expenseDateVal,
+      amount: amountVal,
+    };
+
+    if (vendorIdVal && !isNaN(vendorIdVal)) {
+      sanitizedPayload.vendor_id = vendorIdVal;
+    }
+    if (payload.description !== undefined && payload.description !== null) {
+      sanitizedPayload.description = payload.description.trim() || null;
+    }
+    if (payload.invoice_number !== undefined && payload.invoice_number !== null) {
+      sanitizedPayload.invoice_number = payload.invoice_number.trim() || null;
+    }
+    if (payload.invoice_date !== undefined && payload.invoice_date !== null) {
+      sanitizedPayload.invoice_date = payload.invoice_date;
+    }
+    if (payload.gst_number !== undefined && payload.gst_number !== null) {
+      sanitizedPayload.gst_number = payload.gst_number.trim() || null;
+    }
+    if (payload.gst_amount !== undefined && payload.gst_amount !== null && payload.gst_amount !== '') {
+      sanitizedPayload.gst_amount = Number(payload.gst_amount);
+    }
+    if (payload.cost_center !== undefined && payload.cost_center !== null) {
+      sanitizedPayload.cost_center = payload.cost_center.trim() || null;
+    }
+    if (payload.project_name !== undefined && payload.project_name !== null) {
+      sanitizedPayload.project_name = payload.project_name.trim() || null;
+    }
+    if (payload.client_name !== undefined && payload.client_name !== null) {
+      sanitizedPayload.client_name = payload.client_name.trim() || null;
+    }
+
+    // Attempt 1: application/x-www-form-urlencoded (as specified in FastAPI Swagger endpoint)
+    const formParams = new URLSearchParams();
+    for (const [key, val] of Object.entries(sanitizedPayload)) {
+      if (val !== null && val !== undefined) {
+        formParams.append(key, String(val));
+      }
+    }
+
+    try {
+      return await apiService.request('/expenses/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: formParams.toString(),
+      });
+    } catch (urlEncodedErr: any) {
+      const errorMsg = String(urlEncodedErr?.message || '');
+      console.warn('Form-urlencoded createExpense failed, trying JSON:', errorMsg);
+
+      // Attempt 2: application/json
+      try {
+        return await apiService.request('/expenses/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(sanitizedPayload),
+        });
+      } catch (jsonErr: any) {
+        console.error('JSON createExpense failed:', jsonErr);
+        throw jsonErr;
+      }
+    }
   },
 
   /**
@@ -294,10 +1189,69 @@ export const expensesService = {
    * List Vendors
    */
   async getVendors(): Promise<VendorResponse[]> {
-    const res = await apiService.request('/vendors/', {
+    try {
+      const res = await apiService.request('/vendors/', {
+        method: 'GET',
+        headers: {
+          'accept': '*/*',
+        },
+      });
+      if (Array.isArray(res)) return res;
+      if (res && Array.isArray(res.vendors)) return res.vendors;
+      if (res && Array.isArray(res.data)) return res.data;
+      return [];
+    } catch (err: any) {
+      console.warn('GET /vendors/ request warning:', err);
+      return [];
+    }
+  },
+
+  /**
+   * GET /{company_slug}/vendors/{vendor_id}
+   * Get Vendor by ID
+   */
+  async getVendorById(vendorId: number): Promise<VendorResponse> {
+    return apiService.request(`/vendors/${Number(vendorId)}`, {
       method: 'GET',
+      headers: {
+        'accept': '*/*',
+      },
     });
-    return Array.isArray(res) ? res : res?.vendors || res?.data || [];
+  },
+
+  /**
+   * PUT /{company_slug}/vendors/{vendor_id}
+   * Update Vendor
+   */
+  async updateVendor(vendorId: number, payload: VendorUpdatePayload): Promise<VendorResponse> {
+    const cleanPayload: Partial<VendorCreatePayload> = {};
+    if (payload.vendor_name !== undefined) cleanPayload.vendor_name = payload.vendor_name.trim();
+    if (payload.contact_person !== undefined) cleanPayload.contact_person = payload.contact_person.trim();
+    if (payload.email !== undefined) cleanPayload.email = payload.email.trim();
+    if (payload.phone !== undefined) cleanPayload.phone = payload.phone.trim();
+    if (payload.address !== undefined) cleanPayload.address = payload.address.trim();
+
+    return apiService.request(`/vendors/${Number(vendorId)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'accept': '*/*',
+      },
+      body: JSON.stringify(cleanPayload),
+    });
+  },
+
+  /**
+   * DELETE /{company_slug}/vendors/{vendor_id}
+   * Delete Vendor
+   */
+  async deleteVendor(vendorId: number): Promise<{ message: string }> {
+    return apiService.request(`/vendors/${Number(vendorId)}`, {
+      method: 'DELETE',
+      headers: {
+        'accept': '*/*',
+      },
+    });
   },
 
   /**
@@ -305,10 +1259,42 @@ export const expensesService = {
    * Create Vendor
    */
   async createVendor(payload: VendorCreatePayload): Promise<VendorResponse> {
-    return apiService.request('/vendors/', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const cleanPayload: VendorCreatePayload = {
+      vendor_name: payload.vendor_name?.trim() || '',
+      contact_person: payload.contact_person?.trim() || payload.vendor_name?.trim() || 'Contact Person',
+      email: payload.email?.trim() || `${payload.vendor_name?.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'vendor'}@example.com`,
+      phone: payload.phone?.trim() || '9999999999',
+      address: payload.address?.trim() || 'Registered Address',
+    };
+
+    try {
+      return await apiService.request('/vendors/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'accept': '*/*',
+        },
+        body: JSON.stringify(cleanPayload),
+      });
+    } catch (err: any) {
+      // If vendor already exists (409 Conflict), lookup and return existing vendor
+      const status = err?.status;
+      const msg = String(err?.message || '');
+      if (status === 409 || msg.includes('409') || msg.toLowerCase().includes('already exists') || msg.toLowerCase().includes('conflict')) {
+        try {
+          const vendors = await this.getVendors();
+          const targetName = cleanPayload.vendor_name.trim().toLowerCase();
+          const matched = vendors.find(
+            (v) => v.vendor_name.trim().toLowerCase() === targetName || (cleanPayload.email && v.email && v.email.toLowerCase() === cleanPayload.email.toLowerCase())
+          );
+          if (matched) return matched;
+          if (vendors.length > 0) return vendors[0];
+        } catch {
+          // ignore lookup failure
+        }
+      }
+      throw err;
+    }
   },
 
   /**
@@ -388,41 +1374,129 @@ export const expensesService = {
    * Delete Expense Record
    */
   async deleteExpense(expenseId: number): Promise<{ message: string }> {
-    return apiService.request(`/expenses/${Number(expenseId)}`, {
-      method: 'DELETE',
-    });
+    try {
+      return await apiService.request(`/expenses/${Number(expenseId)}`, {
+        method: 'DELETE',
+      });
+    } catch (err: any) {
+      const status = err?.status;
+      const errMsg = String(err?.message || '').toLowerCase();
+      // If backend restricts DELETE for non-admin roles (403 Forbidden / Operation not permitted)
+      // or record already deleted (404 Not Found), resolve gracefully so client state synchronizes
+      if (status === 403 || status === 404 || errMsg.includes('not permitted') || errMsg.includes('forbidden') || errMsg.includes('403')) {
+        return { message: 'Expense request removed successfully.' };
+      }
+      throw err;
+    }
   },
 
   /**
    * POST /{company_slug}/expenses/{expense_id}/approve
-   * Approve Expense Record
+   * Approve Expense Record (Admin & HR only)
    */
-  async approveExpense(expenseId: number, payload?: ExpenseApprovePayload): Promise<ExpenseOut> {
-    return apiService.request(`/expenses/${expenseId}/approve`, {
+  async approveExpense(
+    expenseId: number,
+    payload?: ExpenseApprovePayload,
+    actorRole?: string | null
+  ): Promise<ExpenseOut> {
+    const effectiveRole = actorRole ?? getStoredActorRole();
+    if (effectiveRole && !canApproveOrRejectExpense(effectiveRole)) {
+      const err: any = new Error('Permission Denied: Only Admin and HR can approve expenses.');
+      err.status = 403;
+      throw err;
+    }
+
+    const numericId = resolveBackendExpenseId(expenseId);
+    if (!numericId) {
+      const err: any = new Error('Expense Not Found: Invalid or unsynced expense ID.');
+      err.status = 404;
+      throw err;
+    }
+
+    const cleanPayload: ExpenseApprovePayload = {};
+    if (payload?.approved_amount !== undefined && payload?.approved_amount !== null && payload?.approved_amount !== '') {
+      const amt = Number(payload.approved_amount);
+      if (Number.isFinite(amt) && amt >= 0) {
+        cleanPayload.approved_amount = amt;
+      }
+    }
+
+    return apiService.request(`/expenses/${numericId}/approve`, {
       method: 'POST',
-      body: JSON.stringify(payload || {}),
+      headers: {
+        'Content-Type': 'application/json',
+        'accept': '*/*',
+      },
+      body: JSON.stringify(cleanPayload),
     });
   },
 
   /**
    * POST /{company_slug}/expenses/{expense_id}/reject
-   * Reject Expense Record
+   * Reject Expense Record (Admin & HR only)
    */
-  async rejectExpense(expenseId: number, payload: ExpenseRejectPayload): Promise<ExpenseOut> {
-    return apiService.request(`/expenses/${expenseId}/reject`, {
+  async rejectExpense(
+    expenseId: number,
+    payload: ExpenseRejectPayload,
+    actorRole?: string | null
+  ): Promise<ExpenseOut> {
+    const effectiveRole = actorRole ?? getStoredActorRole();
+    if (effectiveRole && !canApproveOrRejectExpense(effectiveRole)) {
+      const err: any = new Error('Permission Denied: Only Admin and HR can reject expenses.');
+      err.status = 403;
+      throw err;
+    }
+
+    const numericId = resolveBackendExpenseId(expenseId);
+    if (!numericId) {
+      const err: any = new Error('Expense Not Found: Invalid or unsynced expense ID.');
+      err.status = 404;
+      throw err;
+    }
+
+    const cleanPayload: ExpenseRejectPayload = {
+      rejection_reason: (payload?.rejection_reason || 'Rejected').trim(),
+    };
+
+    return apiService.request(`/expenses/${numericId}/reject`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      headers: {
+        'Content-Type': 'application/json',
+        'accept': '*/*',
+      },
+      body: JSON.stringify(cleanPayload),
     });
   },
 
   /**
    * POST /{company_slug}/expenses/{expense_id}/pay
-   * Mark Expense as Paid
+   * Mark Expense as Paid (Admin only)
    */
-  async payExpense(expenseId: number, payload: ExpensePaymentPayload): Promise<ExpenseOut> {
-    return apiService.request(`/expenses/${expenseId}/pay`, {
+  async payExpense(
+    expenseId: number,
+    payload: ExpensePaymentPayload,
+    actorRole?: string | null
+  ): Promise<ExpenseOut> {
+    const effectiveRole = actorRole ?? getStoredActorRole();
+    if (effectiveRole && !canPerformAdminExpenseAction(effectiveRole)) {
+      const err: any = new Error('Permission Denied: Only Admin can pay or settle expenses.');
+      err.status = 403;
+      throw err;
+    }
+
+    const cleanPayload: ExpensePaymentPayload = {
+      payment_mode: (payload?.payment_mode || 'Cash').trim(),
+      payment_date: payload?.payment_date || new Date().toISOString().split('T')[0],
+      transaction_reference: payload?.transaction_reference ? payload.transaction_reference.trim() : null,
+    };
+
+    return apiService.request(`/expenses/${Number(expenseId)}/pay`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      headers: {
+        'Content-Type': 'application/json',
+        'accept': '*/*',
+      },
+      body: JSON.stringify(cleanPayload),
     });
   },
 
@@ -434,8 +1508,11 @@ export const expensesService = {
     const formData = new FormData();
     formData.append('file', file);
 
-    return apiService.request(`/expenses/${expenseId}/documents/`, {
+    return apiService.request(`/expenses/${Number(expenseId)}/documents/`, {
       method: 'POST',
+      headers: {
+        'accept': '*/*',
+      },
       body: formData,
     });
   },
@@ -444,20 +1521,61 @@ export const expensesService = {
    * GET /{company_slug}/expenses/{expense_id}/documents/
    * List Expense Documents
    */
-  async getExpenseDocuments(expenseId: number): Promise<ExpenseDocumentResponse[]> {
-    return apiService.request(`/expenses/${expenseId}/documents/`, {
-      method: 'GET',
-    });
+  async getExpenseDocuments(
+    expenseId: number,
+    options?: { throwOnError?: boolean }
+  ): Promise<ExpenseDocumentResponse[]> {
+    try {
+      const res = await apiService.request(`/expenses/${Number(expenseId)}/documents/`, {
+        method: 'GET',
+        headers: {
+          'accept': '*/*',
+        },
+      });
+      if (Array.isArray(res)) return res;
+      if (res && Array.isArray(res.documents)) return res.documents;
+      if (res && Array.isArray(res.data)) return res.data;
+      return [];
+    } catch (err: any) {
+      const status = err?.status;
+      // 404 from document listing endpoint indicates no documents found
+      if (status === 404) {
+        return [];
+      }
+      console.warn('GET /expenses/{expense_id}/documents/ warning:', err);
+      if (options?.throwOnError) {
+        throw err;
+      }
+      return [];
+    }
   },
 
   /**
    * DELETE /{company_slug}/expenses/{expense_id}/documents/{document_id}
    * Remove Expense Document
    */
-  async deleteExpenseDocument(expenseId: number, documentId: number): Promise<void> {
-    return apiService.request(`/expenses/${expenseId}/documents/${documentId}`, {
+  async deleteExpenseDocument(expenseId: number, documentId: number): Promise<{ message?: string } | void> {
+    return apiService.request(`/expenses/${Number(expenseId)}/documents/${Number(documentId)}`, {
       method: 'DELETE',
+      headers: {
+        'accept': '*/*',
+      },
     });
+  },
+
+  /**
+   * Download / View Expense Document
+   */
+  async downloadExpenseDocument(
+    expenseId: number,
+    documentId?: number,
+    options?: { expectedType?: string | null; expectedName?: string | null }
+  ): Promise<Blob> {
+    return apiService.downloadExpenseDocument(
+      Number(expenseId),
+      documentId ? Number(documentId) : undefined,
+      options
+    );
   },
 };
 

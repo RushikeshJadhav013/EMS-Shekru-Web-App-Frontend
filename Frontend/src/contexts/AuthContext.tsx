@@ -251,6 +251,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const frontendRole = mapRoleToFrontend(userData.role);
 
       // Create a user object from the API response
+      const anyAuthData = userData as any;
       const user: User = {
         id: userData.user_id,
         email: userData.email,
@@ -260,8 +261,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         designation: userData.designation || '',
         joiningDate: userData.joining_date || new Date().toISOString(),
         profilePhoto: userData.profile_photo ? `${API_BASE_URL}/${userData.profile_photo}` : undefined,
-        branch_id: (userData as any).branch_id || (userData as any).branchId,
-        company_id: (userData as any).company_id || (userData as any).companyId,
+        branch_id: anyAuthData.branch_id || anyAuthData.branchId,
+        company_id: anyAuthData.company_id || anyAuthData.companyId,
+        ...(anyAuthData.employee_id || anyAuthData.employeeId
+          ? { employeeId: String(anyAuthData.employee_id || anyAuthData.employeeId) }
+          : {}),
         status: 'active',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
