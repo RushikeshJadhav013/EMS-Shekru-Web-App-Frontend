@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications } from '@/contexts/NotificationContext';
@@ -143,6 +143,8 @@ export interface ExpenseItem {
   role?: string;
   department?: string;
   employeeId?: string;
+  approvedAmount?: number | string;
+  rejectionReason?: string;
 }
 
 const HIDDEN_PLACEHOLDER_EXPENSE_KEYS = new Set([
