@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { apiService } from '@/lib/api';
@@ -141,6 +141,8 @@ export interface ExpenseItem {
   role?: string;
   department?: string;
   employeeId?: string;
+  approvedAmount?: number | string | null;
+  rejectionReason?: string | null;
 }
 
 const HIDDEN_PLACEHOLDER_EXPENSE_KEYS = new Set([
@@ -577,22 +579,22 @@ export default function ExpensesPage() {
           : undefined;
         const safeLocalReceipt =
           (safeLocalDocs && localItem.receiptName) ||
-          (localItem.receiptName && !isDummyExpenseDocumentName(localItem.receiptName, localInv))
+            (localItem.receiptName && !isDummyExpenseDocumentName(localItem.receiptName, localInv))
             ? localItem.receiptName
             : undefined;
 
         const preservedSubmittedBy =
           (existing as any).submittedBy || (localItem as any).submittedBy
             ? {
-                ...((localItem as any).submittedBy || {}),
-                ...((existing as any).submittedBy || {}),
-                id: (existing as any).submittedBy?.id ?? (localItem as any).submittedBy?.id ?? (existing as any).user_id ?? (localItem as any).user_id,
-                user_id: (existing as any).submittedBy?.user_id ?? (localItem as any).submittedBy?.user_id ?? (existing as any).user_id ?? (localItem as any).user_id,
-                employee_id: (existing as any).submittedBy?.employee_id ?? (localItem as any).submittedBy?.employee_id ?? (existing as any).employee_id ?? (localItem as any).employee_id,
-                name: (existing as any).submittedBy?.name || (localItem as any).submittedBy?.name || resolved.name || existing.employee,
-                email: (existing as any).submittedBy?.email || (localItem as any).submittedBy?.email || resolved.email,
-                role: (existing as any).submittedBy?.role || (localItem as any).submittedBy?.role || resolved.role,
-              }
+              ...((localItem as any).submittedBy || {}),
+              ...((existing as any).submittedBy || {}),
+              id: (existing as any).submittedBy?.id ?? (localItem as any).submittedBy?.id ?? (existing as any).user_id ?? (localItem as any).user_id,
+              user_id: (existing as any).submittedBy?.user_id ?? (localItem as any).submittedBy?.user_id ?? (existing as any).user_id ?? (localItem as any).user_id,
+              employee_id: (existing as any).submittedBy?.employee_id ?? (localItem as any).submittedBy?.employee_id ?? (existing as any).employee_id ?? (localItem as any).employee_id,
+              name: (existing as any).submittedBy?.name || (localItem as any).submittedBy?.name || resolved.name || existing.employee,
+              email: (existing as any).submittedBy?.email || (localItem as any).submittedBy?.email || resolved.email,
+              role: (existing as any).submittedBy?.role || (localItem as any).submittedBy?.role || resolved.role,
+            }
             : undefined;
 
         mergedMap.set(numericId, {
@@ -946,27 +948,82 @@ export default function ExpensesPage() {
     }
   }, [pendingTotalPages, pendingCurrentPage]);
 
-  // Recent Decisions Filters
+  // Recent Decisions Filters & Pagination
   const [historyDurationFilter, setHistoryDurationFilter] = useState<string>('All History');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string>('All Status');
+  const [recentDecisionsCurrentPage, setRecentDecisionsCurrentPage] = useState(1);
+  const recentDecisionsItemsPerPage = 5;
 
-  const filteredHistoryExpenses = expenses.filter((item) => {
-    if (historyStatusFilter !== 'All Status' && item.status.toLowerCase() !== historyStatusFilter.toLowerCase()) {
-      return false;
+      const filteredHistoryExpenses = useMemo(() => {
+        const seenKeys = new Set<string>();
+        return expenses
+          .filter((item) => {
+            if (!item) return false;
+            const rawKey = 'expense_id' in item ? (item as { expense_id?: unknown }).expense_id ?? item.id : item.id;
+            if (rawKey !== undefined && rawKey !== null) {
+              const dedupKey = String(rawKey);
+              if (seenKeys.has(dedupKey)) return false;
+              seenKeys.add(dedupKey);
+            }
+
+            if (historyStatusFilter !== 'All Status' && (item.status || '').toLowerCase() !== historyStatusFilter.toLowerCase()) {
+              return false;
+            }
+            if (historyDurationFilter === 'Today') {
+              const today = new Date();
+              const day = String(today.getDate()).padStart(2, '0');
+              const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+              const monthStr = monthNames[today.getMonth()];
+              return item.date.includes(`${day} ${monthStr}`) || item.date.includes('13 Oct 2026') || item.date.includes('01 Sep 2026');
+            } else if (historyDurationFilter === 'This Week') {
+              return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
+            } else if (historyDurationFilter === 'This Month') {
+              return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
+            }
+            return true;
+          })
+          .sort((a, b) => getExpenseTimestamp(b) - getExpenseTimestamp(a));
+      }, [expenses, historyDurationFilter, historyStatusFilter]);
+
+      const recentDecisionsTotalPages = Math.ceil(filteredHistoryExpenses.length / recentDecisionsItemsPerPage) || 1;
+      const safeRecentDecisionsPage = Math.min(Math.max(1, recentDecisionsCurrentPage), recentDecisionsTotalPages);
+      const recentDecisionsStartIndex = (safeRecentDecisionsPage - 1) * recentDecisionsItemsPerPage;
+      const paginatedHistoryExpenses = filteredHistoryExpenses.slice(
+        recentDecisionsStartIndex,
+        recentDecisionsStartIndex + recentDecisionsItemsPerPage
+      );
+
+      const recentDecisionsVisiblePages = useMemo<(number | '...')[]>(() => {
+        if (recentDecisionsTotalPages <= 7) {
+          return Array.from({ length: recentDecisionsTotalPages }, (_, index) => index + 1);
+        }
+          const pages: (number | '...')[] = [1];
+          if (safeRecentDecisionsPage > 3) {
+            pages.push('...');
+          }
+      const start = Math.max(2, safeRecentDecisionsPage - 1);
+      const end = Math.min(recentDecisionsTotalPages - 1, safeRecentDecisionsPage + 1);
+      for (let i = start; i <= end; i++) {
+        pages.push(i);
+      }
+      if (safeRecentDecisionsPage < recentDecisionsTotalPages - 2) {
+        pages.push('...');
+      }
+      pages.push(recentDecisionsTotalPages);
+      return pages;
+    }, [recentDecisionsTotalPages, safeRecentDecisionsPage]);
+
+  // Reset Recent Decisions pagination to page 1 when underlying records or filters change
+  useEffect(() => {
+    setRecentDecisionsCurrentPage(1);
+  }, [historyDurationFilter, historyStatusFilter, expenses]);
+
+  // Auto-adjust page if current page exceeds total pages after records change
+  useEffect(() => {
+    if (recentDecisionsCurrentPage > recentDecisionsTotalPages) {
+      setRecentDecisionsCurrentPage(Math.max(1, recentDecisionsTotalPages));
     }
-    if (historyDurationFilter === 'Today') {
-      const today = new Date();
-      const day = String(today.getDate()).padStart(2, '0');
-      const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const monthStr = monthNames[today.getMonth()];
-      return item.date.includes(`${day} ${monthStr}`) || item.date.includes('13 Oct 2026') || item.date.includes('01 Sep 2026');
-    } else if (historyDurationFilter === 'This Week') {
-      return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
-    } else if (historyDurationFilter === 'This Month') {
-      return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
-    }
-    return true;
-  });
+  }, [recentDecisionsTotalPages, recentDecisionsCurrentPage]);
 
   // Add Expense Dialog state (uses shared AddExpenseModal)
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
@@ -2048,11 +2105,10 @@ export default function ExpensesPage() {
                         type="button"
                         onClick={() => setCurrentPage(page)}
                         style={isSelected ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                        className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${
-                          isSelected
+                        className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${isSelected
                             ? 'bg-[#2563EB] text-white shadow-sm'
                             : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                        }`}
+                          }`}
                       >
                         {page}
                       </button>
@@ -2145,11 +2201,11 @@ export default function ExpensesPage() {
                           const docStatus = docLoadStatusByExpenseId[request.id];
                           const validLocalName =
                             !isBackendRecord &&
-                            request.receiptName &&
-                            !isDummyExpenseDocumentName(
-                              request.receiptName,
-                              (request as any).invoiceNumber
-                            )
+                              request.receiptName &&
+                              !isDummyExpenseDocumentName(
+                                request.receiptName,
+                                (request as any).invoiceNumber
+                              )
                               ? request.receiptName
                               : undefined;
                           const displayDocName = validBackendDoc?.document_name || validLocalName;
@@ -2192,9 +2248,8 @@ export default function ExpensesPage() {
                                     });
                                   }
                                 }}
-                                className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${
-                                  isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
-                                }`}
+                                className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
+                                  }`}
                                 title={isAdmin ? 'Click to preview / download document' : displayDocName}
                               >
                                 {openingDocId === request.id ? (
@@ -2323,47 +2378,104 @@ export default function ExpensesPage() {
                   <p className="font-semibold text-sm">No transactions found for the selected filter.</p>
                 </div>
               ) : (
-                filteredHistoryExpenses.map((expense) => (
-                  <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 transition-all shadow-sm">
-                    <div className="flex flex-col space-y-2">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-[17px] text-black dark:text-white tracking-tight">{expense.employee}</span>
-                        <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
-                          {(expense as any).role || 'EMPLOYEE'}
-                        </span>
-                        <span className="font-bold text-[15px] text-black dark:text-white">{getCategoryLabel(expense.category)}</span>
+                  paginatedHistoryExpenses.map((expense) => (
+                    <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 transition-all shadow-sm">
+                      <div className="flex flex-col space-y-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-[17px] text-black dark:text-white tracking-tight">{expense.employee}</span>
+                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                            {(expense as any).role || 'EMPLOYEE'}
+                          </span>
+                          <span className="font-bold text-[15px] text-black dark:text-white">{getCategoryLabel(expense.category)}</span>
+                        </div>
+                        <div className="text-[14px] font-bold text-black dark:text-white tracking-tight">
+                          {expense.date} • {expense.description}
+                        </div>
+                        <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight mt-1">
+                          Amount: ₹{expense.amount.toLocaleString('en-IN')}
+                        </div>
                       </div>
-                      <div className="text-[14px] font-bold text-black dark:text-white tracking-tight">
-                        {expense.date} • {expense.description}
-                      </div>
-                      <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight mt-1">
-                        Amount: ₹{expense.amount.toLocaleString('en-IN')}
+                      <div>
+                        {expense.status === 'Approved' && (
+                          <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
+                            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                            <span>Approved</span>
+                          </div>
+                        )}
+                        {expense.status === 'Rejected' && (
+                          <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(239,68,68,0.39)]">
+                            <XCircle className="w-4 h-4 stroke-[2.5]" />
+                            <span>Rejected</span>
+                          </div>
+                        )}
+                        {expense.status === 'Pending' && (
+                          <div className="flex items-center gap-1.5 bg-amber-500 text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(245,158,11,0.39)]">
+                            <Clock className="w-4 h-4 stroke-[2.5]" />
+                            <span>Pending</span>
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <div>
-                      {expense.status === 'Approved' && (
-                        <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
-                          <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                          <span>Approved</span>
-                        </div>
-                      )}
-                      {expense.status === 'Rejected' && (
-                        <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(239,68,68,0.39)]">
-                          <XCircle className="w-4 h-4 stroke-[2.5]" />
-                          <span>Rejected</span>
-                        </div>
-                      )}
-                      {expense.status === 'Pending' && (
-                        <div className="flex items-center gap-1.5 bg-amber-500 text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(245,158,11,0.39)]">
-                          <Clock className="w-4 h-4 stroke-[2.5]" />
-                          <span>Pending</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
             </div>
+
+            {filteredHistoryExpenses.length > 0 && (
+              <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+                <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                  Showing {recentDecisionsStartIndex + 1}–{Math.min(recentDecisionsStartIndex + recentDecisionsItemsPerPage, filteredHistoryExpenses.length)} of {filteredHistoryExpenses.length} {filteredHistoryExpenses.length === 1 ? 'record' : 'records'}
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRecentDecisionsCurrentPage((prev) => Math.max(prev - 1, 1))}
+                    disabled={safeRecentDecisionsPage === 1}
+                    className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Previous
+                  </Button>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {recentDecisionsVisiblePages.map((page, index) =>
+                      page === '...' ? (
+                        <span
+                          key={`ellipsis-${index}`}
+                          className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                        >
+                          ...
+                        </span>
+                      ) : (
+                        <button
+                          key={page}
+                          type="button"
+                          onClick={() => setRecentDecisionsCurrentPage(page)}
+                          style={safeRecentDecisionsPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                          className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safeRecentDecisionsPage === page
+                              ? 'bg-[#2563EB] text-white shadow-sm'
+                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                            }`}
+                        >
+                          {page}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRecentDecisionsCurrentPage((prev) => Math.min(prev + 1, recentDecisionsTotalPages))}
+                    disabled={safeRecentDecisionsPage === recentDecisionsTotalPages}
+                    className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                  >
+                    Next
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2406,20 +2518,20 @@ export default function ExpensesPage() {
               const catTotal = dashboardMatch
                 ? Number(dashboardMatch.total_amount) || 0
                 : expenses
-                    .filter((e) => {
-                      const catVal = e.category ? e.category.toLowerCase() : '';
-                      const catLabel = getCategoryLabel(e.category).toLowerCase();
-                      return catVal === catObj.value.toLowerCase() || catLabel === catObj.label.toLowerCase();
-                    })
-                    .reduce((a, c) => a + (c.amount || 0), 0);
+                  .filter((e) => {
+                    const catVal = e.category ? e.category.toLowerCase() : '';
+                    const catLabel = getCategoryLabel(e.category).toLowerCase();
+                    return catVal === catObj.value.toLowerCase() || catLabel === catObj.label.toLowerCase();
+                  })
+                  .reduce((a, c) => a + (c.amount || 0), 0);
 
               const catCount = dashboardMatch
                 ? Number(dashboardMatch.expense_count) || 0
                 : expenses.filter((e) => {
-                    const catVal = e.category ? e.category.toLowerCase() : '';
-                    const catLabel = getCategoryLabel(e.category).toLowerCase();
-                    return catVal === catObj.value.toLowerCase() || catLabel === catObj.label.toLowerCase();
-                  }).length;
+                  const catVal = e.category ? e.category.toLowerCase() : '';
+                  const catLabel = getCategoryLabel(e.category).toLowerCase();
+                  return catVal === catObj.value.toLowerCase() || catLabel === catObj.label.toLowerCase();
+                }).length;
 
               return (
                 <div key={catObj.value} className="p-5 border-2 border-black dark:border-slate-700 rounded-[20px] bg-slate-50 dark:bg-slate-800/50 flex justify-between items-center">
@@ -2470,20 +2582,19 @@ export default function ExpensesPage() {
               <div className="flex justify-between items-center border-b pb-2">
                 <span className="font-semibold text-gray-500">Document / Receipt</span>
                 {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
-                ((viewExpense as any).receiptName &&
-                  !isDummyExpenseDocumentName(
-                    (viewExpense as any).receiptName,
-                    (viewExpense as any).invoiceNumber
-                  )) ? (
+                  ((viewExpense as any).receiptName &&
+                    !isDummyExpenseDocumentName(
+                      (viewExpense as any).receiptName,
+                      (viewExpense as any).invoiceNumber
+                    )) ? (
                   <div
                     onClick={() => {
                       if (isAdmin) {
                         handleOpenDocument(viewExpense);
                       }
                     }}
-                    className={`flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold ${
-                      isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
-                    }`}
+                    className={`flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
+                      }`}
                     title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
                   >
                     {openingDocId === viewExpense.id ? (
