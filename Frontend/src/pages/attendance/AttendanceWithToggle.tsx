@@ -2316,17 +2316,25 @@ const AttendanceWithToggle: React.FC = () => {
     }
 
     // Check reason
-    if (!wfhReason.trim()) {
+    const trimmedReason = wfhReason.trim();
+    if (!trimmedReason) {
       return {
         valid: false,
         message: "Please provide a reason for your WFH request.",
       };
     }
 
-    if (wfhReason.trim().length < 10) {
+    if (trimmedReason.length < 10) {
       return {
         valid: false,
         message: "Reason must be at least 10 characters long.",
+      };
+    }
+
+    if (trimmedReason.length > 500) {
+      return {
+        valid: false,
+        message: "Reason must not exceed 500 characters.",
       };
     }
 
@@ -4972,6 +4980,7 @@ const AttendanceWithToggle: React.FC = () => {
                       disablePastDates={true}
                       fromDate={wfhStartDate || getTodayISTDate()}
                       toDate={new Date(new Date().setFullYear(new Date().getFullYear() + 1))}
+                      className="w-full bg-white dark:bg-slate-950 border-orange-200 h-11 shadow-sm rounded-xl hover:border-orange-300 focus:border-orange-400 focus:ring-orange-500/20"
                     />
                     {wfhEndDate && !isValidWfhDate(wfhEndDate) && (
                       <p className="text-xs text-red-500 mt-1">
@@ -4995,27 +5004,44 @@ const AttendanceWithToggle: React.FC = () => {
                   </Label>
                   <Textarea
                     id="wfh-reason"
-                    placeholder="Please provide a detailed reason for your work from home request."
+                    placeholder="Please provide a detailed reason for your work from home request (10–500 characters)."
                     value={wfhReason}
+                    maxLength={500}
                     onChange={(e) =>
                       setWfhReason(
-                        e.target.value.replace(
-                          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                          "",
-                        ),
+                        e.target.value
+                          .replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, "")
+                          .slice(0, 500),
                       )
                     }
                     rows={4}
                     className="resize-none"
                   />
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <p
-                      className={`text-[12px] font-bold ${wfhReason.trim().length < 10 ? "text-[#991B1B]" : "text-[#059669]"}`}
+                      className={`text-[12px] font-bold ${
+                        wfhReason.trim().length < 10 || wfhReason.trim().length > 500
+                          ? "text-[#991B1B]"
+                          : "text-[#059669]"
+                      }`}
                       style={{ fontFamily: 'Outfit, sans-serif' }}
                     >
-                      Characters must be more than 10 (Current:{" "}
-                      {wfhReason.length})
+                      {wfhReason.trim().length > 500
+                        ? "Reason must not exceed 500 characters"
+                        : "Characters must be between 10 and 500"}
                     </p>
+                    <span
+                      className={`text-[12px] font-bold tabular-nums shrink-0 ${
+                        wfhReason.length > 500
+                          ? "text-[#991B1B]"
+                          : wfhReason.trim().length >= 10
+                            ? "text-[#059669]"
+                            : "text-muted-foreground"
+                      }`}
+                      style={{ fontFamily: 'Outfit, sans-serif' }}
+                    >
+                      {wfhReason.length} / 500
+                    </span>
                   </div>
                 </div>
 
@@ -5027,7 +5053,7 @@ const AttendanceWithToggle: React.FC = () => {
                       <ul className="list-disc list-inside space-y-1 text-[12px] font-bold" style={{ fontFamily: 'Outfit, sans-serif' }}>
                         <li>Submit requests in advance</li>
                         <li>
-                          Provide a clear and valid reason for the request
+                          Provide a clear and valid reason for the request (10–500 characters)
                         </li>
                         <li>
                           Ensure you have necessary equipment and internet
@@ -6382,18 +6408,36 @@ const AttendanceWithToggle: React.FC = () => {
               <Label htmlFor="edit-wfh-reason">Reason *</Label>
               <Textarea
                 id="edit-wfh-reason"
-                placeholder="Enter reason for WFH request."
+                placeholder="Enter reason for WFH request (10–500 characters)."
                 value={wfhReason}
+                maxLength={500}
                 onChange={(e) =>
                   setWfhReason(
-                    e.target.value.replace(
-                      /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                      "",
-                    ),
+                    e.target.value
+                      .replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, "")
+                      .slice(0, 500),
                   )
                 }
                 className="min-h-24"
               />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span
+                  className={
+                    wfhReason.trim().length < 10 || wfhReason.trim().length > 500
+                      ? "text-[#991B1B]"
+                      : "text-[#059669]"
+                  }
+                >
+                  Characters must be between 10 and 500
+                </span>
+                <span
+                  className={`tabular-nums shrink-0 ${
+                    wfhReason.length > 500 ? "text-[#991B1B]" : "text-muted-foreground"
+                  }`}
+                >
+                  {wfhReason.length} / 500
+                </span>
+              </div>
             </div>
           </div>
           <DialogFooter>

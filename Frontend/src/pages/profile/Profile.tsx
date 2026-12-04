@@ -37,8 +37,32 @@ import {
   Plus,
   KeyRound,
   RotateCcw,
+  Save,
 } from 'lucide-react';
 import { formatDateIST } from '@/utils/timezone';
+import { getActiveCompanySlug, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+
+const ABOUT_ME_MAX_LENGTH = 1000;
+
+const toInputDate = (raw?: string | null): string => {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ddmmyyyy = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (ddmmyyyy) {
+    return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().split('T')[0];
+  }
+  return '';
+};
+
+const getAboutMeStorageKey = (userId?: string | number | null): string => {
+  const slug = getActiveCompanySlug() || 'default';
+  return `staffly_about_me_${slug}_${userId ?? 'unknown'}`;
+};
 
 const Profile: React.FC = () => {
   const { user, updateUser } = useAuth();
@@ -46,10 +70,33 @@ const Profile: React.FC = () => {
   const { toast } = useToast();
   const { colorTheme, setColorTheme } = useTheme();
   const navigate = useNavigate();
-  const [editedUser, setEditedUser] = useState(user);
+  const [editedUser, setEditedUser] = useState(() =>
+    user ? { ...user, joiningDate: toInputDate(user.joiningDate) || user.joiningDate } : user
+  );
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [employeeData, setEmployeeData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [aboutMe, setAboutMe] = useState<string>(() => {
+    if (!user) return '';
+    try {
+      const stored = localStorage.getItem(getAboutMeStorageKey(user.id));
+      if (stored !== null) return stored;
+    } catch {
+      // Ignore storage access errors
+    }
+    return user.aboutMe || '';
+  });
+  const [savedAboutMe, setSavedAboutMe] = useState<string>(() => {
+    if (!user) return '';
+    try {
+      const stored = localStorage.getItem(getAboutMeStorageKey(user.id));
+      if (stored !== null) return stored;
+    } catch {
+      // Ignore storage access errors
+    }
+    return user.aboutMe || '';
+  });
+  const [isSavingAboutMe, setIsSavingAboutMe] = useState(false);
   const [newPin, setNewPin] = useState('');
   const [isSavingPin, setIsSavingPin] = useState(false);
   const [changePinOpen, setChangePinOpen] = useState(false);
@@ -87,7 +134,20 @@ const Profile: React.FC = () => {
           setEmployeeData(currentEmployee);
           // Update editedUser with database data
           const joiningDateRaw = currentEmployee.joining_date || currentEmployee.created_at || user.joiningDate;
-          const formattedJoiningDate = joiningDateRaw ? new Date(joiningDateRaw).toISOString().split('T')[0] : '';
+          const formattedJoiningDate = toInputDate(joiningDateRaw);
+          const remoteAboutMe =
+            currentEmployee.about_me || currentEmployee.bio || currentEmployee.about || '';
+
+          let storedAboutMe: string | null = null;
+          try {
+            storedAboutMe = localStorage.getItem(getAboutMeStorageKey(user.id));
+          } catch {
+            storedAboutMe = null;
+          }
+
+          const resolvedAboutMe = storedAboutMe !== null ? storedAboutMe : (remoteAboutMe || user.aboutMe || '');
+          setAboutMe(resolvedAboutMe);
+          setSavedAboutMe(resolvedAboutMe);
 
           setEditedUser({
             ...user,
@@ -98,7 +158,14 @@ const Profile: React.FC = () => {
             designation: currentEmployee.designation || user.designation,
             joiningDate: formattedJoiningDate,
             profilePhoto: currentEmployee.photo_url || user.profilePhoto,
+            aboutMe: resolvedAboutMe,
           });
+        } else {
+          setEditedUser((prev) => ({
+            ...user,
+            ...prev,
+            joiningDate: toInputDate(user.joiningDate),
+          }));
         }
       } catch (error) {
         console.error('Failed to fetch employee data:', error);
@@ -221,20 +288,47 @@ const Profile: React.FC = () => {
 
 
 
-  const canCreateTask = ['admin', 'hr', 'manager', 'team_lead', 'employee'].includes(user.role);
+  const handleSaveAboutMe = () => {
+    if (!user) return;
+    setIsSavingAboutMe(true);
+    const trimmed = aboutMe.trim();
+    try {
+      localStorage.setItem(getAboutMeStorageKey(user.id), trimmed);
+      setAboutMe(trimmed);
+      setSavedAboutMe(trimmed);
+      const updated = { ...editedUser, aboutMe: trimmed };
+      setEditedUser(updated);
+      updateUser({ ...user, aboutMe: trimmed });
+      toast({
+        title: 'About Me Updated',
+        description: 'Your bio, skills, and experience have been saved.',
+      });
+    } catch (error) {
+      console.error('Failed to save About Me:', error);
+      toast({
+        title: 'Error',
+        description: 'Failed to save your About Me section.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsSavingAboutMe(false);
+    }
+  };
+
+  const canCreateTask = ['admin', 'hr', 'manager', 'team_lead', 'employee'].includes(normalizeRole(user.role));
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-background/95 to-primary/5">
       <div className="w-full space-y-6">
         {/* Header Card */}
         <Card className="overflow-hidden border-2 border-[#000000] shadow-xl bg-gradient-to-r from-primary/10 via-primary/5 to-transparent">
-          <div className="relative h-32 bg-gradient-to-r from-primary via-primary/80 to-primary/60">
+          <div className="relative h-24 sm:h-28 bg-gradient-to-r from-primary via-primary/80 to-primary/60">
             <div className="absolute inset-0 bg-grid-white/10" />
           </div>
-          <CardContent className="relative -mt-16 pb-6">
-            <div className="flex flex-col md:flex-row items-center md:items-end gap-6">
-              <div className="relative">
-                <Avatar className="h-32 w-32 ring-4 ring-background shadow-xl">
+          <CardContent className="relative -mt-14 sm:-mt-16 pt-0 pb-6 px-6">
+            <div className="flex flex-col md:flex-row items-center md:items-end gap-5">
+              <div className="relative shrink-0">
+                <Avatar className="h-28 w-28 sm:h-32 sm:w-32 ring-4 ring-background shadow-xl">
                   <AvatarImage src={selectedImage || user.profilePhoto} alt={user.name} />
                   <AvatarFallback className="text-3xl font-bold bg-gradient-to-br from-primary to-primary/60 text-primary-foreground">
                     {user.name.split(' ').map(n => n[0]).join('')}
@@ -251,35 +345,35 @@ const Profile: React.FC = () => {
                 </label>
               </div>
 
-              <div className="flex-1 text-center md:text-left space-y-2">
-                <div className="flex flex-col md:flex-row items-center gap-3">
+              <div className="flex-1 min-w-0 text-center md:text-left space-y-1.5 md:pt-16">
+                <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5">
                   <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">{user.name}</h1>
-                  <Badge className={`${getRoleBadgeColor(user.role)} px-3 py-1`}>
+                  <Badge className={`${getRoleBadgeColor(normalizeRole(user.role))} px-3 py-1`}>
                     <Shield className="h-3 w-3 mr-1" />
-                    {t.roles[user.role]}
+                    {t.roles[normalizeRole(user.role)] || user.role}
                   </Badge>
                 </div>
-                <p className="text-muted-foreground">{user.designation}</p>
-                <div className="flex flex-wrap gap-4 justify-center md:justify-start text-sm text-muted-foreground">
-                  <span className="flex items-center gap-1">
-                    <Building className="h-4 w-4" />
-                    {user.department}
+                <p className="text-sm font-medium text-muted-foreground">{editedUser.designation || user.designation}</p>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5 justify-center md:justify-start text-sm text-muted-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <Building className="h-4 w-4 shrink-0" />
+                    {editedUser.department || user.department}
                   </span>
-                  <span className="flex items-center gap-1">
-                    <Mail className="h-4 w-4" />
+                  <span className="flex items-center gap-1.5">
+                    <Mail className="h-4 w-4 shrink-0" />
                     {user.email}
                   </span>
-                  <span className="flex items-center gap-1">
-                    <Calendar className="h-4 w-4" />
-                    Joined {formatDateIST(user.joiningDate, 'MMM dd, yyyy')}
+                  <span className="flex items-center gap-1.5">
+                    <Calendar className="h-4 w-4 shrink-0" />
+                    Joined {formatDateIST(editedUser.joiningDate || user.joiningDate, 'MMM dd, yyyy')}
                   </span>
                 </div>
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex gap-2 shrink-0 md:pb-1">
                 {canCreateTask && (
                   <Button
-                    onClick={() => navigate(`/${user.role}/tasks`, { state: { createFor: user.id } })}
+                    onClick={() => navigate(`${getRoleBasePath(user.role)}/tasks`, { state: { createFor: user.id } })}
                     className="bg-primary hover:bg-primary/90 text-white shadow-lg shadow-primary/20 transition-all active:scale-95 flex items-center gap-2"
                   >
                     <Plus className="h-4 w-4" />
@@ -292,26 +386,23 @@ const Profile: React.FC = () => {
           </CardContent>
         </Card>
 
-
-
         {/* Main Content */}
         <Tabs defaultValue="personal" className="space-y-4">
-          
-<TabsList className="grid w-full md:w-auto md:inline-grid grid-cols-2 bg-card">
-  <TabsTrigger
-    value="personal"
-    className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
-  >
-    Personal Info
-  </TabsTrigger>
+          <TabsList className="grid w-full md:w-auto md:inline-grid grid-cols-2 bg-card border border-border p-1 h-auto rounded-xl">
+            <TabsTrigger
+              value="personal"
+              className="rounded-lg px-4 py-2 font-semibold data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
+            >
+              Personal Info
+            </TabsTrigger>
 
-  <TabsTrigger
-    value="professional"
-    className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
-  >
-    Professional
-  </TabsTrigger>
-</TabsList>
+            <TabsTrigger
+              value="professional"
+              className="rounded-lg px-4 py-2 font-semibold data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
+            >
+              Professional
+            </TabsTrigger>
+          </TabsList>
 
 
           <TabsContent value="personal" className="space-y-4">
@@ -445,17 +536,57 @@ const Profile: React.FC = () => {
 
             <Card className="border-2 border-[#000000] shadow-lg">
               <CardHeader className="bg-gradient-to-r from-primary/5 to-transparent">
-                <CardTitle className="flex items-center gap-2">
-                  <Target className="h-5 w-5 text-primary" />
-                  About Me
-                </CardTitle>
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <Target className="h-5 w-5 text-primary" />
+                      About Me
+                    </CardTitle>
+                    <CardDescription className="mt-1">
+                      Add your bio, key skills, and work experience
+                    </CardDescription>
+                  </div>
+                </div>
               </CardHeader>
-              <CardContent className="pt-6">
+              <CardContent className="pt-6 space-y-4">
                 <Textarea
+                  aria-label="About Me"
                   placeholder="Tell us about yourself, your skills, and experience..."
-                  className="min-h-[120px] disabled:opacity-60"
-                  disabled
+                  value={aboutMe}
+                  onChange={(e) => setAboutMe(e.target.value)}
+                  maxLength={ABOUT_ME_MAX_LENGTH}
+                  className="min-h-[130px] resize-y"
                 />
+                <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <span className="text-xs text-muted-foreground">
+                    {aboutMe.length} / {ABOUT_ME_MAX_LENGTH} characters
+                  </span>
+                  <div className="flex items-center justify-end gap-2">
+                    {aboutMe !== savedAboutMe && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setAboutMe(savedAboutMe)}
+                        disabled={isSavingAboutMe}
+                        className="gap-1.5"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Discard
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleSaveAboutMe}
+                      disabled={isSavingAboutMe || aboutMe.trim() === savedAboutMe.trim()}
+                      className="bg-blue-600 hover:bg-blue-700 text-white gap-1.5"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {isSavingAboutMe ? 'Saving...' : 'Save About Me'}
+                    </Button>
+                  </div>
+                </div>
               </CardContent>
             </Card>
           </TabsContent>

@@ -4,7 +4,9 @@ import { useAuth } from './AuthContext';
 import { apiService } from '@/lib/api';
 import { playNotificationChime, unlockAudio } from '@/utils/notificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getRoleBasePath } from '@/utils/navigation';
+import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
+import { getCategoryLabel } from '@/constants/expenseConstants';
 
 // Polling disabled - only fetch on app init/auth
 const FETCH_INTERVAL_MS = 0; // Disabled
@@ -181,18 +183,24 @@ type BackendHiringNotification = {
 };
 
 type BackendExpenseNotification = {
-  notification_id?: number;
-  id?: number;
-  user_id: number;
+  notification_id?: number | string;
+  id?: number | string;
+  user_id?: number | string;
+  recipient_id?: number | string;
+  target_user_id?: number | string;
+  receiver_id?: number | string;
   expense_id?: number;
   expenseId?: number;
-  requester_id?: number;
+  requester_id?: number | string;
+  employee_id?: number | string;
+  requester_role?: string;
+  role?: string;
   notification_type?: string;
   module?: string;
   category?: string;
   status?: string;
-  title: string;
-  message: string;
+  title?: string;
+  message?: string;
   is_read?: boolean;
   read?: boolean;
   created_at?: string;
@@ -333,6 +341,11 @@ const canRoleReceiveWFHRequestNotification = (viewerRole?: string | null, reques
   }
 };
 
+const isClientPersistedNotificationId = (id: string): boolean =>
+  id.startsWith('wfh-request-') ||
+  id.startsWith('expense-req-') ||
+  id.startsWith('expense-status-');
+
 const getStoredReadWfhRequestIds = (userId: string): Set<string> => {
   try {
     const raw = localStorage.getItem(`read_wfh_request_notifications_${userId}`);
@@ -348,6 +361,26 @@ const saveStoredReadWfhRequestIds = (userId: string, ids: Set<string>) => {
   try {
     const list = Array.from(ids).slice(-500);
     localStorage.setItem(`read_wfh_request_notifications_${userId}`, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const getStoredReadExpenseNotificationIds = (userId: string): Set<string> => {
+  try {
+    const raw = localStorage.getItem(`read_expense_notifications_${userId}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+};
+
+const saveStoredReadExpenseNotificationIds = (userId: string, ids: Set<string>) => {
+  try {
+    const list = Array.from(ids).slice(-500);
+    localStorage.setItem(`read_expense_notifications_${userId}`, JSON.stringify(list));
   } catch {
     // ignore storage errors
   }
@@ -718,14 +751,27 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const mapBackendExpenseNotification = useCallback((notification: BackendExpenseNotification, userRole?: string, currentUserId?: string): Notification | null => {
     if (!notification) return null;
-    const normRole = (userRole || '').toLowerCase();
-    const isAdminApprover = normRole === 'admin' || normRole === 'superadmin';
-    const notificationUserId = String(notification.user_id ?? '');
+    const normRole = normalizeRole(userRole);
+    const isApprover = canApproveOrRejectExpense(normRole);
 
-    // For non-admin roles, ensure only notifications belonging to the logged-in user are shown.
-    // For Admin approvers, allow notifications returned by the scoped endpoint even if user_id is the requester.
-    if (!isAdminApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
+    const explicitRecipientRaw = notification.recipient_id ?? notification.target_user_id ?? notification.receiver_id;
+    const explicitRecipientId = explicitRecipientRaw !== undefined && explicitRecipientRaw !== null ? String(explicitRecipientRaw) : '';
+    const notificationUserId = String(notification.user_id ?? '');
+    const requesterRaw = notification.requester_id ?? notification.employee_id;
+    const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : '';
+
+    // If backend specifies an explicit target recipient, respect it cleanly.
+    if (explicitRecipientId && currentUserId && explicitRecipientId !== currentUserId) {
       return null;
+    }
+
+    // For non-approvers, allow notifications where user_id OR requester_id belongs to the logged-in user
+    // (backend may set user_id to the approver/actor on approval/rejection/payment notifications).
+    if (!isApprover && !explicitRecipientId && currentUserId) {
+      const matchesUser = notificationUserId === currentUserId || (requesterIdStr !== '' && requesterIdStr === currentUserId);
+      if (notificationUserId && !matchesUser) {
+        return null;
+      }
     }
 
     const rawId = notification.notification_id ?? notification.id;
@@ -734,24 +780,43 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const isRead = Boolean(notification.is_read ?? notification.read ?? false);
     const notifType = String(notification.notification_type || notification.status || '').toLowerCase();
     const titleLower = String(notification.title || '').toLowerCase();
-    const isPendingSubmission =
-      isAdminApprover &&
-      (notifType.includes('submit') ||
-        notifType.includes('created') ||
-        notifType.includes('pending') ||
-        titleLower.includes('submitted') ||
-        titleLower.includes('new expense'));
+    const messageLower = String(notification.message || '').toLowerCase();
+
+    const looksLikePendingSubmission =
+      notifType.includes('submit') ||
+      notifType.includes('created') ||
+      notifType.includes('pending') ||
+      titleLower.includes('submitted') ||
+      titleLower.includes('new expense') ||
+      messageLower.includes('submitted an expense');
+
+    // Do not show a "submitted for approval" prompt back to the requester themselves,
+    // and do not show HR/Admin expense submission prompts to HR (those go directly to Admin).
+    const notifRequesterRoleRaw = notification.requester_role ?? notification.role;
+    const notifRequesterRole = notifRequesterRoleRaw ? normalizeRole(String(notifRequesterRoleRaw)) : '';
+    if (looksLikePendingSubmission) {
+      if (currentUserId && requesterIdStr && requesterIdStr === currentUserId) {
+        return null;
+      }
+      if (normRole === 'hr' && (notifRequesterRole === 'hr' || notifRequesterRole === 'admin')) {
+        return null;
+      }
+    }
+
+    const isPendingSubmission = isApprover && looksLikePendingSubmission;
+    const fallbackIdToken = `${expenseId ?? 'exp'}-${notifType || 'info'}-${notification.created_at || notification.createdAt || ''}`;
+    const stableId = rawId !== undefined && rawId !== null ? String(rawId) : fallbackIdToken;
 
     const actionUrl = getExpenseNavigationUrl(
-      userRole,
+      normRole,
       expenseId,
       isPendingSubmission ? { tab: 'approval' } : undefined
     );
 
     return {
-      id: `backend-expense-${backendId ?? Math.floor(Math.random() * 1000000)}`,
+      id: `backend-expense-${stableId}`,
       backendId,
-      userId: notificationUserId || (currentUserId || ''),
+      userId: explicitRecipientId || notificationUserId || (currentUserId || ''),
       title: notification.title || 'Expense Notification',
       message: notification.message || '',
       type: 'expenses',
@@ -760,9 +825,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       actionUrl,
       metadata: {
         expenseId: expenseId !== undefined && expenseId !== null ? String(expenseId) : undefined,
-        requesterId: notification.requester_id !== undefined && notification.requester_id !== null
-          ? String(notification.requester_id)
-          : undefined,
+        requesterId: requesterIdStr || undefined,
       },
     };
   }, []);
@@ -851,6 +914,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         apiService.getAttendanceNotifications(),
         apiService.getHiringNotifications(),
         apiService.getExpenseNotifications(),
+        expensesService.getExpenses({ limit: 100 }),
       ];
 
       if (isAdminUser) {
@@ -890,8 +954,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
 
       const wfhMetaById = new Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>();
-      const adminWfhRequests = isAdminUser && results[11] ? unwrap<RawWFHRequestRecord>(results[11]) : [];
-      const adminEmployees = isAdminUser && results[12] ? unwrap<RawEmployeeRecord>(results[12]) : [];
+      const adminWfhRequests = isAdminUser && results[12] ? unwrap<RawWFHRequestRecord>(results[12]) : [];
+      const adminEmployees = isAdminUser && results[13] ? unwrap<RawEmployeeRecord>(results[13]) : [];
 
       if (isAdminUser) {
         const userRoleMap: Record<string, string> = {};
@@ -976,6 +1040,153 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         });
       }
 
+      const mappedBackendExpenses = allFetchedExpenses
+        .map(n => mapBackendExpenseNotification(n, userRole, currentUserId))
+        .filter((n): n is Notification => n !== null);
+
+      // Supplement Expense notifications from GET /{company_slug}/expenses/ (and company-scoped cache if restricted)
+      // so all Staffly profiles (Admin, HR, Manager, Team Lead, Employee) reliably see expense notifications.
+      const supplementedExpenseNotifications: Notification[] = [];
+      const expenseApiResult = results[11]?.status === 'fulfilled' ? (results[11].value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined) : undefined;
+      let candidateExpenses: Array<ExpenseOut & Record<string, any>> = [];
+      if (expenseApiResult && !expenseApiResult.restricted && Array.isArray(expenseApiResult.expenses)) {
+        candidateExpenses = expenseApiResult.expenses;
+      } else {
+        try {
+          const activeSlug = localStorage.getItem('company_slug');
+          const cachedRaw = localStorage.getItem('staffly_expenses_data');
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw);
+            if (Array.isArray(parsed)) {
+              candidateExpenses = parsed.filter((item) => !item?.companySlug || !activeSlug || item.companySlug === activeSlug);
+            }
+          }
+        } catch {
+          candidateExpenses = [];
+        }
+      }
+
+      if (candidateExpenses.length > 0) {
+        const coveredExpenseStates = new Set<string>();
+        const coveredExpenseIds = new Set<string>();
+        mappedBackendExpenses.forEach((n) => {
+          const expId = n.metadata?.expenseId;
+          if (!expId) return;
+          coveredExpenseIds.add(expId);
+          const text = `${n.title} ${n.message}`.toLowerCase();
+          if (text.includes('paid')) coveredExpenseStates.add(`${expId}:paid`);
+          else if (text.includes('approv')) coveredExpenseStates.add(`${expId}:approved`);
+          else if (text.includes('reject')) coveredExpenseStates.add(`${expId}:rejected`);
+          else if (text.includes('submit') || text.includes('new expense') || text.includes('pending')) coveredExpenseStates.add(`${expId}:pending`);
+        });
+
+        const employeeNameById = new Map<string, string>();
+        adminEmployees.forEach((emp: RawEmployeeRecord) => {
+          const uId = String(emp.user_id || emp.userId || emp.id || '');
+          const name = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
+          if (uId && name) employeeNameById.set(uId, name);
+        });
+
+        const readExpenseNotifIds = getStoredReadExpenseNotificationIds(currentUserId);
+        const isExpenseApprover = canApproveOrRejectExpense(normUserRole);
+
+        candidateExpenses.forEach((exp) => {
+          const rawExpId = exp.expense_id ?? exp.id;
+          if (rawExpId === undefined || rawExpId === null) return;
+          const expIdStr = String(rawExpId);
+          const statusLower = String(exp.status || 'pending').toLowerCase();
+          const paymentStatusLower = String(exp.payment_status || '').toLowerCase();
+          const isOwnedByCurrentUser = isExpenseOwnedByUser(exp, user);
+          const requesterRaw = exp.user_id ?? exp.created_by ?? exp.submitted_by ?? exp.userId ?? exp.submittedBy?.id;
+          const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : undefined;
+          const requesterName =
+            exp.employee_name ||
+            exp.user_name ||
+            (typeof exp.employee === 'string' ? exp.employee : undefined) ||
+            exp.submittedBy?.name ||
+            (requesterIdStr ? employeeNameById.get(requesterIdStr) : undefined) ||
+            'Staff Member';
+          const categoryLabel = getCategoryLabel(exp.category || '') || 'Expenses';
+          const formattedAmount = Number(exp.amount || 0).toLocaleString('en-IN');
+
+          // 1. Approvers (Admin & HR) receive pending expense submissions from other team members
+          // Note: HR expense submissions go directly to Admin and must not appear in HR's approval notifications.
+          const expRequesterRoleRaw = exp.employee_role || exp.role || exp.submittedBy?.role;
+          const expRequesterRole = expRequesterRoleRaw ? normalizeRole(String(expRequesterRoleRaw)) : '';
+          if (isExpenseApprover && statusLower === 'pending' && !isOwnedByCurrentUser) {
+            if (normUserRole === 'hr' && (expRequesterRole === 'hr' || expRequesterRole === 'admin')) {
+              return;
+            }
+            if (coveredExpenseStates.has(`${expIdStr}:pending`) || coveredExpenseIds.has(expIdStr)) return;
+            const notifId = `expense-req-${expIdStr}`;
+            supplementedExpenseNotifications.push({
+              id: notifId,
+              userId: requesterIdStr || currentUserId,
+              title: 'New Expense Request Submitted',
+              message: `${requesterName} submitted an expense request of ₹${formattedAmount} for ${categoryLabel}.`,
+              type: 'expenses',
+              read: readExpenseNotifIds.has(notifId),
+              createdAt: exp.created_at || exp.createdAt || exp.expense_date || new Date().toISOString(),
+              actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr, { tab: 'approval' }),
+              metadata: {
+                expenseId: expIdStr,
+                requesterId: requesterIdStr,
+                requesterName,
+              },
+            });
+            return;
+          }
+
+          // 2. All roles (Admin, HR, Manager, Team Lead, Employee) receive status updates on their own expenses
+          if (isOwnedByCurrentUser) {
+            let decisionState: 'paid' | 'approved' | 'rejected' | null = null;
+            if (paymentStatusLower === 'paid' || statusLower === 'closed') {
+              decisionState = 'paid';
+            } else if (statusLower === 'approved') {
+              decisionState = 'approved';
+            } else if (statusLower === 'rejected') {
+              decisionState = 'rejected';
+            }
+
+            if (!decisionState) return;
+            if (coveredExpenseStates.has(`${expIdStr}:${decisionState}`) || (decisionState !== 'paid' && coveredExpenseIds.has(expIdStr))) {
+              return;
+            }
+
+            const notifId = `expense-status-${expIdStr}-${decisionState}`;
+            const title =
+              decisionState === 'paid'
+                ? 'Expense Reimbursement Paid'
+                : decisionState === 'approved'
+                  ? 'Expense Request Approved'
+                  : 'Expense Request Rejected';
+            const reasonText = exp.rejection_reason ? String(exp.rejection_reason).trim() : '';
+            const message =
+              decisionState === 'paid'
+                ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been marked as paid.`
+                : decisionState === 'approved'
+                  ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been approved.`
+                  : `Your expense request of ₹${formattedAmount} for ${categoryLabel} was rejected${reasonText ? `: ${reasonText}` : '.'}`;
+
+            supplementedExpenseNotifications.push({
+              id: notifId,
+              userId: currentUserId,
+              title,
+              message,
+              type: 'expenses',
+              read: readExpenseNotifIds.has(notifId),
+              createdAt: exp.closed_at || exp.approved_at || exp.updated_at || exp.created_at || new Date().toISOString(),
+              actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr),
+              metadata: {
+                expenseId: expIdStr,
+                requesterId: requesterIdStr,
+                requesterName,
+              },
+            });
+          }
+        });
+      }
+
       const backendNotifications: Notification[] = [
         ...allFetchedTasks.map(n => mapBackendTaskNotification(n, userRole, currentUserId)),
         ...allFetchedLeaves.map(n => mapBackendLeaveNotification(n, userRole, currentUserId)),
@@ -988,7 +1199,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         ...allFetchedChats.map(n => mapBackendChatNotification(n, userRole, currentUserId)),
         ...allFetchedAttendance.map(n => mapBackendAttendanceNotification(n, userRole, currentUserId)),
         ...allFetchedHiring.map(n => mapBackendHiringNotification(n, userRole, currentUserId)),
-        ...allFetchedExpenses.map(n => mapBackendExpenseNotification(n, userRole, currentUserId)),
+        ...mappedBackendExpenses,
+        ...supplementedExpenseNotifications,
       ].filter((n): n is Notification => n !== null);
 
       const dismissedKey = `dismissed_notifications_${user.id}`;
@@ -1003,7 +1215,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       });
 
       setNotifications((prev) => {
-        const localOnly = prev.filter((n) => !n.backendId && !n.id.startsWith('wfh-request-'));
+        const coveredExpenseIds = new Set(
+          filteredBackendNotifications
+            .filter(n => n.type === 'expenses' && n.metadata?.expenseId)
+            .map(n => String(n.metadata!.expenseId))
+        );
+        const localOnly = prev.filter((n) => {
+          if (n.backendId || isClientPersistedNotificationId(n.id)) return false;
+          if (n.type === 'expenses' && n.metadata?.expenseId && coveredExpenseIds.has(String(n.metadata.expenseId))) {
+            return false;
+          }
+          return true;
+        });
         const combined = [...filteredBackendNotifications, ...localOnly];
         const uniqueById = new Map<string, Notification>();
         combined.forEach((n) => { if (!uniqueById.has(n.id)) uniqueById.set(n.id, n); });
@@ -1092,12 +1315,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const handleWfhUpdated = () => {
       fetchBackendNotifications(true);
     };
+    const handleExpensesUpdated = () => {
+      fetchBackendNotifications(true);
+    };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('staffly_wfh_updated', handleWfhUpdated);
+    window.addEventListener('staffly_expenses_updated', handleExpensesUpdated);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('staffly_wfh_updated', handleWfhUpdated);
+      window.removeEventListener('staffly_expenses_updated', handleExpensesUpdated);
       stopPolling();
       if (abortControllerRef.current) abortControllerRef.current.abort();
     };
@@ -1175,6 +1403,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return;
     }
 
+    if (target.id.startsWith('expense-req-') || target.id.startsWith('expense-status-')) {
+      const readSet = getStoredReadExpenseNotificationIds(String(user.id));
+      readSet.add(target.id);
+      saveStoredReadExpenseNotificationIds(String(user.id), readSet);
+      return;
+    }
+
     if (!target.backendId || !target.type) return;
 
     try {
@@ -1189,12 +1424,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const toMark: { type: string, id: number }[] = [];
     const idsToRevert: string[] = [];
     const wfhRequestIdsToPersist: string[] = [];
+    const expenseNotifIdsToPersist: string[] = [];
 
     notificationsRef.current.forEach(n => {
       if (!n.read) {
         idsToRevert.push(n.id);
         if (n.id.startsWith('wfh-request-')) {
           wfhRequestIdsToPersist.push(n.id);
+        } else if (n.id.startsWith('expense-req-') || n.id.startsWith('expense-status-')) {
+          expenseNotifIdsToPersist.push(n.id);
         } else if (n.backendId) {
           toMark.push({ type: n.type, id: n.backendId });
         }
@@ -1209,6 +1447,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const readSet = getStoredReadWfhRequestIds(String(user.id));
       wfhRequestIdsToPersist.forEach(id => readSet.add(id));
       saveStoredReadWfhRequestIds(String(user.id), readSet);
+    }
+
+    if (expenseNotifIdsToPersist.length > 0) {
+      const readSet = getStoredReadExpenseNotificationIds(String(user.id));
+      expenseNotifIdsToPersist.forEach(id => readSet.add(id));
+      saveStoredReadExpenseNotificationIds(String(user.id), readSet);
     }
 
     if (toMark.length === 0) return;
@@ -1227,7 +1471,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     if (!user || !target) return;
 
-    if (target.backendId || target.id.startsWith('wfh-request-')) {
+    if (target.backendId || isClientPersistedNotificationId(target.id)) {
       const dismissedKey = `dismissed_notifications_${user.id}`;
       const dismissed = JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[];
       const dismissToken = target.backendId ? `${target.type}:${target.backendId}` : target.id;

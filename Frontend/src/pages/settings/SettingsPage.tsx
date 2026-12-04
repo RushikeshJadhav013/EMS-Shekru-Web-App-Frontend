@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
-import { Globe, Palette, Bell, Lock, Check, Sparkles, Sun, Moon, Monitor, Shield, RotateCcw } from "lucide-react";
+import { Globe, Palette, Bell, Lock, Check, Sparkles, Sun, Moon, Monitor, Shield, RotateCcw, KeyRound, Mail, Eye, EyeOff, Info } from "lucide-react";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/components/ui/use-toast";
 import { Input } from "@/components/ui/input";
@@ -19,10 +19,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { apiService } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
 
 export default function SettingsPage() {
   const { colorTheme, setColorTheme, themeMode, setThemeMode, resetToDefault } = useTheme();
   const { t, language, setLanguage } = useLanguage();
+  const { user } = useAuth();
   const { toast } = useToast();
 
   const handleResetToDefault = () => {
@@ -58,6 +60,47 @@ export default function SettingsPage() {
     confirm_pin: ''
   });
   const [isSubmittingPin, setIsSubmittingPin] = useState(false);
+
+  // Change Password / OTP Security Reset state
+  const [changePasswordDialogOpen, setChangePasswordDialogOpen] = useState(false);
+  const [passwordResetForm, setPasswordResetForm] = useState({
+    email: user?.email || '',
+    otp: '',
+    new_pin: '',
+    confirm_pin: ''
+  });
+  const [resetOtpSent, setResetOtpSent] = useState(false);
+  const [isSendingResetOtp, setIsSendingResetOtp] = useState(false);
+  const [isResettingCredential, setIsResettingCredential] = useState(false);
+  const [otpCooldownSeconds, setOtpCooldownSeconds] = useState(0);
+  const [showResetPin, setShowResetPin] = useState(false);
+
+  useEffect(() => {
+    if (changePasswordDialogOpen) {
+      setPasswordResetForm((prev) => ({
+        ...prev,
+        email: prev.email || user?.email || '',
+      }));
+    } else {
+      setResetOtpSent(false);
+      setOtpCooldownSeconds(0);
+      setShowResetPin(false);
+      setPasswordResetForm({
+        email: user?.email || '',
+        otp: '',
+        new_pin: '',
+        confirm_pin: ''
+      });
+    }
+  }, [changePasswordDialogOpen, user?.email]);
+
+  useEffect(() => {
+    if (otpCooldownSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setOtpCooldownSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpCooldownSeconds]);
 
   // Save notification settings
   useEffect(() => {
@@ -136,15 +179,118 @@ export default function SettingsPage() {
       });
       setChangePinDialogOpen(false);
       setPinForm({ current_pin: '', new_pin: '', confirm_pin: '' });
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast({
         title: "Error",
-        description: err.message || "Failed to change PIN",
+        description: err instanceof Error ? err.message : "Failed to change PIN",
         variant: "destructive"
       });
     } finally {
       setIsSubmittingPin(false);
     }
+  };
+
+  const handleSendResetOtp = async () => {
+    const targetEmail = (passwordResetForm.email || user?.email || '').trim();
+    if (!targetEmail) {
+      toast({
+        title: "Email Required",
+        description: "Please enter your account email address to receive a verification OTP.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSendingResetOtp(true);
+    try {
+      const response = await apiService.sendPinResetOtp(targetEmail);
+      setResetOtpSent(true);
+      setOtpCooldownSeconds(60);
+      toast({
+        title: "Verification OTP Sent",
+        description: response?.message || `A verification OTP has been sent to ${targetEmail}`,
+        variant: "success"
+      });
+    } catch (err: unknown) {
+      toast({
+        title: "Failed to Send OTP",
+        description: err instanceof Error ? err.message : "Unable to send verification OTP right now.",
+        variant: "destructive"
+      });
+    } finally {
+      setIsSendingResetOtp(false);
+    }
+  };
+
+  const handleResetCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = (passwordResetForm.email || user?.email || '').trim();
+    const otpDigits = passwordResetForm.otp.trim();
+
+    if (!targetEmail) {
+      toast({
+        title: "Error",
+        description: "Account email is required.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (!otpDigits) {
+      toast({
+        title: "Error",
+        description: "Please enter the OTP sent to your email.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (passwordResetForm.new_pin.length !== 4) {
+      toast({
+        title: "Error",
+        description: "New PIN must be 4 digits.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (passwordResetForm.new_pin !== passwordResetForm.confirm_pin) {
+      toast({
+        title: "Error",
+        description: "New PINs do not match.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsResettingCredential(true);
+    try {
+      await apiService.resetPin({
+        email: targetEmail,
+        otp: parseInt(otpDigits, 10),
+        new_pin: passwordResetForm.new_pin,
+        confirm_pin: passwordResetForm.confirm_pin,
+      });
+      toast({
+        title: "Success",
+        description: "Your account Security PIN has been updated successfully.",
+        variant: "success"
+      });
+      setChangePasswordDialogOpen(false);
+    } catch (err: unknown) {
+      toast({
+        title: "Error",
+        description: err instanceof Error ? err.message : "Failed to update credential. Please check your OTP and try again.",
+        variant: "destructive"
+      });
+    } finally {
+      setIsResettingCredential(false);
+    }
+  };
+
+  const handleSwitchToChangePin = () => {
+    setChangePasswordDialogOpen(false);
+    setChangePinDialogOpen(true);
   };
 
   const languages = [
@@ -418,13 +564,13 @@ export default function SettingsPage() {
       <div className="w-full space-y-8">
         {/* Header */}
         <div className="space-y-2">
-          <div className="flex items-center gap-3">
-            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center shadow-lg text-primary-foreground">
+          <div className="flex items-start sm:items-center gap-3.5">
+            <div className="h-12 w-12 rounded-2xl bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center shadow-lg text-primary-foreground shrink-0">
               <Sparkles className="h-6 w-6" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">Theme & Workspace Settings</h1>
-              <p className="text-muted-foreground">
+              <p className="text-muted-foreground text-sm sm:text-base">
                 Personalize your Staffly workspace with 15 modern, dynamic themes and display modes
               </p>
             </div>
@@ -524,7 +670,7 @@ export default function SettingsPage() {
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setSelectedCategory(cat.id as any)}
+                        onClick={() => setSelectedCategory(cat.id as 'all' | 'it' | 'sales' | 'general')}
                         className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all ${selectedCategory === cat.id
                           ? 'bg-primary text-primary-foreground shadow-sm'
                           : 'text-muted-foreground hover:text-foreground hover:bg-muted'
@@ -694,49 +840,63 @@ export default function SettingsPage() {
 
 
           {/* Notifications */}
-          <Card className="border border-slate-200 shadow-xl">
-            <CardHeader className="bg-gradient-to-r from-primary/5 to-transparent pb-4">
-              <CardTitle className="flex items-center gap-2 text-2xl">
-                <Bell className="h-6 w-6 text-primary" />
+          <Card className="border border-border shadow-lg overflow-hidden bg-card text-card-foreground">
+            <div className="h-1.5 bg-gradient-to-r from-primary via-accent to-secondary"></div>
+            <CardHeader className="bg-muted/30 pb-4">
+              <CardTitle className="flex items-center gap-2 text-xl font-bold">
+                <Bell className="h-5 w-5 text-primary" />
                 Notifications
               </CardTitle>
-              <CardDescription className="text-base">
+              <CardDescription className="text-sm">
                 Manage how you receive notifications
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4 pt-6">
-              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50 hover:bg-muted transition-colors">
-                <div className="space-y-1">
-                  <Label htmlFor="email-notifications" className="text-base font-semibold">
-                    Email Notifications
-                  </Label>
-                  <p className="text-sm text-muted-foreground">
-                    Receive email notifications for important updates
-                  </p>
-                  <p className="text-xs text-primary mt-1">
-                    Status: {emailNotifications ? 'Enabled ✓' : 'Disabled ✗'}
-                  </p>
+            <CardContent className="space-y-3 pt-6">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <Mail className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <Label htmlFor="email-notifications" className="text-base font-semibold text-foreground cursor-pointer">
+                      Email Notifications
+                    </Label>
+                    <p className="text-sm text-muted-foreground">
+                      Receive email notifications for important updates
+                    </p>
+                    <p className="text-xs font-medium text-primary pt-0.5">
+                      Status: {emailNotifications ? 'Enabled ✓' : 'Disabled ✗'}
+                    </p>
+                  </div>
                 </div>
                 <Switch
                   id="email-notifications"
+                  className="shrink-0"
                   checked={emailNotifications}
                   onCheckedChange={handleEmailNotificationToggle}
                 />
               </div>
-              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50 hover:bg-muted transition-colors">
-                <div className="space-y-1">
-                  <Label htmlFor="push-notifications" className="text-base font-semibold">
-                    Push Notifications
-                  </Label>
-                  <p className="text-sm text-muted-foreground">
-                    Enable push notifications on this device
-                  </p>
-                  <p className="text-xs text-primary mt-1">
-                    Status: {pushNotifications ? 'Enabled ✓' : 'Disabled ✗'}
-                  </p>
+
+              <div className="flex items-center justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <Bell className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <Label htmlFor="push-notifications" className="text-base font-semibold text-foreground cursor-pointer">
+                      Push Notifications
+                    </Label>
+                    <p className="text-sm text-muted-foreground">
+                      Enable push notifications on this device
+                    </p>
+                    <p className="text-xs font-medium text-primary pt-0.5">
+                      Status: {pushNotifications ? 'Enabled ✓' : 'Disabled ✗'}
+                    </p>
+                  </div>
                 </div>
                 <Switch
                   id="push-notifications"
+                  className="shrink-0"
                   checked={pushNotifications}
                   onCheckedChange={handlePushNotificationToggle}
                 />
@@ -745,67 +905,90 @@ export default function SettingsPage() {
           </Card>
 
           {/* Security */}
-          <Card className="border border-slate-200 shadow-xl">
-            <CardHeader className="bg-gradient-to-r from-primary/5 to-transparent pb-4">
-              <CardTitle className="flex items-center gap-2 text-2xl">
-                <Lock className="h-6 w-6 text-primary" />
+          <Card className="border border-border shadow-lg overflow-hidden bg-card text-card-foreground">
+            <div className="h-1.5 bg-gradient-to-r from-primary via-accent to-secondary"></div>
+            <CardHeader className="bg-muted/30 pb-4">
+              <CardTitle className="flex items-center gap-2 text-xl font-bold">
+                <Lock className="h-5 w-5 text-primary" />
                 Security
               </CardTitle>
-              <CardDescription className="text-base">
+              <CardDescription className="text-sm">
                 Manage your security and privacy settings
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-4 pt-6">
-              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50 hover:bg-muted transition-colors">
-                <div className="space-y-1 flex-1">
-                  <div className="flex items-center gap-2">
-                    <Shield className="h-5 w-5 text-primary" />
-                    <Label htmlFor="2fa" className="text-base font-semibold">
+            <CardContent className="space-y-3 pt-6">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <Shield className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <Label htmlFor="2fa" className="text-base font-semibold text-foreground cursor-pointer">
                       Two-Factor Authentication
                     </Label>
-                  </div>
-                  <p className="text-sm text-muted-foreground">
-                    Add an extra layer of security to your account
-                  </p>
-                  <div className="flex items-center gap-2 mt-2">
-                    <div className={`h-2 w-2 rounded-full ${twoFactorEnabled ? 'bg-green-500 animate-pulse' : 'bg-gray-400'
-                      }`}></div>
-                    <p className={`text-xs font-semibold ${twoFactorEnabled ? 'text-green-600 dark:text-green-400' : 'text-gray-500'
-                      }`}>
-                      {twoFactorEnabled ? 'Active & Protected' : 'Not Active'}
+                    <p className="text-sm text-muted-foreground">
+                      Add an extra layer of security to your account
                     </p>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <span
+                        className={`h-2 w-2 rounded-full ${twoFactorEnabled ? 'bg-green-500 animate-pulse' : 'bg-muted-foreground/50'}`}
+                      />
+                      <span
+                        className={`text-xs font-semibold ${twoFactorEnabled ? 'text-green-600 dark:text-green-400' : 'text-muted-foreground'}`}
+                      >
+                        {twoFactorEnabled ? 'Active & Protected' : 'Not Active'}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <Switch
                   id="2fa"
+                  className="shrink-0"
                   checked={twoFactorEnabled}
                   onCheckedChange={handleTwoFactorToggle}
                 />
               </div>
-              <Separator />
-              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50">
-                <div className="space-y-1">
-                  <p className="text-base font-semibold">Security PIN</p>
-                  <p className="text-sm text-muted-foreground">
-                    Update your 4-digit security PIN for authentication
-                  </p>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <KeyRound className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <p className="text-base font-semibold text-foreground">Security PIN</p>
+                    <p className="text-sm text-muted-foreground">
+                      Update your 4-digit security PIN for authentication
+                    </p>
+                  </div>
                 </div>
                 <Button
+                  type="button"
                   variant="outline"
-                  className="font-semibold border-slate-300 hover:bg-slate-100"
+                  className="w-full sm:w-[156px] shrink-0 font-semibold border-border bg-background hover:bg-accent hover:text-accent-foreground"
                   onClick={() => setChangePinDialogOpen(true)}
                 >
                   Change PIN
                 </Button>
               </div>
-              <div className="flex items-center justify-between p-4 rounded-xl bg-muted/50">
-                <div className="space-y-1">
-                  <p className="text-base font-semibold">Password</p>
-                  <p className="text-sm text-muted-foreground">
-                    Update your password regularly for better security
-                  </p>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1 flex-1 min-w-0">
+                    <p className="text-base font-semibold text-foreground">Password</p>
+                    <p className="text-sm text-muted-foreground">
+                      Reset or update your login credentials via Email OTP
+                    </p>
+                  </div>
                 </div>
-                <Button variant="outline" className="font-semibold border-slate-300 hover:bg-slate-100">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full sm:w-[156px] shrink-0 font-semibold border-border bg-background hover:bg-accent hover:text-accent-foreground"
+                  onClick={() => setChangePasswordDialogOpen(true)}
+                >
                   Change Password
                 </Button>
               </div>
@@ -815,7 +998,15 @@ export default function SettingsPage() {
       </div>
 
       {/* Change PIN Dialog */}
-      <Dialog open={changePinDialogOpen} onOpenChange={setChangePinDialogOpen}>
+      <Dialog
+        open={changePinDialogOpen}
+        onOpenChange={(open) => {
+          setChangePinDialogOpen(open);
+          if (!open) {
+            setPinForm({ current_pin: '', new_pin: '', confirm_pin: '' });
+          }
+        }}
+      >
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
             <DialogTitle>Change Security PIN</DialogTitle>
@@ -823,13 +1014,14 @@ export default function SettingsPage() {
               Enter your current PIN and choose a new 4-digit security code.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleChangePin} className="space-y-6 py-4">
+          <form onSubmit={handleChangePin} className="space-y-6 py-2">
             <div className="space-y-4">
               <div className="space-y-2">
                 <Label htmlFor="current_pin">Current PIN</Label>
                 <Input
                   id="current_pin"
                   type="password"
+                  inputMode="numeric"
                   placeholder="••••"
                   maxLength={4}
                   value={pinForm.current_pin}
@@ -843,6 +1035,7 @@ export default function SettingsPage() {
                 <Input
                   id="new_pin"
                   type="password"
+                  inputMode="numeric"
                   placeholder="••••"
                   maxLength={4}
                   value={pinForm.new_pin}
@@ -855,6 +1048,7 @@ export default function SettingsPage() {
                 <Input
                   id="confirm_pin"
                   type="password"
+                  inputMode="numeric"
                   placeholder="••••"
                   maxLength={4}
                   value={pinForm.confirm_pin}
@@ -863,7 +1057,7 @@ export default function SettingsPage() {
                 />
               </div>
             </div>
-            <DialogFooter>
+            <DialogFooter className="gap-2 sm:gap-2">
               <Button
                 type="button"
                 variant="ghost"
@@ -875,9 +1069,158 @@ export default function SettingsPage() {
               <Button
                 type="submit"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                disabled={isSubmittingPin || pinForm.new_pin.length !== 4 || pinForm.confirm_pin.length !== 4}
+                disabled={
+                  isSubmittingPin ||
+                  pinForm.current_pin.length !== 4 ||
+                  pinForm.new_pin.length !== 4 ||
+                  pinForm.confirm_pin.length !== 4
+                }
               >
                 {isSubmittingPin ? "Updating..." : "Update PIN"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Change Password / Account Security Dialog */}
+      <Dialog open={changePasswordDialogOpen} onOpenChange={setChangePasswordDialogOpen}>
+        <DialogContent className="sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Lock className="h-5 w-5 text-primary" />
+              Change Password & Login Security
+            </DialogTitle>
+            <DialogDescription>
+              Staffly uses Email OTP and a 4-digit Security PIN instead of a separate text password. Reset your Security PIN below via Email OTP.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleResetCredential} className="space-y-5 py-2">
+            <div className="flex items-start gap-2.5 rounded-xl border border-primary/20 bg-primary/5 p-3 text-xs text-foreground">
+              <Info className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">Passwordless Authentication Active</p>
+                <p className="text-muted-foreground leading-relaxed">
+                  Request an OTP to verify your identity and set a new 4-digit Security PIN, or{' '}
+                  <button
+                    type="button"
+                    onClick={handleSwitchToChangePin}
+                    className="font-semibold text-primary hover:underline"
+                  >
+                    update using your current PIN
+                  </button>.
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="reset_email">Account Email</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="reset_email"
+                    type="email"
+                    value={passwordResetForm.email}
+                    onChange={(e) => setPasswordResetForm({ ...passwordResetForm, email: e.target.value })}
+                    readOnly={Boolean(user?.email)}
+                    className={user?.email ? "bg-muted/60 text-muted-foreground" : ""}
+                    placeholder="Enter your account email"
+                    required
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleSendResetOtp}
+                    disabled={isSendingResetOtp || otpCooldownSeconds > 0}
+                    className="shrink-0 min-w-[116px]"
+                  >
+                    {isSendingResetOtp
+                      ? "Sending..."
+                      : otpCooldownSeconds > 0
+                        ? `Resend (${otpCooldownSeconds}s)`
+                        : resetOtpSent
+                          ? "Resend OTP"
+                          : "Send OTP"}
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="reset_otp">Email Verification OTP</Label>
+                <Input
+                  id="reset_otp"
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Enter OTP from your email"
+                  maxLength={6}
+                  value={passwordResetForm.otp}
+                  onChange={(e) => setPasswordResetForm({ ...passwordResetForm, otp: e.target.value.replace(/\D/g, '') })}
+                  required
+                />
+              </div>
+
+              <Separator />
+
+              <div className="space-y-2">
+                <Label htmlFor="reset_new_pin">New 4-digit Security PIN</Label>
+                <div className="relative">
+                  <Input
+                    id="reset_new_pin"
+                    type={showResetPin ? "text" : "password"}
+                    inputMode="numeric"
+                    placeholder="••••"
+                    maxLength={4}
+                    className="pr-10"
+                    value={passwordResetForm.new_pin}
+                    onChange={(e) => setPasswordResetForm({ ...passwordResetForm, new_pin: e.target.value.replace(/\D/g, '') })}
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowResetPin((prev) => !prev)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    aria-label={showResetPin ? "Hide PIN" : "Show PIN"}
+                  >
+                    {showResetPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="reset_confirm_pin">Confirm New 4-digit PIN</Label>
+                <Input
+                  id="reset_confirm_pin"
+                  type={showResetPin ? "text" : "password"}
+                  inputMode="numeric"
+                  placeholder="••••"
+                  maxLength={4}
+                  value={passwordResetForm.confirm_pin}
+                  onChange={(e) => setPasswordResetForm({ ...passwordResetForm, confirm_pin: e.target.value.replace(/\D/g, '') })}
+                  required
+                />
+              </div>
+            </div>
+
+            <DialogFooter className="gap-2 sm:gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setChangePasswordDialogOpen(false)}
+                disabled={isResettingCredential}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  isResettingCredential ||
+                  !passwordResetForm.otp.trim() ||
+                  passwordResetForm.new_pin.length !== 4 ||
+                  passwordResetForm.confirm_pin.length !== 4
+                }
+              >
+                {isResettingCredential ? "Updating..." : "Update Security PIN"}
               </Button>
             </DialogFooter>
           </form>

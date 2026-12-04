@@ -680,6 +680,15 @@ const AttendancePage: React.FC = () => {
       return;
     }
 
+    if (wfhReason.trim().length < 10 || wfhReason.trim().length > 500) {
+      toast({
+        title: 'Invalid Reason Length',
+        description: 'Reason must be between 10 and 500 characters.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     if (wfhStartDate > wfhEndDate) {
       toast({
         title: 'Invalid Date Range',
@@ -799,6 +808,15 @@ const AttendancePage: React.FC = () => {
       toast({
         title: 'Error',
         description: 'Please fill in all required fields',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (wfhReason.trim().length < 10 || wfhReason.trim().length > 500) {
+      toast({
+        title: 'Error',
+        description: 'Reason must be between 10 and 500 characters.',
         variant: 'destructive',
       });
       return;
@@ -1412,12 +1430,19 @@ const AttendancePage: React.FC = () => {
                   <Label htmlFor="wfh-reason">Reason for WFH Request <span className="text-red-500">*</span></Label>
                   <Textarea
                     id="wfh-reason"
-                    placeholder="Please provide a detailed reason for your work from home request..."
+                    placeholder="Please provide a detailed reason for your work from home request (10–500 characters)..."
                     value={wfhReason}
-                    onChange={(e) => setWfhReason(e.target.value)}
+                    maxLength={500}
+                    onChange={(e) => setWfhReason(e.target.value.slice(0, 500))}
                     rows={4}
                     className="resize-none border-2 border-[#000000]"
                   />
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                    <span className={wfhReason.trim().length < 10 || wfhReason.trim().length > 500 ? 'text-red-600' : 'text-emerald-600'}>
+                      Characters must be between 10 and 500
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">{wfhReason.length} / 500</span>
+                  </div>
                 </div>
 
                 <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
@@ -1597,11 +1622,18 @@ const AttendancePage: React.FC = () => {
               <Label htmlFor="edit-wfh-reason">Reason *</Label>
               <Textarea
                 id="edit-wfh-reason"
-                placeholder="Enter reason for WFH request"
+                placeholder="Enter reason for WFH request (10–500 characters)"
                 value={wfhReason}
-                onChange={(e) => setWfhReason(e.target.value)}
+                maxLength={500}
+                onChange={(e) => setWfhReason(e.target.value.slice(0, 500))}
                 className="min-h-24 border-2 border-[#000000]"
               />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span className={wfhReason.trim().length < 10 || wfhReason.trim().length > 500 ? 'text-red-600' : 'text-emerald-600'}>
+                  Characters must be between 10 and 500
+                </span>
+                <span className="text-muted-foreground tabular-nums">{wfhReason.length} / 500</span>
+              </div>
             </div>
           </div>
           <DialogFooter>

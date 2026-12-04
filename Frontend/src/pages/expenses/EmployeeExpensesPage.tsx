@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
+import { normalizeRole } from '@/utils/navigation';
 import ExpensesHeader from '@/components/expenses/ExpensesHeader';
 import {
   expensesService,
@@ -472,6 +473,9 @@ export default function EmployeeExpensesPage() {
     if (expenseIdParam) {
       const matched = allExpenses.find((item) => String(item.id) === String(expenseIdParam));
       if (matched) {
+        if (isHrApprover && tabParam === 'approval' && isRestrictedFromHrApproval(matched, effectiveUser)) {
+          setActiveTab('my');
+        }
         handleOpenViewExpense(matched);
         const nextParams = new URLSearchParams(searchParams);
         nextParams.delete('expenseId');
@@ -506,6 +510,10 @@ export default function EmployeeExpensesPage() {
                 }
               } catch {
                 // ignore doc lookup failure
+              }
+
+              if (isHrApprover && tabParam === 'approval' && isRestrictedFromHrApproval(detailed, effectiveUser)) {
+                setActiveTab('my');
               }
 
               setViewExpense({
@@ -717,12 +725,25 @@ export default function EmployeeExpensesPage() {
     .reduce((acc, curr) => acc + (curr.amount || 0), 0);
 
   // HR Expense Approval derived lists (strictly scoped to Approve & Reject only)
+  // HR cannot review/approve/reject their own expenses or any HR/Admin expense requests (those go directly to Admin).
+  const isRestrictedFromHrApproval = (item: any, currentUser: any): boolean => {
+    if (!item) return true;
+    if (isExpenseOwnedByUser(item, currentUser)) return true;
+    const rawReqRole = item?.role || item?.employee_role || item?.submittedBy?.role;
+    if (rawReqRole) {
+      const reqRole = normalizeRole(String(rawReqRole));
+      if (reqRole === 'hr' || reqRole === 'admin') return true;
+    }
+    return false;
+  };
+
   const currentCompanySlug = typeof localStorage !== 'undefined' ? localStorage.getItem('company_slug') || '' : '';
   const pendingApprovalRequests = isHrApprover
     ? allExpenses.filter((item) => {
         if (!item) return false;
         const itemSlug = (item as any).companySlug;
         if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
+        if (isRestrictedFromHrApproval(item, effectiveUser)) return false;
         return (item.status || '').toLowerCase() === 'pending';
       })
     : [];
@@ -736,6 +757,7 @@ export default function EmployeeExpensesPage() {
         if (!item) return false;
         const itemSlug = (item as any).companySlug;
         if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
+        if (isRestrictedFromHrApproval(item, effectiveUser)) return false;
         const st = (item.status || '').toLowerCase();
         return st === 'approved' || st === 'rejected';
       })
@@ -819,6 +841,15 @@ export default function EmployeeExpensesPage() {
         return;
       }
 
+      if (isRestrictedFromHrApproval(targetExpense, effectiveUser)) {
+        toast({
+          title: 'Action Not Permitted',
+          description: 'HR cannot approve or reject their own or other HR expense requests. These requests must be approved by Admin.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
       const backendId = resolveBackendExpenseId(targetExpense) ?? resolveBackendExpenseId(id);
       if (!backendId) {
         toast({
@@ -869,6 +900,8 @@ export default function EmployeeExpensesPage() {
         )
       );
 
+      window.dispatchEvent(new Event('staffly_expenses_updated'));
+
       toast({
         title: 'Expense Approved',
         description: `Expense request of ₹${Number(targetExpense.amount || 0).toLocaleString('en-IN')} for ${targetExpense.employee} has been approved.`,
@@ -905,6 +938,15 @@ export default function EmployeeExpensesPage() {
         toast({
           title: 'Expense Not Found',
           description: 'Expense record not found.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      if (isRestrictedFromHrApproval(targetExpense, effectiveUser)) {
+        toast({
+          title: 'Action Not Permitted',
+          description: 'HR cannot approve or reject their own or other HR expense requests. These requests must be approved by Admin.',
           variant: 'destructive',
         });
         return;
@@ -959,6 +1001,8 @@ export default function EmployeeExpensesPage() {
             : item
         )
       );
+
+      window.dispatchEvent(new Event('staffly_expenses_updated'));
 
       toast({
         title: 'Expense Rejected',

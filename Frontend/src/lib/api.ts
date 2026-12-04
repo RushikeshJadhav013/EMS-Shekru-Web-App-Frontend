@@ -306,13 +306,21 @@ class ApiService {
           const errorData = await response.json();
           if (errorData.detail) {
             if (Array.isArray(errorData.detail)) {
-              errorMessage = errorData.detail
-                .map((item: any) =>
-                  typeof item === "string"
-                    ? item
-                    : item.msg || JSON.stringify(item),
-                )
-                .join(", ");
+              const formattedMessages = errorData.detail.map((item: any) => {
+                if (typeof item === "string") return item;
+                const rawMsg = String(item?.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, "");
+                if (Array.isArray(item?.loc) && item.loc.length > 0) {
+                  const fieldKey = String(item.loc[item.loc.length - 1]);
+                  if (fieldKey && !["body", "query", "path"].includes(fieldKey)) {
+                    const fieldLabel = fieldKey
+                      .replace(/_/g, " ")
+                      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+                    return `${fieldLabel}: ${rawMsg}`;
+                  }
+                }
+                return rawMsg;
+              });
+              errorMessage = Array.from(new Set(formattedMessages)).join("; ");
             } else if (typeof errorData.detail === "string") {
               errorMessage = errorData.detail;
             } else {
@@ -3298,6 +3306,19 @@ class ApiService {
 
   async changePin(data: { current_pin: string; new_pin: string; confirm_pin: string }): Promise<any> {
     return this.request("/auth/change-pin", {
+      method: "POST",
+      body: JSON.stringify(data),
+    });
+  }
+
+  async sendPinResetOtp(email: string): Promise<any> {
+    return this.request(`/auth/send-otp?email=${encodeURIComponent(email)}`, {
+      method: "POST",
+    });
+  }
+
+  async resetPin(data: { email: string; otp: number; new_pin: string; confirm_pin: string }): Promise<any> {
+    return this.request("/auth/reset-pin", {
       method: "POST",
       body: JSON.stringify(data),
     });

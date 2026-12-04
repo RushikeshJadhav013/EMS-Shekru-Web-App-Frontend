@@ -16,7 +16,7 @@ import TruncatedText from '@/components/ui/TruncatedText';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useNotificationSound } from '@/hooks/useNotificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getChatNavigationUrl, getAttendanceNavigationUrl, getExpenseNavigationUrl, getRoleBasePath } from '@/utils/navigation';
+import { getChatNavigationUrl, getAttendanceNavigationUrl, getExpenseNavigationUrl, getRoleBasePath, normalizeRole } from '@/utils/navigation';
 
 export const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
@@ -83,8 +83,7 @@ export const NotificationBell: React.FC = () => {
     if (!notification.read) {
       markAsRead(notification.id);
     }
-    const rawRole = (user?.role || 'employee').toLowerCase();
-    const userRole = rawRole === 'teamlead' ? 'team_lead' : rawRole === 'superadmin' ? 'admin' : rawRole;
+    const userRole = normalizeRole(user?.role);
     const isApprover = ['admin', 'hr', 'manager', 'team_lead'].some(r => userRole.includes(r));
     const roleBase = getRoleBasePath(userRole);
     if (notification.type === 'leave') {
@@ -111,8 +110,9 @@ export const NotificationBell: React.FC = () => {
       const expenseId = notification.metadata?.expenseId || notification.expense_id || notification.expenseId;
       const titleLower = String(notification.title || '').toLowerCase();
       const msgLower = String(notification.message || '').toLowerCase();
+      const isExpenseApprover = userRole === 'admin' || userRole === 'hr';
       const isSubmission =
-        userRole === 'admin' &&
+        isExpenseApprover &&
         (titleLower.includes('submitted') || titleLower.includes('new expense') || msgLower.includes('submitted'));
       const targetUrl = getExpenseNavigationUrl(
         userRole,

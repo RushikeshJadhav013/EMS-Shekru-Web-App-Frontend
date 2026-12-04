@@ -264,6 +264,15 @@ const WFHRequests: React.FC = () => {
       return;
     }
 
+    if (formData.reason.trim().length > 500) {
+      toast({
+        title: "Error",
+        description: "Reason must not exceed 500 characters",
+        variant: "destructive",
+      });
+      return;
+    }
+
     const newStartDate = format(formData.startDate, "yyyy-MM-dd");
     const newEndDate = format(formData.endDate, "yyyy-MM-dd");
 
@@ -1343,12 +1352,27 @@ const WFHRequests: React.FC = () => {
 
               <Textarea
                 value={formData.reason}
+                maxLength={500}
                 onChange={(e) =>
-                  setFormData({ ...formData, reason: e.target.value })
+                  setFormData({ ...formData, reason: e.target.value.slice(0, 500) })
                 }
-                placeholder="Reason for WFH request..."
+                placeholder="Reason for WFH request (10–500 characters)..."
                 rows={3}
               />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span
+                  className={
+                    formData.reason.trim().length < 10 || formData.reason.trim().length > 500
+                      ? "text-[#991B1B]"
+                      : "text-[#059669]"
+                  }
+                >
+                  Characters must be between 10 and 500
+                </span>
+                <span className="text-muted-foreground tabular-nums">
+                  {formData.reason.length} / 500
+                </span>
+              </div>
             </div>
           </div>
 

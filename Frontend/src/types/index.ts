@@ -12,6 +12,7 @@ export interface User {
   phone?: string;
   address?: string;
   department?: string;
+  aboutMe?: string;
   managerId?: string;
   teamLeadId?: string;
   status: "active" | "inactive" | "ex-employee" | "new-joinee";
