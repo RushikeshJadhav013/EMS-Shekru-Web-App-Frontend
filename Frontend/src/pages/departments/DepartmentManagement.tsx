@@ -1,15 +1,35 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
-import { Textarea } from '@/components/ui/textarea';
-import { Pagination } from '@/components/ui/pagination';
-import { toast } from '@/hooks/use-toast';
+import React, { useEffect, useMemo, useState, useCallback } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Pagination } from "@/components/ui/pagination";
+import { toast } from "@/hooks/use-toast";
 import {
   Plus,
   Edit,
@@ -25,18 +45,18 @@ import {
   Activity,
   ToggleLeft,
   ToggleRight,
-} from 'lucide-react';
-import { Branch, BranchData } from '@/lib/api';
-import { useLanguage } from '@/contexts/LanguageContext';
-import SummaryCard from '@/components/ui/SummaryCard';
+} from "lucide-react";
+import { Branch, BranchData } from "@/lib/api";
+import { useLanguage } from "@/contexts/LanguageContext";
+import SummaryCard from "@/components/ui/SummaryCard";
 
-import { apiService } from '@/lib/api';
-import { useAuth } from '@/contexts/AuthContext';
-import { formatDateIST } from '@/utils/timezone';
+import { apiService } from "@/lib/api";
+import { useAuth } from "@/contexts/AuthContext";
+import { formatDateIST } from "@/utils/timezone";
 // Removed missing Employee import
 
-interface ExtendedBranch extends Omit<Branch, 'manager_id'> {
-  status: 'active' | 'inactive';
+interface ExtendedBranch extends Omit<Branch, "manager_id"> {
+  status: "active" | "inactive";
   employeeCount?: number;
   location?: string;
   created_at: string;
@@ -61,21 +81,23 @@ export default function BranchManagement() {
   const [isManagersLoading, setIsManagersLoading] = useState(false);
   const [managerLoadError, setManagerLoadError] = useState<string | null>(null);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState('all');
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedStatus, setSelectedStatus] = useState("all");
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false);
   const [viewBranch, setViewBranch] = useState<ExtendedBranch | null>(null);
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
-  const [selectedBranch, setSelectedBranch] = useState<ExtendedBranch | null>(null);
+  const [selectedBranch, setSelectedBranch] = useState<ExtendedBranch | null>(
+    null,
+  );
   const [formData, setFormData] = useState<Partial<ExtendedBranch>>({
-    name: '',
-    code: '',
-    manager_id: 'none',
-    description: '',
-    status: 'active',
+    name: "",
+    code: "",
+    manager_id: "none",
+    description: "",
+    status: "active",
     employeeCount: undefined,
-    location: ''
+    location: "",
   });
   const [allEmployees, setAllEmployees] = useState<any[]>([]);
 
@@ -85,8 +107,15 @@ export default function BranchManagement() {
 
   const managerName = (managerId?: string) => {
     if (!managerId) return undefined;
-    const found = allEmployees.find((emp) =>
-      String(emp.id || emp.user_id || emp.userId || emp.employee_id || emp.employeeId) === String(managerId)
+    const found = allEmployees.find(
+      (emp) =>
+        String(
+          emp.id ||
+            emp.user_id ||
+            emp.userId ||
+            emp.employee_id ||
+            emp.employeeId,
+        ) === String(managerId),
     );
     return found?.name || found?.full_name;
   };
@@ -97,10 +126,11 @@ export default function BranchManagement() {
       const matchesSearch =
         dept.name.toLowerCase().includes(query) ||
         dept.code.toLowerCase().includes(query) ||
-        (dept.description || '').toLowerCase().includes(query) ||
-        (dept.location || '').toLowerCase().includes(query);
+        (dept.description || "").toLowerCase().includes(query) ||
+        (dept.location || "").toLowerCase().includes(query);
 
-      const matchesStatus = selectedStatus === 'all' || dept.status === selectedStatus;
+      const matchesStatus =
+        selectedStatus === "all" || dept.status === selectedStatus;
       return matchesSearch && matchesStatus;
     });
 
@@ -130,9 +160,9 @@ export default function BranchManagement() {
   const handleCreateBranch = () => {
     if (!formData.name || !formData.code) {
       toast({
-        title: 'Error',
-        description: 'Please fill in department name and code',
-        variant: 'destructive'
+        title: "Error",
+        description: "Please fill in department name and code",
+        variant: "destructive",
       });
       return;
     }
@@ -142,22 +172,25 @@ export default function BranchManagement() {
       .createBranch({
         name: formData.name!,
         code: formData.code!,
-        manager_id: (formData.manager_id && formData.manager_id !== 'none') ? Number(formData.manager_id) : undefined,
-        description: formData.description || '',
-        status: formData.status || 'active',
+        manager_id:
+          formData.manager_id && formData.manager_id !== "none"
+            ? Number(formData.manager_id)
+            : undefined,
+        description: formData.description || "",
+        status: formData.status || "active",
         employee_count: formData.employeeCount ?? 0,
-        location: formData.location || '',
+        location: formData.location || "",
       })
       .then((created: Branch) => {
         const mapped: ExtendedBranch = {
           id: created.id,
           name: created.name,
           code: created.code,
-          manager_id: created.manager_id?.toString() ?? 'none',
-          description: created.description ?? '',
-          status: (created.status as 'active' | 'inactive') || 'active',
+          manager_id: created.manager_id?.toString() ?? "none",
+          description: created.description ?? "",
+          status: (created.status as "active" | "inactive") || "active",
           employeeCount: created.employee_count ?? 0,
-          location: created.location ?? '',
+          location: created.location ?? "",
           created_at: created.created_at,
           updated_at: created.updated_at,
         };
@@ -165,17 +198,19 @@ export default function BranchManagement() {
         setIsCreateDialogOpen(false);
         resetForm();
         toast({
-          title: 'Success',
-          description: 'Branch created successfully',
+          title: "Success",
+          description: "Branch created successfully",
         });
       })
       .catch((error) => {
-        console.error('Failed to create department:', error);
+        console.error("Failed to create department:", error);
         toast({
-          title: 'Error',
+          title: "Error",
           description:
-            error instanceof Error ? error.message : 'Failed to create department',
-          variant: 'destructive',
+            error instanceof Error
+              ? error.message
+              : "Failed to create department",
+          variant: "destructive",
         });
       })
       .finally(() => {
@@ -195,7 +230,10 @@ export default function BranchManagement() {
       .updateBranch(Number(selectedBranch.id), {
         name: formData.name,
         code: formData.code,
-        manager_id: (formData.manager_id && formData.manager_id !== 'none') ? Number(formData.manager_id) : undefined,
+        manager_id:
+          formData.manager_id && formData.manager_id !== "none"
+            ? Number(formData.manager_id)
+            : undefined,
         description: formData.description,
         status: formData.status,
         employee_count: formData.employeeCount,
@@ -206,18 +244,18 @@ export default function BranchManagement() {
           prev.map((dept) =>
             dept.id === selectedBranch.id
               ? {
-                ...dept,
-                name: updated.name,
-                code: updated.code,
-                manager_id: updated.manager_id?.toString() ?? 'none',
-                description: updated.description ?? '',
-                status: updated.status as 'active' | 'inactive',
-                employeeCount: updated.employee_count ?? dept.employeeCount,
-                location: updated.location ?? '',
-                updatedAt: updated.updated_at,
-                updated_at: updated.updated_at,
-                created_at: dept.created_at,
-              }
+                  ...dept,
+                  name: updated.name,
+                  code: updated.code,
+                  manager_id: updated.manager_id?.toString() ?? "none",
+                  description: updated.description ?? "",
+                  status: updated.status as "active" | "inactive",
+                  employeeCount: updated.employee_count ?? dept.employeeCount,
+                  location: updated.location ?? "",
+                  updatedAt: updated.updated_at,
+                  updated_at: updated.updated_at,
+                  created_at: dept.created_at,
+                }
               : dept,
           ),
         );
@@ -227,10 +265,10 @@ export default function BranchManagement() {
         // Reload managers to reflect any role changes
         loadManagers();
 
-        let successMessage = 'Branch updated successfully';
+        let successMessage = "Branch updated successfully";
         if (managerChanged) {
-          const newManager = managers.find(m => m.id === newManagerId);
-          const oldManager = managers.find(m => m.id === oldManagerId);
+          const newManager = managers.find((m) => m.id === newManagerId);
+          const oldManager = managers.find((m) => m.id === oldManagerId);
 
           if (newManager && oldManager) {
             successMessage += `. Manager changed from ${oldManager.name} to ${newManager.name}. User roles have been updated automatically.`;
@@ -242,32 +280,33 @@ export default function BranchManagement() {
         }
 
         toast({
-          title: 'Success',
+          title: "Success",
           description: successMessage,
         });
       })
       .catch((error) => {
-        console.error('Failed to update department:', error);
+        console.error("Failed to update department:", error);
         toast({
-          title: 'Error',
+          title: "Error",
           description:
-            error instanceof Error ? error.message : 'Failed to update department',
-          variant: 'destructive',
+            error instanceof Error
+              ? error.message
+              : "Failed to update department",
+          variant: "destructive",
         });
       })
       .finally(() => setIsSaving(false));
   };
 
-
   const resetForm = useCallback(() => {
     setFormData({
-      name: '',
-      code: '',
-      manager_id: 'none',
-      description: '',
-      status: 'active',
+      name: "",
+      code: "",
+      manager_id: "none",
+      description: "",
+      status: "active",
       employeeCount: undefined,
-      location: ''
+      location: "",
     });
     setSelectedBranch(null);
   }, []);
@@ -286,7 +325,9 @@ export default function BranchManagement() {
     setSelectedBranch(department);
     setFormData({
       ...department,
-      manager_id: department.manager_id ? String(department.manager_id) : 'none',
+      manager_id: department.manager_id
+        ? String(department.manager_id)
+        : "none",
     });
     setIsEditDialogOpen(true);
   };
@@ -303,62 +344,101 @@ export default function BranchManagement() {
 
   // Per-department live count: match employees whose department list includes this dept name
   const getEmployeeCountForDept = (deptName: string) => {
-    const target = (deptName || '').toLowerCase().trim();
+    const target = (deptName || "").toLowerCase().trim();
     if (!target) return 0;
 
     return allEmployees.filter((emp: any) => {
       // Check if department matches (strict or in comma-separated list)
-      const deptField = String(emp.department || '').toLowerCase();
+      const deptField = String(emp.department || "").toLowerCase();
       if (!deptField) return false;
 
-      const depts = deptField.split(',').map(d => d.trim());
+      const depts = deptField.split(",").map((d) => d.trim());
       return depts.includes(target);
     }).length;
   };
 
-  const activeBranchs = departments.filter(dept => dept.status === 'active').length;
-  const inactiveBranchs = departments.filter(dept => dept.status === 'inactive').length;
+  const activeBranchs = departments.filter(
+    (dept) => dept.status === "active",
+  ).length;
+  const inactiveBranchs = departments.filter(
+    (dept) => dept.status === "inactive",
+  ).length;
 
   // Stable handlers to prevent input focus loss
-  const handleNameChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setFormData((prev) => ({ ...prev, name: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }));
-  }, []);
+  const handleNameChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setFormData((prev) => ({
+        ...prev,
+        name: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ""),
+      }));
+    },
+    [],
+  );
 
-  const handleCodeChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    // Sanitize and convert to uppercase
-    setFormData((prev) => ({ ...prev, code: e.target.value.toUpperCase().replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }));
-  }, []);
+  const handleCodeChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      // Sanitize and convert to uppercase
+      setFormData((prev) => ({
+        ...prev,
+        code: e.target.value
+          .toUpperCase()
+          .replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ""),
+      }));
+    },
+    [],
+  );
 
   const handleManagerChange = useCallback((value: string) => {
     setFormData((prev) => ({ ...prev, manager_id: value }));
   }, []);
 
   const handleStatusChange = useCallback((value: string) => {
-    setFormData((prev) => ({ ...prev, status: value as 'active' | 'inactive' }));
-  }, []);
-
-  const handleEmployeeCountChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const { value } = e.target;
     setFormData((prev) => ({
       ...prev,
-      employeeCount: value === '' ? undefined : Number(value),
+      status: value as "active" | "inactive",
     }));
   }, []);
 
-  const handleLocationChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setFormData((prev) => ({ ...prev, location: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }));
-  }, []);
+  const handleEmployeeCountChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const { value } = e.target;
+      setFormData((prev) => ({
+        ...prev,
+        employeeCount: value === "" ? undefined : Number(value),
+      }));
+    },
+    [],
+  );
 
-  const handleDescriptionChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFormData((prev) => ({ ...prev, description: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }));
-  }, []);
+  const handleLocationChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      setFormData((prev) => ({
+        ...prev,
+        location: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ""),
+      }));
+    },
+    [],
+  );
+
+  const handleDescriptionChange = useCallback(
+    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      setFormData((prev) => ({
+        ...prev,
+        description: e.target.value.replace(
+          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+          "",
+        ),
+      }));
+    },
+    [],
+  );
 
   const loadEmployees = useCallback(async () => {
     try {
       const employees = await apiService.getEmployees();
       setAllEmployees(employees || []);
     } catch (error) {
-      console.error('Failed to load employees:', error);
+      console.error("Failed to load employees:", error);
     }
   }, []);
 
@@ -372,22 +452,22 @@ export default function BranchManagement() {
         id: dept.id,
         name: dept.name,
         code: dept.code,
-        manager_id: dept.manager_id?.toString() ?? 'none',
-        description: dept.description ?? '',
-        status: (dept.status as 'active' | 'inactive') || 'active',
+        manager_id: dept.manager_id?.toString() ?? "none",
+        description: dept.description ?? "",
+        status: (dept.status as "active" | "inactive") || "active",
         employeeCount: dept.employee_count ?? 0,
-        location: dept.location ?? '',
+        location: dept.location ?? "",
         created_at: dept.created_at,
         updated_at: dept.updated_at,
       }));
       setBranchs(mapped);
     } catch (error) {
-      console.error('Failed to load departments:', error);
+      console.error("Failed to load departments:", error);
       toast({
-        title: 'Error',
+        title: "Error",
         description:
-          error instanceof Error ? error.message : 'Failed to load departments',
-        variant: 'destructive',
+          error instanceof Error ? error.message : "Failed to load departments",
+        variant: "destructive",
       });
     } finally {
       setIsLoading(false);
@@ -403,17 +483,17 @@ export default function BranchManagement() {
       await loadBranchs();
 
       toast({
-        variant: 'success',
-        title: 'Sync Completed',
+        variant: "success",
+        title: "Sync Completed",
         description: `Created ${result.created} new departments, updated ${result.updated} existing departments.`,
       });
     } catch (error) {
-      console.error('Failed to sync departments:', error);
+      console.error("Failed to sync departments:", error);
       toast({
-        title: 'Error',
+        title: "Error",
         description:
-          error instanceof Error ? error.message : 'Failed to sync departments',
-        variant: 'destructive',
+          error instanceof Error ? error.message : "Failed to sync departments",
+        variant: "destructive",
       });
     } finally {
       setIsLoading(false);
@@ -427,15 +507,13 @@ export default function BranchManagement() {
         await apiService.syncBranchsFromUsers();
       } catch (error) {
         // Silently fail sync, still load existing departments
-        console.warn('Auto-sync failed:', error);
+        console.warn("Auto-sync failed:", error);
       }
       await loadBranchs();
     };
 
     initializeBranchs();
   }, [loadBranchs]);
-
-
 
   const loadManagers = useCallback(async () => {
     setIsManagersLoading(true);
@@ -448,7 +526,10 @@ export default function BranchManagement() {
         managerSource = await apiService.getBranchManagers();
       } catch (fallbackError) {
         if (import.meta.env.DEV) {
-          console.warn('Falling back to employees endpoint for managers:', fallbackError);
+          console.warn(
+            "Falling back to employees endpoint for managers:",
+            fallbackError,
+          );
         }
       }
 
@@ -466,8 +547,8 @@ export default function BranchManagement() {
             entry.employeeId;
 
           return {
-            id: idCandidate ? String(idCandidate) : '',
-            name: entry.name || entry.full_name || '',
+            id: idCandidate ? String(idCandidate) : "",
+            name: entry.name || entry.full_name || "",
             email: entry.email || entry.work_email,
             department: entry.department ?? null,
             role: entry.role,
@@ -477,19 +558,21 @@ export default function BranchManagement() {
         .sort((a, b) => a.name.localeCompare(b.name));
 
       if (normalizedManagers.length === 0) {
-        setManagerLoadError('No active managers available. Please add a manager first.');
+        setManagerLoadError(
+          "No active managers available. Please add a manager first.",
+        );
       }
 
       setManagers(normalizedManagers);
     } catch (error) {
-      console.error('Failed to load managers:', error);
+      console.error("Failed to load managers:", error);
       const message =
-        error instanceof Error ? error.message : 'Failed to load managers list';
+        error instanceof Error ? error.message : "Failed to load managers list";
       setManagerLoadError(message);
       toast({
-        title: 'Error',
+        title: "Error",
         description: message,
-        variant: 'destructive',
+        variant: "destructive",
       });
     } finally {
       setIsManagersLoading(false);
@@ -504,18 +587,17 @@ export default function BranchManagement() {
   useEffect(() => {
     if (formData.name && allEmployees.length > 0) {
       const count = allEmployees.filter((emp: any) => {
-        const empDept = (emp.department || '').toLowerCase().trim();
-        const formDept = (formData.name || '').toLowerCase().trim();
+        const empDept = (emp.department || "").toLowerCase().trim();
+        const formDept = (formData.name || "").toLowerCase().trim();
         return empDept === formDept;
       }).length;
 
       // Only update if different to avoid infinite loops
       if (count !== formData.employeeCount) {
-        setFormData(prev => ({ ...prev, employeeCount: count }));
+        setFormData((prev) => ({ ...prev, employeeCount: count }));
       }
     }
   }, [formData.name, allEmployees]);
-
 
   return (
     <div className="w-full space-y-6 pb-24">
@@ -527,11 +609,26 @@ export default function BranchManagement() {
               <Building2 className="h-6 w-6 text-white" />
             </div>
             <div>
-              <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }}>
+              <h1
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "30px",
+                  fontWeight: "bold",
+                }}
+              >
                 Department Management
               </h1>
-              <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
-                Organize teams, assign managers, and maintain your company structure.
+              <p
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "14px",
+                }}
+                className="mt-1"
+              >
+                Organize teams, assign managers, and maintain your company
+                structure.
               </p>
             </div>
           </div>
@@ -540,7 +637,11 @@ export default function BranchManagement() {
               variant="outline"
               onClick={handleSyncBranchs}
               disabled={isLoading}
-              className="gap-2 border-transparent text-white bg-blue-600 hover:bg-blue-700 shadow-md" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px" }}
+              className="gap-2 border-transparent text-white bg-blue-600 hover:bg-blue-700 shadow-md"
+              style={{
+                fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                fontSize: "14px",
+              }}
             >
               {isLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -549,7 +650,10 @@ export default function BranchManagement() {
               )}
               Sync from Users
             </Button>
-            <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+            <Dialog
+              open={isCreateDialogOpen}
+              onOpenChange={setIsCreateDialogOpen}
+            >
               <DialogTrigger asChild>
                 <Button className="gap-2 bg-blue-600 hover:bg-blue-700 text-white">
                   <Plus className="h-4 w-4" />
@@ -557,29 +661,26 @@ export default function BranchManagement() {
                 </Button>
               </DialogTrigger>
               <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] p-0 border-2 border-[#000000] shadow-2xl flex flex-col">
-                <div className="px-6 pt-6 bg-[#B9E3F8]">
-  <DialogHeader>
-    <div className="flex items-center gap-3">
+                <div className="dialog-header w-full">
+                  <DialogHeader>
+                    <div className="flex items-center gap-3">
+                      <div className="h-11 w-12 rounded-xl bg-white flex items-center justify-center shadow-sm">
+                        <Building2 className="h-6 w-6 text-[#2563EB]" />
+                      </div>
 
-      <div className="h-11 w-12 rounded-xl bg-white flex items-center justify-center shadow-sm">
-        <Building2 className="h-6 w-6 text-[#2563EB]" />
-      </div>
+                      <div>
+                        <DialogTitle className="text-xl font-semibold text-[#000000]">
+                          Create New Department
+                        </DialogTitle>
 
-      <div>
-        <DialogTitle className="text-xl font-semibold text-[#000000]">
-          Create New Department
-        </DialogTitle>
-
-        <p className="mt-1 text-sm text-[#334155]">
-          Create a dedicated department to organize teams, roles, and responsibilities.
-        </p>
-      </div>
-
-    </div>
-  </DialogHeader>
-
-  
-</div>
+                        <p className="mt-1 text-sm text-[#334155]">
+                          Create a dedicated department to organize teams,
+                          roles, and responsibilities.
+                        </p>
+                      </div>
+                    </div>
+                  </DialogHeader>
+                </div>
                 <div className="overflow-y-auto px-6 pb-6 flex-1">
                   <BranchForm
                     mode="create"
@@ -641,34 +742,89 @@ export default function BranchManagement() {
         />
       </div>
 
-
       {/* Main Management Card */}
       <Card className="border-2 border-[#000000] shadow-lg rounded-[2rem] overflow-hidden bg-white dark:bg-slate-900">
         <CardHeader className="border-b border-slate-200 dark:border-slate-700 px-6 py-4">
           <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
             <div>
-              <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Departments</CardTitle>
-              <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
+              <CardTitle
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "16px",
+                  fontWeight: "bold",
+                }}
+              >
+                Departments
+              </CardTitle>
+              <p
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "14px",
+                }}
+                className="mt-1"
+              >
                 Search, filter, and manage departments across your organization.
               </p>
             </div>
             <div className="flex flex-wrap gap-4 w-full xl:w-auto">
               <div className="flex flex-col gap-2 flex-1 min-w-[200px]">
-                <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Search</Label>
+                <Label
+                  style={{
+                    fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                    color: "#000000",
+                    fontSize: "14px",
+                    fontWeight: "bold",
+                  }}
+                >
+                  Search
+                </Label>
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                   <Input
                     placeholder="Search departments..."
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="pl-10 border-2 border-[#000000] dark:border-slate-600 h-10"
+                    onChange={(e) =>
+                      setSearchQuery(
+                        e.target.value.replace(
+                          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+                          "",
+                        ),
+                      )
+                    }
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                    className="pl-10 border-2 border-[#000000] dark:border-slate-600 h-10"
                   />
                 </div>
               </div>
               <div className="flex flex-col gap-2">
-                <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Status</Label>
-                <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                  <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[140px] border-2 border-[#000000] dark:border-slate-600 h-10">
+                <Label
+                  style={{
+                    fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                    color: "#000000",
+                    fontSize: "14px",
+                    fontWeight: "bold",
+                  }}
+                >
+                  Status
+                </Label>
+                <Select
+                  value={selectedStatus}
+                  onValueChange={setSelectedStatus}
+                >
+                  <SelectTrigger
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                    className="w-[140px] border-2 border-[#000000] dark:border-slate-600 h-10"
+                  >
                     <SelectValue placeholder="Status" />
                   </SelectTrigger>
                   <SelectContent>
@@ -686,12 +842,72 @@ export default function BranchManagement() {
             <Table>
               <TableHeader className="bg-slate-50 dark:bg-slate-800">
                 <TableRow>
-                  <TableHead className="w-[100px] px-6 py-3 uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>CODE</TableHead>
-                  <TableHead className="px-6 py-3 uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
-                  <TableHead className="px-6 py-3 uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEES</TableHead>
-                  <TableHead className="px-6 py-3 uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>LOCATION</TableHead>
-                  <TableHead className="px-6 py-3 uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>STATUS</TableHead>
-                  <TableHead className="px-6 py-3 text-center uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                  <TableHead
+                    className="w-[100px] px-6 py-3 uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    CODE
+                  </TableHead>
+                  <TableHead
+                    className="px-6 py-3 uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    DEPARTMENT
+                  </TableHead>
+                  <TableHead
+                    className="px-6 py-3 uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    EMPLOYEES
+                  </TableHead>
+                  <TableHead
+                    className="px-6 py-3 uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    LOCATION
+                  </TableHead>
+                  <TableHead
+                    className="px-6 py-3 uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    STATUS
+                  </TableHead>
+                  <TableHead
+                    className="px-6 py-3 text-center uppercase"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    ACTIONS
+                  </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -700,7 +916,9 @@ export default function BranchManagement() {
                     <TableCell colSpan={7} className="py-16 text-center">
                       <div className="flex flex-col items-center gap-3">
                         <Loader2 className="h-8 w-8 animate-spin text-blue-500" />
-                        <p className="text-sm text-slate-500 dark:text-slate-400">Loading departments...</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          Loading departments...
+                        </p>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -709,44 +927,108 @@ export default function BranchManagement() {
                     <TableCell colSpan={7} className="py-16 text-center">
                       <div className="flex flex-col items-center gap-3">
                         <Building2 className="h-12 w-12 text-slate-300 dark:text-slate-600" />
-                        <p className="text-sm text-slate-500 dark:text-slate-400">No departments match your filters.</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">
+                          No departments match your filters.
+                        </p>
                       </div>
                     </TableCell>
                   </TableRow>
                 ) : (
                   paginatedBranchs.map((department) => {
                     const manager = allEmployees.find(
-                      (emp) => String(emp.id || emp.user_id || emp.userId || emp.employee_id || emp.employeeId) === String(department.manager_id ?? ''),
+                      (emp) =>
+                        String(
+                          emp.id ||
+                            emp.user_id ||
+                            emp.userId ||
+                            emp.employee_id ||
+                            emp.employeeId,
+                        ) === String(department.manager_id ?? ""),
                     );
-                    const managerNameStr = manager ? (manager.name || manager.full_name || '') : '';
-                    const isActive = department.status === 'active';
+                    const managerNameStr = manager
+                      ? manager.name || manager.full_name || ""
+                      : "";
+                    const isActive = department.status === "active";
                     return (
                       <TableRow
                         key={department.id}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       >
                         <TableCell className="px-6 py-4">
-                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{department.code}</span>
+                          <span
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "14px",
+                            }}
+                          >
+                            {department.code}
+                          </span>
                         </TableCell>
                         <TableCell className="px-6 py-4">
                           <div className="space-y-1">
-                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{department.name}</p>
+                            <p
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
+                              {department.name}
+                            </p>
                             {department.description && (
-                              <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="line-clamp-2 max-w-xs">
+                              <p
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "12px",
+                                }}
+                                className="line-clamp-2 max-w-xs"
+                              >
                                 {department.description}
                               </p>
                             )}
                           </div>
                         </TableCell>
                         <TableCell className="px-6 py-4">
-                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{getEmployeeCountForDept(department.name)}</span>
+                          <span
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "14px",
+                            }}
+                          >
+                            {getEmployeeCountForDept(department.name)}
+                          </span>
                         </TableCell>
                         <TableCell className="px-6 py-4">
-                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{department.location || "Not specified"}</span>
+                          <span
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "14px",
+                            }}
+                          >
+                            {department.location || "Not specified"}
+                          </span>
                         </TableCell>
                         <TableCell className="px-6 py-4">
-                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: isActive ? "#16A34A" : "#EF4444", fontSize: "14px", fontWeight: "bold" }}>
-                            {department.status.charAt(0).toUpperCase() + department.status.slice(1)}
+                          <span
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: isActive ? "#16A34A" : "#EF4444",
+                              fontSize: "14px",
+                              fontWeight: "bold",
+                            }}
+                          >
+                            {department.status.charAt(0).toUpperCase() +
+                              department.status.slice(1)}
                           </span>
                         </TableCell>
                         <TableCell className="px-6 py-4">
@@ -774,7 +1056,9 @@ export default function BranchManagement() {
                               variant="ghost"
                               onClick={() => {
                                 const nextStatus =
-                                  department.status === 'active' ? 'inactive' : 'active';
+                                  department.status === "active"
+                                    ? "inactive"
+                                    : "active";
                                 apiService
                                   .updateBranch(Number(department.id), {
                                     status: nextStatus,
@@ -790,30 +1074,33 @@ export default function BranchManagement() {
                                   })
                                   .catch((error) => {
                                     console.error(
-                                      'Failed to update department status:',
+                                      "Failed to update department status:",
                                       error,
                                     );
                                     toast({
-                                      title: 'Error',
+                                      title: "Error",
                                       description:
                                         error instanceof Error
                                           ? error.message
-                                          : 'Failed to update status',
-                                      variant: 'destructive',
+                                          : "Failed to update status",
+                                      variant: "destructive",
                                     });
                                   });
                               }}
-                              className={isActive
-                                ? 'h-8 w-8 p-0 hover:bg-green-100 dark:hover:bg-green-900'
-                                : 'h-8 w-8 p-0 hover:bg-slate-100 dark:hover:bg-slate-800'}
-                              title={isActive ? 'Deactivate' : 'Activate'}
+                              className={
+                                isActive
+                                  ? "h-8 w-8 p-0 hover:bg-green-100 dark:hover:bg-green-900"
+                                  : "h-8 w-8 p-0 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              }
+                              title={isActive ? "Deactivate" : "Activate"}
                             >
-                              {isActive
-                                ? <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
-                                : <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />}
+                              {isActive ? (
+                                <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
+                              ) : (
+                                <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
+                              )}
                             </Button>
                           </div>
-
                         </TableCell>
                       </TableRow>
                     );
@@ -840,9 +1127,11 @@ export default function BranchManagement() {
       {/* Edit Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
         <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] p-0 flex flex-col border-2 border-[#000000]">
-          <div className="px-6 pt-6 pb-2">
+          <div className="dialog-header w-full">
             <DialogHeader>
-              <DialogTitle className="text-xl font-semibold">Edit Department</DialogTitle>
+              <DialogTitle className="text-xl font-semibold">
+                Edit Department
+              </DialogTitle>
             </DialogHeader>
           </div>
           <div className="overflow-y-auto px-6 pb-6 flex-1">
@@ -889,13 +1178,17 @@ export default function BranchManagement() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="space-y-4">
                   <div>
-                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Department Name</Label>
+                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                      Department Name
+                    </Label>
                     <p className="text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
                       {viewBranch.name}
                     </p>
                   </div>
                   <div>
-                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Department Code</Label>
+                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                      Department Code
+                    </Label>
                     <div className="mt-1">
                       <Badge variant="outline" className="font-mono font-bold">
                         {viewBranch.code}
@@ -903,23 +1196,28 @@ export default function BranchManagement() {
                     </div>
                   </div>
                   <div>
-                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Status</Label>
+                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                      Status
+                    </Label>
                     <div className="mt-1">
                       <Badge
                         className={
-                          viewBranch.status === 'active'
-                            ? 'bg-green-600 text-white'
-                            : 'bg-slate-500 text-white'
+                          viewBranch.status === "active"
+                            ? "bg-green-600 text-white"
+                            : "bg-slate-500 text-white"
                         }
                       >
-                        {viewBranch.status.charAt(0).toUpperCase() + viewBranch.status.slice(1)}
+                        {viewBranch.status.charAt(0).toUpperCase() +
+                          viewBranch.status.slice(1)}
                       </Badge>
                     </div>
                   </div>
                 </div>
                 <div className="space-y-4">
                   <div>
-                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Employee Count</Label>
+                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                      Employee Count
+                    </Label>
                     <div className="flex items-center gap-2 mt-1">
                       <Users className="h-4 w-4 text-slate-500" />
                       <span className="text-base font-medium text-slate-900 dark:text-white">
@@ -928,16 +1226,20 @@ export default function BranchManagement() {
                     </div>
                   </div>
                   <div>
-                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Location</Label>
+                    <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                      Location
+                    </Label>
                     <p className="text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
-                      {viewBranch.location || 'Not specified'}
+                      {viewBranch.location || "Not specified"}
                     </p>
                   </div>
                 </div>
               </div>
               {viewBranch.description && (
                 <div>
-                  <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">Description</Label>
+                  <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                    Description
+                  </Label>
                   <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1">
                     {viewBranch.description}
                   </div>
@@ -945,16 +1247,25 @@ export default function BranchManagement() {
               )}
               <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-700">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Created: {viewBranch.created_at ? formatDateIST(viewBranch.created_at, 'MMM dd, yyyy') : 'Unknown'}
+                  Created:{" "}
+                  {viewBranch.created_at
+                    ? formatDateIST(viewBranch.created_at, "MMM dd, yyyy")
+                    : "Unknown"}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
-                  Updated: {viewBranch.updated_at ? formatDateIST(viewBranch.updated_at, 'MMM dd, yyyy') : 'Unknown'}
+                  Updated:{" "}
+                  {viewBranch.updated_at
+                    ? formatDateIST(viewBranch.updated_at, "MMM dd, yyyy")
+                    : "Unknown"}
                 </div>
               </div>
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsViewDialogOpen(false)}>
+            <Button
+              variant="outline"
+              onClick={() => setIsViewDialogOpen(false)}
+            >
               Close
             </Button>
             <Button
@@ -976,7 +1287,7 @@ export default function BranchManagement() {
 }
 
 interface BranchFormProps {
-  mode: 'create' | 'edit';
+  mode: "create" | "edit";
   formData: Partial<ExtendedBranch>;
   managers: ManagerOption[];
   managerLoadError: string | null;
@@ -1012,7 +1323,7 @@ function BranchForm({
   onCancel,
   onSubmit,
 }: BranchFormProps) {
-  const isCreateMode = mode === 'create';
+  const isCreateMode = mode === "create";
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!isSaving) {
@@ -1037,7 +1348,10 @@ function BranchForm({
         </div>
         <div className="grid sm:grid-cols-2 gap-5">
           <div className="space-y-2.5">
-            <Label htmlFor="name" className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            <Label
+              htmlFor="name"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
               Department Name <span className="text-red-500">*</span>
             </Label>
             <Input
@@ -1049,7 +1363,10 @@ function BranchForm({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="code" className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            <Label
+              htmlFor="code"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
               Department Code <span className="text-red-500">*</span>
             </Label>
             <Input
@@ -1080,13 +1397,16 @@ function BranchForm({
           </div>
           {!isCreateMode && selectedBranch?.updated_at && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Updated {formatDateIST(selectedBranch.updated_at, 'MMM dd, yyyy')}
+              Updated {formatDateIST(selectedBranch.updated_at, "MMM dd, yyyy")}
             </p>
           )}
         </div>
         <div className="grid sm:grid-cols-1 gap-5">
           <div className="space-y-2.5">
-            <Label htmlFor="status" className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            <Label
+              htmlFor="status"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
               Status
             </Label>
             <Select value={formData.status} onValueChange={onStatusChange}>
@@ -1107,16 +1427,26 @@ function BranchForm({
         <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
           <Users className="h-5 w-5 text-purple-600 dark:text-purple-400" />
           <div>
-            <p className="text-base font-semibold text-slate-900 dark:text-white">Department Size</p>
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              Department Size
+            </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Track headcount for this department
             </p>
           </div>
         </div>
         <div className="space-y-2.5">
-          <Label htmlFor="employeeCount" className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
+          <Label
+            htmlFor="employeeCount"
+            className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300"
+          >
             Number of Employees
-            <Badge variant="secondary" className="text-xs bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 px-2 py-0.5">Auto-calculated</Badge>
+            <Badge
+              variant="secondary"
+              className="text-xs bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 px-2 py-0.5"
+            >
+              Auto-calculated
+            </Badge>
           </Label>
           <Input
             id="employeeCount"
@@ -1149,7 +1479,10 @@ function BranchForm({
         </div>
         <div className="space-y-4">
           <div className="space-y-2.5">
-            <Label htmlFor="location" className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            <Label
+              htmlFor="location"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
               Location
             </Label>
             <Input
@@ -1161,7 +1494,10 @@ function BranchForm({
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="description" className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            <Label
+              htmlFor="description"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
               Description
             </Label>
             <Textarea
@@ -1177,11 +1513,7 @@ function BranchForm({
       </div>
 
       <DialogFooter className="gap-3 pt-4 border-t border-slate-200 dark:border-slate-700">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={onCancel}
-        >
+        <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
         <Button
@@ -1195,7 +1527,7 @@ function BranchForm({
               Saving...
             </>
           ) : (
-            <>{isCreateMode ? 'Create Department' : 'Save Changes'}</>
+            <>{isCreateMode ? "Create Department" : "Save Changes"}</>
           )}
         </Button>
       </DialogFooter>

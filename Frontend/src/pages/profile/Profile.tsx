@@ -1,17 +1,23 @@
-import React, { useState, useEffect } from 'react';
-import { useAuth } from '@/contexts/AuthContext';
-import { useLanguage } from '@/contexts/LanguageContext';
-import { useTheme, ColorTheme } from '@/contexts/ThemeContext';
-import { apiService } from '@/lib/api';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { useToast } from '@/components/ui/use-toast';
+import React, { useState, useEffect } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { useTheme, ColorTheme } from "@/contexts/ThemeContext";
+import { apiService } from "@/lib/api";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/components/ui/use-toast";
 import {
   Dialog,
   DialogContent,
@@ -19,10 +25,10 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from '@/components/ui/dialog';
-import { Separator } from '@/components/ui/separator';
+} from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
 
-import { useNavigate } from 'react-router-dom';
+import { useNavigate } from "react-router-dom";
 import {
   User,
   Mail,
@@ -37,8 +43,8 @@ import {
   Plus,
   KeyRound,
   RotateCcw,
-} from 'lucide-react';
-import { formatDateIST } from '@/utils/timezone';
+} from "lucide-react";
+import { formatDateIST } from "@/utils/timezone";
 
 const Profile: React.FC = () => {
   const { user, updateUser } = useAuth();
@@ -47,15 +53,19 @@ const Profile: React.FC = () => {
   const { colorTheme, setColorTheme } = useTheme();
   const navigate = useNavigate();
   const [editedUser, setEditedUser] = useState(user);
+  const [aboutMe, setAboutMe] = useState("");
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [employeeData, setEmployeeData] = useState<any>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [newPin, setNewPin] = useState('');
+  const [newPin, setNewPin] = useState("");
   const [isSavingPin, setIsSavingPin] = useState(false);
   const [changePinOpen, setChangePinOpen] = useState(false);
-  const [changePinForm, setChangePinForm] = useState({ current_pin: '', new_pin: '', confirm_pin: '' });
+  const [changePinForm, setChangePinForm] = useState({
+    current_pin: "",
+    new_pin: "",
+    confirm_pin: "",
+  });
   const [isChangingPin, setIsChangingPin] = useState(false);
-
 
   // Fetch employee data from database
   useEffect(() => {
@@ -67,18 +77,24 @@ const Profile: React.FC = () => {
 
         let currentEmployee = null;
 
-        // If user is admin or HR, they can fetch all or specific. 
+        // If user is admin or HR, they can fetch all or specific.
         // But for regular employees, apiService.getEmployees() will 403.
         // Better to always try fetching the specific employee record by ID first.
         try {
           currentEmployee = await apiService.getEmployeeById(user.id);
         } catch (err) {
-          console.warn('Failed to fetch specific employee data, trying fallback:', err);
+          console.warn(
+            "Failed to fetch specific employee data, trying fallback:",
+            err,
+          );
           // Fallback only for privileged roles
-          if (['admin', 'hr', 'manager', 'team_lead'].includes(user.role)) {
+          if (["admin", "hr", "manager", "team_lead"].includes(user.role)) {
             const employees = await apiService.getEmployees().catch(() => []);
-            currentEmployee = employees.find((emp: any) =>
-              emp.email === user.email || String(emp.employee_id) === String(user.id) || String(emp.id) === String(user.id)
+            currentEmployee = employees.find(
+              (emp: any) =>
+                emp.email === user.email ||
+                String(emp.employee_id) === String(user.id) ||
+                String(emp.id) === String(user.id),
             );
           }
         }
@@ -86,8 +102,13 @@ const Profile: React.FC = () => {
         if (currentEmployee) {
           setEmployeeData(currentEmployee);
           // Update editedUser with database data
-          const joiningDateRaw = currentEmployee.joining_date || currentEmployee.created_at || user.joiningDate;
-          const formattedJoiningDate = joiningDateRaw ? new Date(joiningDateRaw).toISOString().split('T')[0] : '';
+          const joiningDateRaw =
+            currentEmployee.joining_date ||
+            currentEmployee.created_at ||
+            user.joiningDate;
+          const formattedJoiningDate = joiningDateRaw
+            ? new Date(joiningDateRaw).toISOString().split("T")[0]
+            : "";
 
           setEditedUser({
             ...user,
@@ -101,11 +122,11 @@ const Profile: React.FC = () => {
           });
         }
       } catch (error) {
-        console.error('Failed to fetch employee data:', error);
+        console.error("Failed to fetch employee data:", error);
         toast({
-          title: 'Error',
-          description: 'Failed to load employee data',
-          variant: 'destructive',
+          title: "Error",
+          description: "Failed to load employee data",
+          variant: "destructive",
         });
       } finally {
         setIsLoading(false);
@@ -114,8 +135,6 @@ const Profile: React.FC = () => {
 
     fetchEmployeeData();
   }, [user?.email, user?.id]);
-
-
 
   if (!user || !editedUser) return null;
 
@@ -139,46 +158,45 @@ const Profile: React.FC = () => {
         setSelectedImage(imageData);
         updateUser({ ...editedUser, profilePhoto: imageData });
         toast({
-          title: 'Profile Photo Updated',
-          description: 'Your profile photo has been saved.',
+          title: "Profile Photo Updated",
+          description: "Your profile photo has been saved.",
         });
       };
       reader.readAsDataURL(file);
     }
   };
 
-
   const handleSavePin = async () => {
     if (newPin.length !== 4) {
       toast({
-        title: 'Invalid PIN',
-        description: 'PIN must be 4 digits',
-        variant: 'destructive',
+        title: "Invalid PIN",
+        description: "PIN must be 4 digits",
+        variant: "destructive",
       });
       return;
     }
 
     setIsSavingPin(true);
     try {
-      await apiService.request('/auth/set-pin', {
-        method: 'POST',
+      await apiService.request("/auth/set-pin", {
+        method: "POST",
         body: JSON.stringify({
           pin: newPin,
-          confirm_pin: newPin
-        })
+          confirm_pin: newPin,
+        }),
       });
 
       toast({
-        title: 'Success',
-        description: 'Security PIN updated successfully',
-        variant: 'success',
+        title: "Success",
+        description: "Security PIN updated successfully",
+        variant: "success",
       });
-      setNewPin('');
+      setNewPin("");
     } catch (err: any) {
       toast({
-        title: 'Error',
-        description: err.message || 'Failed to update PIN',
-        variant: 'destructive',
+        title: "Error",
+        description: err.message || "Failed to update PIN",
+        variant: "destructive",
       });
     } finally {
       setIsSavingPin(false);
@@ -188,21 +206,37 @@ const Profile: React.FC = () => {
   const handleChangePin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (changePinForm.new_pin !== changePinForm.confirm_pin) {
-      toast({ title: 'Error', description: 'New PINs do not match', variant: 'destructive' });
+      toast({
+        title: "Error",
+        description: "New PINs do not match",
+        variant: "destructive",
+      });
       return;
     }
     if (changePinForm.new_pin.length !== 4) {
-      toast({ title: 'Error', description: 'PIN must be exactly 4 digits', variant: 'destructive' });
+      toast({
+        title: "Error",
+        description: "PIN must be exactly 4 digits",
+        variant: "destructive",
+      });
       return;
     }
     setIsChangingPin(true);
     try {
       await apiService.changePin(changePinForm);
-      toast({ title: 'Success', description: 'PIN changed successfully', variant: 'success' });
+      toast({
+        title: "Success",
+        description: "PIN changed successfully",
+        variant: "success",
+      });
       setChangePinOpen(false);
-      setChangePinForm({ current_pin: '', new_pin: '', confirm_pin: '' });
+      setChangePinForm({ current_pin: "", new_pin: "", confirm_pin: "" });
     } catch (err: any) {
-      toast({ title: 'Error', description: err.message || 'Failed to change PIN', variant: 'destructive' });
+      toast({
+        title: "Error",
+        description: err.message || "Failed to change PIN",
+        variant: "destructive",
+      });
     } finally {
       setIsChangingPin(false);
     }
@@ -210,18 +244,26 @@ const Profile: React.FC = () => {
 
   const getRoleBadgeColor = (role: string) => {
     const colors = {
-      admin: 'bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300',
-      hr: 'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300',
-      manager: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
-      team_lead: 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300',
-      employee: 'bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-300',
+      admin:
+        "bg-purple-100 text-purple-800 dark:bg-purple-900/30 dark:text-purple-300",
+      hr: "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300",
+      manager:
+        "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
+      team_lead:
+        "bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300",
+      employee:
+        "bg-gray-100 text-gray-800 dark:bg-gray-900/30 dark:text-gray-300",
     };
     return colors[role as keyof typeof colors] || colors.employee;
   };
 
-
-
-  const canCreateTask = ['admin', 'hr', 'manager', 'team_lead', 'employee'].includes(user.role);
+  const canCreateTask = [
+    "admin",
+    "hr",
+    "manager",
+    "team_lead",
+    "employee",
+  ].includes(user.role);
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-background via-background/95 to-primary/5">
@@ -235,9 +277,15 @@ const Profile: React.FC = () => {
             <div className="flex flex-col md:flex-row items-center md:items-end gap-6">
               <div className="relative">
                 <Avatar className="h-32 w-32 ring-4 ring-background shadow-xl">
-                  <AvatarImage src={selectedImage || user.profilePhoto} alt={user.name} />
+                  <AvatarImage
+                    src={selectedImage || user.profilePhoto}
+                    alt={user.name}
+                  />
                   <AvatarFallback className="text-3xl font-bold bg-gradient-to-br from-primary to-primary/60 text-primary-foreground">
-                    {user.name.split(' ').map(n => n[0]).join('')}
+                    {user.name
+                      .split(" ")
+                      .map((n) => n[0])
+                      .join("")}
                   </AvatarFallback>
                 </Avatar>
                 <label className="absolute bottom-0 right-0 p-2 bg-primary rounded-full cursor-pointer hover:bg-primary/90 transition-colors shadow-lg">
@@ -253,8 +301,12 @@ const Profile: React.FC = () => {
 
               <div className="flex-1 text-center md:text-left space-y-2">
                 <div className="flex flex-col md:flex-row items-center gap-3">
-                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">{user.name}</h1>
-                  <Badge className={`${getRoleBadgeColor(user.role)} px-3 py-1`}>
+                  <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
+                    {user.name}
+                  </h1>
+                  <Badge
+                    className={`${getRoleBadgeColor(user.role)} px-3 py-1`}
+                  >
                     <Shield className="h-3 w-3 mr-1" />
                     {t.roles[user.role]}
                   </Badge>
@@ -271,7 +323,7 @@ const Profile: React.FC = () => {
                   </span>
                   <span className="flex items-center gap-1">
                     <Calendar className="h-4 w-4" />
-                    Joined {formatDateIST(user.joiningDate, 'MMM dd, yyyy')}
+                    Joined {formatDateIST(user.joiningDate, "MMM dd, yyyy")}
                   </span>
                 </div>
               </div>
@@ -279,40 +331,39 @@ const Profile: React.FC = () => {
               <div className="flex gap-2">
                 {canCreateTask && (
                   <Button
-                    onClick={() => navigate(`/${user.role}/tasks`, { state: { createFor: user.id } })}
+                    onClick={() =>
+                      navigate(`/${user.role}/tasks`, {
+                        state: { createFor: user.id },
+                      })
+                    }
                     className="bg-primary hover:bg-primary/90 text-white shadow-lg shadow-primary/20 transition-all active:scale-95 flex items-center gap-2"
                   >
                     <Plus className="h-4 w-4" />
                     Create Task
                   </Button>
                 )}
-
               </div>
             </div>
           </CardContent>
         </Card>
 
-
-
         {/* Main Content */}
         <Tabs defaultValue="personal" className="space-y-4">
-          
-<TabsList className="grid w-full md:w-auto md:inline-grid grid-cols-2 bg-card">
-  <TabsTrigger
-    value="personal"
-    className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
-  >
-    Personal Info
-  </TabsTrigger>
+          <TabsList className="grid w-full md:w-auto md:inline-grid grid-cols-2 bg-card">
+            <TabsTrigger
+              value="personal"
+              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
+            >
+              Personal Info
+            </TabsTrigger>
 
-  <TabsTrigger
-    value="professional"
-    className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
-  >
-    Professional
-  </TabsTrigger>
-</TabsList>
-
+            <TabsTrigger
+              value="professional"
+              className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm"
+            >
+              Professional
+            </TabsTrigger>
+          </TabsList>
 
           <TabsContent value="personal" className="space-y-4">
             <Card className="border-2 border-[#000000] shadow-lg">
@@ -349,7 +400,7 @@ const Profile: React.FC = () => {
                   <Label htmlFor="phone">Phone Number</Label>
                   <Input
                     id="phone"
-                    value={editedUser.phone || ''}
+                    value={editedUser.phone || ""}
                     disabled
                     placeholder="+91 98765 43210"
                     className="disabled:opacity-60"
@@ -359,7 +410,7 @@ const Profile: React.FC = () => {
                   <Label htmlFor="address">Address</Label>
                   <Input
                     id="address"
-                    value={editedUser.address || ''}
+                    value={editedUser.address || ""}
                     disabled
                     placeholder="Enter your address"
                     className="disabled:opacity-60"
@@ -374,7 +425,9 @@ const Profile: React.FC = () => {
                       </div>
                       <div>
                         <p className="text-sm font-semibold">Change PIN</p>
-                        <p className="text-[11px] text-muted-foreground">Update your current PIN</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Update your current PIN
+                        </p>
                       </div>
                     </div>
                     <Button
@@ -406,7 +459,9 @@ const Profile: React.FC = () => {
                   <Label htmlFor="employeeId">Employee ID</Label>
                   <Input
                     id="employeeId"
-                    value={editedUser.id || employeeData?.employee_id || user.id}
+                    value={
+                      editedUser.id || employeeData?.employee_id || user.id
+                    }
                     disabled
                     className="disabled:opacity-60"
                   />
@@ -439,7 +494,6 @@ const Profile: React.FC = () => {
                     className="disabled:opacity-60"
                   />
                 </div>
-
               </CardContent>
             </Card>
 
@@ -450,17 +504,40 @@ const Profile: React.FC = () => {
                   About Me
                 </CardTitle>
               </CardHeader>
-              <CardContent className="pt-6">
+              <CardContent className="pt-6 space-y-4">
                 <Textarea
                   placeholder="Tell us about yourself, your skills, and experience..."
-                  className="min-h-[120px] disabled:opacity-60"
-                  disabled
+                  className="min-h-[120px]"
+                  value={aboutMe}
+                  onChange={(e) => setAboutMe(e.target.value)}
                 />
+
+                {/* About Me Action Buttons */}
+                <div className="flex justify-end gap-3">
+                  <Button
+                    type="button"
+                    className="bg-green-600 hover:bg-green-700 text-white"
+                  >
+                    SAVE
+                  </Button>
+
+                  <Button
+                    type="button"
+                    className="bg-blue-600 hover:bg-blue-700 text-white"
+                  >
+                    UPDATE
+                  </Button>
+
+                  <Button
+                    type="button"
+                    className="bg-red-600 hover:bg-red-700 text-white"
+                  >
+                    DELETE
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           </TabsContent>
-
-
         </Tabs>
 
         {/* Change PIN Dialog */}
@@ -485,7 +562,12 @@ const Profile: React.FC = () => {
                     placeholder="••••"
                     maxLength={4}
                     value={changePinForm.current_pin}
-                    onChange={(e) => setChangePinForm({ ...changePinForm, current_pin: e.target.value.replace(/\D/g, '') })}
+                    onChange={(e) =>
+                      setChangePinForm({
+                        ...changePinForm,
+                        current_pin: e.target.value.replace(/\D/g, ""),
+                      })
+                    }
                     required
                   />
                 </div>
@@ -498,7 +580,12 @@ const Profile: React.FC = () => {
                     placeholder="••••"
                     maxLength={4}
                     value={changePinForm.new_pin}
-                    onChange={(e) => setChangePinForm({ ...changePinForm, new_pin: e.target.value.replace(/\D/g, '') })}
+                    onChange={(e) =>
+                      setChangePinForm({
+                        ...changePinForm,
+                        new_pin: e.target.value.replace(/\D/g, ""),
+                      })
+                    }
                     required
                   />
                 </div>
@@ -510,23 +597,42 @@ const Profile: React.FC = () => {
                     placeholder="••••"
                     maxLength={4}
                     value={changePinForm.confirm_pin}
-                    onChange={(e) => setChangePinForm({ ...changePinForm, confirm_pin: e.target.value.replace(/\D/g, '') })}
+                    onChange={(e) =>
+                      setChangePinForm({
+                        ...changePinForm,
+                        confirm_pin: e.target.value.replace(/\D/g, ""),
+                      })
+                    }
                     required
                   />
                 </div>
               </div>
               <DialogFooter>
-                <Button type="button" variant="ghost" onClick={() => setChangePinOpen(false)} disabled={isChangingPin}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setChangePinOpen(false)}
+                  disabled={isChangingPin}
+                >
                   Cancel
                 </Button>
                 <Button
                   type="submit"
                   className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                  disabled={isChangingPin || changePinForm.new_pin.length !== 4 || changePinForm.confirm_pin.length !== 4}
+                  disabled={
+                    isChangingPin ||
+                    changePinForm.new_pin.length !== 4 ||
+                    changePinForm.confirm_pin.length !== 4
+                  }
                 >
                   {isChangingPin ? (
-                    <><div className="h-4 w-4 border-2 border-white border-t-transparent animate-spin mr-2" />Saving...</>
-                  ) : 'Save PIN'}
+                    <>
+                      <div className="h-4 w-4 border-2 border-white border-t-transparent animate-spin mr-2" />
+                      Saving...
+                    </>
+                  ) : (
+                    "Save PIN"
+                  )}
                 </Button>
               </DialogFooter>
             </form>

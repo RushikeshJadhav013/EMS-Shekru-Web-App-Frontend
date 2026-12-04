@@ -1241,7 +1241,7 @@ export default function EmployeeExpensesPage() {
                   <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">
                     Description
                   </TableHead>
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[130px] whitespace-nowrap">
+                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[160px] whitespace-nowrap">
                     Amount
                   </TableHead>
                   <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">

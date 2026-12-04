@@ -222,10 +222,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
       const prefillDocs: ExpenseDocumentResponse[] = Array.isArray(editExpense.documents)
         ? editExpense.documents.filter(
-            (d: any) =>
-              d &&
-              (d.document_id || (d.document_name && !isDummyExpenseDocumentName(d.document_name, invNum)))
-          )
+          (d: any) =>
+            d &&
+            (d.document_id || (d.document_name && !isDummyExpenseDocumentName(d.document_name, invNum)))
+        )
         : [];
       setExistingDocuments(prefillDocs);
       setExistingDocCleared(false);
@@ -269,11 +269,11 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         if (!isMounted) return;
         const validDocs = Array.isArray(docs)
           ? docs.filter(
-              (d) =>
-                d &&
-                (Boolean(d.document_id) ||
-                  (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
-            )
+            (d) =>
+              d &&
+              (Boolean(d.document_id) ||
+                (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+          )
           : [];
         setExistingDocuments(validDocs);
         if (validDocs.length > 0 && validDocs[0]?.document_name) {
@@ -638,11 +638,11 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
             });
             verifiedExistingDocs = Array.isArray(backendDocs)
               ? backendDocs.filter(
-                  (d) =>
-                    d &&
-                    (Boolean(d.document_id) ||
-                      (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
-                )
+                (d) =>
+                  d &&
+                  (Boolean(d.document_id) ||
+                    (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
+              )
               : [];
             setExistingDocuments(verifiedExistingDocs);
           } catch (docVerifyErr: any) {
@@ -1125,9 +1125,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                           setFormErrors((prev) => ({ ...prev, subCategory: '' }));
                         }
                       }}
-                      className={`w-full h-[44px] px-3.5 border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${
-                        formErrors.subCategory ? 'border-rose-500' : ''
-                      }`}
+                      className={`w-full h-[44px] px-3.5 border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.subCategory ? 'border-rose-500' : ''
+                        }`}
                     />
                     {formErrors.subCategory && (
                       <p className="text-xs font-semibold text-rose-500">{formErrors.subCategory}</p>
@@ -1305,13 +1304,12 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                   </Label>
 
                   <div
-                    className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${
-                      formErrors.billFile
+                    className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${formErrors.billFile
                         ? 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
                         : isEditingAsAdmin
                           ? 'border-black dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
                           : 'border-black dark:border-slate-700 bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
-                    }`}
+                      }`}
                   >
                     <input
                       ref={fileInputRef}
