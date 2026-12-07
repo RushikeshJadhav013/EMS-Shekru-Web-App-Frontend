@@ -2644,19 +2644,19 @@ export default function EmployeeManagement() {
                     Add User
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="w-[95vw] max-w-[500px] max-h-[90vh] border-2 border-[#000000] shadow-2xl flex flex-col">
-                  <DialogHeader className="w-full p-0 m-0 border-b-2 border-gray-500 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950 rounded-t-xl flex-shrink-0">
+                <DialogContent className="w-[95vw] max-w-[500px] max-h-[90vh] border-2 border-[#000000] shadow-2xl flex flex-col overflow-hidden p-0 gap-0">
+                  <DialogHeader className="w-full p-0 m-0 !pr-14 border-b-2 border-gray-500 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950 rounded-t-xl flex-shrink-0">
                     <div className="flex items-center gap-3 translate-y-0 translate-x-0">
-                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg">
+                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shrink-0">
                         <Plus className="h-6 w-6 text-white" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <DialogTitle className="text-2xl font-bold">Create New Employee</DialogTitle>
                         <DialogDescription className="mt-1">Fill in the required fields marked with *</DialogDescription>
                       </div>
                     </div>
                   </DialogHeader>
-                  <div className="space-y-4 overflow-y-auto flex-1 px-6 py-4" onKeyDown={handleKeyDown}>
+                  <div className="space-y-4 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 !px-6 !py-4" onKeyDown={handleKeyDown}>
                     <div className="flex flex-col items-center gap-3">
                       <div
                         className="relative w-28 h-28 cursor-pointer group"
@@ -2809,7 +2809,7 @@ export default function EmployeeManagement() {
                           }));
                         }}
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                           {formData.role ? (
                             <span>
                               {formData.role === 'admin' && 'Admin'}
@@ -2837,22 +2837,32 @@ export default function EmployeeManagement() {
                     </div>
 
                     {/* Single Department Selection / Create Department */}
-                    <div>
-                      <Label htmlFor="create-department">
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="create-department" className="block">
                         {isHROrManager ? "Primary Department (Optional)" : "Department *"}
                       </Label>
                       <Popover open={isDeptPopoverOpen} onOpenChange={setIsDeptPopoverOpen}>
                         <PopoverTrigger asChild>
                           <Button
+                            id="create-department"
                             variant="outline"
                             role="combobox"
                             aria-expanded={isDeptPopoverOpen}
-                            className="w-full justify-between mt-1 h-10 px-3 font-normal"
+                            className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
                             disabled={isCreatingDepartment}
                           >
-                            {formData.department
-                              ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
-                              : "Select or type department"}
+                            <span
+                              className="truncate flex-1 min-w-0 text-left"
+                              title={
+                                formData.department
+                                  ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
+                                  : undefined
+                              }
+                            >
+                              {formData.department
+                                ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
+                                : "Select or type department"}
+                            </span>
                             {isCreatingDepartment ? (
                               <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
                             ) : (
@@ -2860,7 +2870,7 @@ export default function EmployeeManagement() {
                             )}
                           </Button>
                         </PopoverTrigger>
-                        <PopoverContent className="w-[400px] p-0" align="start">
+                        <PopoverContent className="w-[min(400px,85vw)] p-0" align="start">
                           <Command>
                             <CommandInput
                               placeholder="Search department..."
@@ -2875,10 +2885,12 @@ export default function EmployeeManagement() {
                                     <CommandItem
                                       value={deptSearchValue}
                                       onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                      className="cursor-pointer text-blue-600 font-medium"
+                                      className="cursor-pointer text-blue-600 font-medium min-w-0"
                                     >
-                                      <Plus className="mr-2 h-4 w-4" />
-                                      Create "{deptSearchValue}"
+                                      <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                      <span className="truncate flex-1 min-w-0" title={deptSearchValue}>
+                                        Create "{deptSearchValue}"
+                                      </span>
                                     </CommandItem>
                                   </CommandGroup>
                                 )}
@@ -2900,15 +2912,17 @@ export default function EmployeeManagement() {
                                       setIsDeptPopoverOpen(false);
                                       setDeptSearchValue('');
                                     }}
-                                    className="cursor-pointer"
+                                    className="cursor-pointer min-w-0"
                                   >
                                     <Check
                                       className={cn(
-                                        "mr-2 h-4 w-4",
+                                        "mr-2 h-4 w-4 shrink-0",
                                         formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
                                       )}
                                     />
-                                    {dept}
+                                    <span className="truncate flex-1 min-w-0" title={dept}>
+                                      {dept}
+                                    </span>
                                   </CommandItem>
                                 ))}
                               </CommandGroup>
@@ -2925,8 +2939,8 @@ export default function EmployeeManagement() {
 
                     {/* Multiple Department Selection for Manager or HR */}
                     {isHROrManager && (
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
                           <Label>Assigned Departments {isManager && '*'}</Label>
                           {departments.length > 0 && (
                             <button
@@ -2938,18 +2952,18 @@ export default function EmployeeManagement() {
                                   setSelectedDepartments([...departments]);
                                 }
                               }}
-                              className="text-xs text-blue-600 hover:text-blue-800 font-medium"
+                              className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
                             >
                               {selectedDepartments.length === departments.length ? 'Deselect All' : 'Select All'}
                             </button>
                           )}
                         </div>
-                        <div className="mt-2 space-y-2 max-h-32 overflow-y-auto border rounded-md p-2">
+                        <div className="mt-2 space-y-2 max-h-32 overflow-y-auto border rounded-md p-2.5 bg-white dark:bg-slate-950">
                           {visibleDepartments.length === 0 ? (
                             <p className="text-sm text-muted-foreground">No departments available</p>
                           ) : (
                             visibleDepartments.map((dept) => (
-                              <div key={dept} className="flex items-center space-x-2">
+                              <div key={dept} className="flex items-center space-x-2 min-w-0">
                                 <input
                                   type="checkbox"
                                   id={`dept-${dept}`}
@@ -2961,9 +2975,9 @@ export default function EmployeeManagement() {
                                       setSelectedDepartments(selectedDepartments.filter(d => d !== dept));
                                     }
                                   }}
-                                  className="rounded border-gray-300"
+                                  className="rounded border-gray-300 shrink-0"
                                 />
-                                <Label htmlFor={`dept-${dept}`} className="text-sm font-normal">
+                                <Label htmlFor={`dept-${dept}`} className="text-sm font-normal break-words [overflow-wrap:anywhere] min-w-0 cursor-pointer">
                                   {dept}
                                 </Label>
                               </div>
@@ -2971,7 +2985,7 @@ export default function EmployeeManagement() {
                           )}
                         </div>
                         {selectedDepartments.length > 0 && (
-                          <p className="text-sm text-muted-foreground mt-1">
+                          <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
                             Selected: {selectedDepartments.length === departments.length ? 'All Departments' : selectedDepartments.join(', ')}
                           </p>
                         )}
@@ -3032,51 +3046,51 @@ export default function EmployeeManagement() {
                         <p className="text-red-500 text-sm mt-1">{phoneError}</p>
                       )}
                     </div>
-                    <div className="space-y-3">
+                    <div className="space-y-2 min-w-0">
                       <Label>Address <span className="text-red-500">*</span></Label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <Label htmlFor="create-houseNo" className="text-xs">House No. / Flat No.</Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                        <div className="min-w-0">
+                          <Label htmlFor="create-houseNo" className="text-xs block">House No. / Flat No.</Label>
                           <Input
                             id="create-houseNo"
                             value={addressFields.houseNo || ''}
                             onChange={(e) => setAddressFields((prev) => ({ ...prev, houseNo: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., 123"
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="create-street" className="text-xs">House Name / Building Name</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-street" className="text-xs block">House Name / Building Name</Label>
                           <Input
                             id="create-street"
                             value={addressFields.street || ''}
                             onChange={(e) => setAddressFields((prev) => ({ ...prev, street: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., Galaxy Tower"
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="create-area" className="text-xs">Area</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-area" className="text-xs block">Area</Label>
                           <Input
                             id="create-area"
                             value={addressFields.area || ''}
                             onChange={(e) => setAddressFields((prev) => ({ ...prev, area: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., Downtown"
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="create-city" className="text-xs">City</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-city" className="text-xs block">City</Label>
                           <Input
                             id="create-city"
                             value={addressFields.city || ''}
                             onChange={(e) => setAddressFields((prev) => ({ ...prev, city: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., Mumbai"
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="create-pincode" className="text-xs">Pincode</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-pincode" className="text-xs block">Pincode</Label>
                           <Input
                             id="create-pincode"
                             value={addressFields.pincode || ''}
@@ -3084,18 +3098,18 @@ export default function EmployeeManagement() {
                               const value = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
                               setAddressFields((prev) => ({ ...prev, pincode: value }));
                             }}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., 400001"
                             maxLength={6}
                           />
                         </div>
-                        <div>
-                          <Label htmlFor="create-state" className="text-xs">State</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-state" className="text-xs block">State</Label>
                           <Input
                             id="create-state"
                             value={addressFields.state || ''}
                             onChange={(e) => setAddressFields((prev) => ({ ...prev, state: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            className="mt-1 text-sm w-full"
                             placeholder="e.g., Maharashtra"
                           />
                         </div>
@@ -3162,7 +3176,7 @@ export default function EmployeeManagement() {
                           setFormData((prev) => ({ ...prev, shift: value as ShiftType }))
                         }
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                           <SelectValue placeholder="Select Shift" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3207,7 +3221,7 @@ export default function EmployeeManagement() {
                         value={formData.employeeType || ''}
                         onValueChange={(value) => setFormData((prev) => ({ ...prev, employeeType: value as 'contract' | 'permanent' }))}
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                           <SelectValue placeholder="Select Employee Type" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3220,7 +3234,7 @@ export default function EmployeeManagement() {
                       </Select>
                     </div>
                   </div>
-                  <DialogFooter className="dialog-footer flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-3 !px-6 !pb-6 pt-2">
+                  <DialogFooter className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-3 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 !px-6 !pt-3 !pb-5">
                     <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="border-gray-300 text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800 font-medium">
                       Cancel
                     </Button>
@@ -3839,14 +3853,16 @@ export default function EmployeeManagement() {
                           !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
                           (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
                             <CommandGroup heading="New Department">
-                              <CommandItem
-                                value={deptSearchValue}
-                                onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                className="cursor-pointer text-blue-600 font-medium"
-                              >
-                                <Plus className="mr-2 h-4 w-4" />
-                                Create "{deptSearchValue}"
-                              </CommandItem>
+                                    <CommandItem
+                                      value={deptSearchValue}
+                                      onSelect={() => handleCreateDepartment(deptSearchValue)}
+                                      className="cursor-pointer text-blue-600 font-medium min-w-0"
+                                    >
+                                      <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                      <span className="truncate flex-1 min-w-0" title={deptSearchValue}>
+                                        Create "{deptSearchValue}"
+                                      </span>
+                                    </CommandItem>
                             </CommandGroup>
                           )}
                         <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
@@ -3867,15 +3883,17 @@ export default function EmployeeManagement() {
                                 setIsDeptPopoverOpen(false);
                                 setDeptSearchValue('');
                               }}
-                              className="cursor-pointer"
+                              className="cursor-pointer min-w-0"
                             >
                               <Check
                                 className={cn(
-                                  "mr-2 h-4 w-4",
+                                  "mr-2 h-4 w-4 shrink-0",
                                   formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
                                 )}
                               />
-                              {dept}
+                              <span className="truncate flex-1 min-w-0" title={dept}>
+                                {dept}
+                              </span>
                             </CommandItem>
                           ))}
                         </CommandGroup>
