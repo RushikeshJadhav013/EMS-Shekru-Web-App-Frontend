@@ -15,7 +15,7 @@ interface ChatContextType {
   sendMessage: (content: string, messageType?: 'text' | 'emoji' | 'image' | 'file', replyTo?: string) => Promise<void>;
   sendMessageWithFile: (file: File, content?: string, replyTo?: string) => Promise<void>;
   createChat: (type: 'individual' | 'group', participantIds: string[], name?: string, description?: string) => Promise<Chat>;
-  loadChats: () => Promise<void>;
+  loadChats: (silent?: boolean) => Promise<void>;
   loadMessages: (chatId: string, type?: 'individual' | 'group') => Promise<void>;
   loadAvailableUsers: () => Promise<void>;
   markAsRead: (chatId: string, messageIds: string[]) => Promise<void>;

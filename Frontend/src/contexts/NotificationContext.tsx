@@ -32,6 +32,8 @@ export interface Notification {
     wfhId?: string;
     meetingId?: string;
     chatId?: string;
+    msgId?: string;
+    senderId?: string;
     expenseId?: string;
   };
   backendId?: number;
@@ -219,7 +221,16 @@ const isExpenseNotificationLike = (n: Partial<Notification> & Record<string, any
   return actionUrl === '/expenses' || actionUrl.endsWith('/expenses') || actionUrl.includes('/expenses?');
 };
 
-type RawNotificationRecord = Partial<Notification> & Record<string, unknown>;
+type NotificationLike = Partial<Notification> & {
+  notification_type?: unknown;
+  module?: unknown;
+  category?: unknown;
+  wfh_id?: unknown;
+  wfhId?: unknown;
+  wfh_request_id?: unknown;
+};
+
+type RawNotificationRecord = NotificationLike & Record<string, unknown>;
 
 type RawWFHNotification = {
   notification_id?: number;
@@ -279,7 +290,7 @@ type RawEmployeeRecord = {
   last_name?: string;
 };
 
-const isWFHNotificationLike = (n: RawNotificationRecord): boolean => {
+const isWFHNotificationLike = (n: NotificationLike): boolean => {
   const rawType = String(n?.type || n?.notification_type || n?.module || n?.category || '').toLowerCase();
   if (rawType === 'wfh' || rawType.includes('wfh') || rawType.includes('work_from_home') || rawType.includes('work from home')) {
     return true;
