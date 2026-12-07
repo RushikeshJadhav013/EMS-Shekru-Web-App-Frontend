@@ -166,12 +166,28 @@ export interface ExpenseOut {
   closed_at?: string | null;
   created_at: string;
   updated_at: string;
+  name?: string | null;
+  full_name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
   employee_name?: string | null;
+  employee_first_name?: string | null;
+  employee_last_name?: string | null;
   user_name?: string | null;
+  user_first_name?: string | null;
+  user_last_name?: string | null;
+  created_by_name?: string | null;
+  submitted_by_name?: string | null;
   employee_email?: string | null;
   user_email?: string | null;
   role?: string | null;
   employee_role?: string | null;
+  department?: string | null;
+  employee_department?: string | null;
+  employee?: Record<string, any> | string | null;
+  user?: Record<string, any> | string | null;
+  submitted_by_user?: Record<string, any> | null;
+  created_by_user?: Record<string, any> | null;
 }
 
 export interface ExpenseListResponse {
@@ -394,7 +410,7 @@ export const canViewExpenseDocuments = (expenseItem: any, user: any): boolean =>
   return Boolean(expenseItem && isExpenseOwnedByUser(expenseItem, user));
 };
 
-const isForbiddenError = (err: any): boolean => {
+export const isForbiddenError = (err: any): boolean => {
   const status = err?.status;
   const msg = String(err?.message || '').toLowerCase();
   return (
@@ -402,6 +418,26 @@ const isForbiddenError = (err: any): boolean => {
     msg.includes('403') ||
     msg.includes('not permitted') ||
     msg.includes('forbidden')
+  );
+};
+
+/**
+ * Filters an expense's document list down to authentic uploaded documents
+ * (excluding dummy placeholders generated from invoice numbers or defaults).
+ */
+export const filterValidExpenseDocuments = (
+  docs: any,
+  invoiceNumber?: string | null
+): ExpenseDocumentResponse[] => {
+  if (!Array.isArray(docs)) return [];
+  return docs.filter(
+    (d: any): d is ExpenseDocumentResponse =>
+      Boolean(
+        d &&
+          typeof d === 'object' &&
+          (Boolean(d.document_id) ||
+            (d.document_name && !isDummyExpenseDocumentName(d.document_name, invoiceNumber)))
+      )
   );
 };
 
@@ -774,6 +810,370 @@ export const isExpenseOwnedByUser = (item: any, user: any): boolean => {
   return false;
 };
 
+export interface EmployeeDirectoryEntry {
+  name: string;
+  role?: string;
+  department?: string;
+  employeeCode?: string;
+  userId?: string | number;
+  email?: string;
+}
+
+/**
+ * Returns true when a display name is empty or a generic placeholder such as "Employee #4" or "Staff Member".
+ */
+export const isPlaceholderEmployeeName = (name?: unknown): boolean => {
+  if (typeof name !== 'string') return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  if (trimmed.toLowerCase() === 'staff member') return true;
+  return /^employee\s*#?\d+$/i.test(trimmed);
+};
+
+const combineFirstAndLastName = (first?: unknown, last?: unknown): string => {
+  const firstPart = typeof first === 'string' ? first.trim() : '';
+  const lastPart = typeof last === 'string' ? last.trim() : '';
+  return [firstPart, lastPart].filter(Boolean).join(' ').trim();
+};
+
+/**
+ * Extracts a real employee full name from flat fields, split first/last fields, or nested employee/user objects.
+ * Returns an empty string if only placeholder or missing values are present.
+ */
+export const extractEmployeeFullName = (record: any): string => {
+  if (!record || typeof record !== 'object') return '';
+
+  const nestedObjects = [
+    typeof record.employee === 'object' && record.employee !== null ? record.employee : null,
+    typeof record.user === 'object' && record.user !== null ? record.user : null,
+    typeof record.submitted_by_user === 'object' && record.submitted_by_user !== null ? record.submitted_by_user : null,
+    typeof record.created_by_user === 'object' && record.created_by_user !== null ? record.created_by_user : null,
+    typeof record.submittedBy === 'object' && record.submittedBy !== null ? record.submittedBy : null,
+  ].filter(Boolean) as Record<string, any>[];
+
+  const directCandidates: unknown[] = [
+    record.employee_name,
+    record.user_name,
+    record.full_name,
+    record.fullName,
+    record.name,
+    record.created_by_name,
+    record.submitted_by_name,
+    combineFirstAndLastName(record.employee_first_name, record.employee_last_name),
+    combineFirstAndLastName(record.user_first_name, record.user_last_name),
+    combineFirstAndLastName(record.first_name, record.last_name),
+    combineFirstAndLastName(record.firstName, record.lastName),
+    typeof record.employee === 'string' ? record.employee : undefined,
+    typeof record.user === 'string' ? record.user : undefined,
+  ];
+
+  for (const nested of nestedObjects) {
+    directCandidates.push(
+      nested.full_name,
+      nested.fullName,
+      nested.name,
+      nested.employee_name,
+      nested.user_name,
+      combineFirstAndLastName(nested.first_name, nested.last_name),
+      combineFirstAndLastName(nested.firstName, nested.lastName),
+      nested.username
+    );
+  }
+
+  for (const candidate of directCandidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed && !isPlaceholderEmployeeName(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+
+  return '';
+};
+
+const DIRECTORY_KEY_PREFIX = {
+  userId: 'u:',
+  employeeCode: 'c:',
+  email: 'e:',
+  recordId: 'r:',
+} as const;
+
+const toCleanKey = (value: unknown): string => {
+  if (value === undefined || value === null) return '';
+  return String(value).trim();
+};
+
+const lookupDirectoryByTypedKeys = (
+  directoryMap: Record<string, EmployeeDirectoryEntry>,
+  userIds: unknown[],
+  employeeCodes: unknown[],
+  recordIds: unknown[],
+  emails: unknown[]
+): EmployeeDirectoryEntry | undefined => {
+  const isValidEntry = (entry?: EmployeeDirectoryEntry): entry is EmployeeDirectoryEntry =>
+    Boolean(entry && entry.name && !isPlaceholderEmployeeName(entry.name));
+
+  // 1. Exact user_id match (highest priority — avoids colliding with employee table PKs)
+  for (const raw of userIds) {
+    const k = toCleanKey(raw);
+    if (!k) continue;
+    const byUserKey = directoryMap[`${DIRECTORY_KEY_PREFIX.userId}${k}`];
+    if (isValidEntry(byUserKey)) return byUserKey;
+    const byPlain = directoryMap[k];
+    if (
+      isValidEntry(byPlain) &&
+      (byPlain.userId === undefined || byPlain.userId === null || toCleanKey(byPlain.userId) === k)
+    ) {
+      return byPlain;
+    }
+  }
+
+  // 2. Exact employee code match (case-insensitive EMP001 / EMP003 / etc.)
+  for (const raw of employeeCodes) {
+    const k = toCleanKey(raw);
+    if (!k) continue;
+    const byCodeKey = directoryMap[`${DIRECTORY_KEY_PREFIX.employeeCode}${k.toUpperCase()}`];
+    if (isValidEntry(byCodeKey)) return byCodeKey;
+    const byPlain = directoryMap[k];
+    if (isValidEntry(byPlain)) return byPlain;
+  }
+
+  // 3. Exact nested employee record PK match (only when expense carries nested emp/submittedBy id)
+  for (const raw of recordIds) {
+    const k = toCleanKey(raw);
+    if (!k) continue;
+    const byRecKey = directoryMap[`${DIRECTORY_KEY_PREFIX.recordId}${k}`];
+    if (isValidEntry(byRecKey)) return byRecKey;
+    const byUserKey = directoryMap[`${DIRECTORY_KEY_PREFIX.userId}${k}`];
+    if (isValidEntry(byUserKey)) return byUserKey;
+    const byPlain = directoryMap[k];
+    if (isValidEntry(byPlain)) return byPlain;
+  }
+
+  // 4. Exact email match
+  for (const raw of emails) {
+    const k = toCleanKey(raw).toLowerCase();
+    if (!k) continue;
+    const byEmailKey = directoryMap[`${DIRECTORY_KEY_PREFIX.email}${k}`];
+    if (isValidEntry(byEmailKey)) return byEmailKey;
+    const byPlain = directoryMap[k];
+    if (isValidEntry(byPlain)) return byPlain;
+  }
+
+  // 5. Fallback for endpoints where /employees/ omitted user_id and only returned row id
+  for (const raw of userIds) {
+    const k = toCleanKey(raw);
+    if (!k) continue;
+    const byRecKey = directoryMap[`${DIRECTORY_KEY_PREFIX.recordId}${k}`];
+    if (isValidEntry(byRecKey) && (byRecKey.userId === undefined || byRecKey.userId === null || toCleanKey(byRecKey.userId) === k)) {
+      return byRecKey;
+    }
+  }
+
+  return undefined;
+};
+
+/**
+ * Checks whether an employee directory already contains an entry matching the given user ID or employee code.
+ */
+export const hasEmployeeDirectoryMatch = (
+  directoryMap: Record<string, EmployeeDirectoryEntry>,
+  opts: { userId?: unknown; employeeCode?: unknown; email?: unknown; recordId?: unknown }
+): boolean => {
+  return Boolean(
+    lookupDirectoryByTypedKeys(
+      directoryMap,
+      opts.userId !== undefined ? [opts.userId] : [],
+      opts.employeeCode !== undefined ? [opts.employeeCode] : [],
+      opts.recordId !== undefined ? [opts.recordId] : [],
+      opts.email !== undefined ? [opts.email] : []
+    )
+  );
+};
+
+/**
+ * Builds a collision-safe lookup map of company employees using namespaced keys
+ * (`u:<userId>`, `c:<EMPLOYEE_CODE>`, `r:<recordId>`, `e:<email>`) so row `id` and `user_id`
+ * from different employees never overwrite each other.
+ */
+export const buildEmployeeDirectoryMap = (records: any[]): Record<string, EmployeeDirectoryEntry> => {
+  const map: Record<string, EmployeeDirectoryEntry> = {};
+  if (!Array.isArray(records)) return map;
+
+  for (const emp of records) {
+    if (!emp || typeof emp !== 'object') continue;
+    const name =
+      extractEmployeeFullName(emp) ||
+      (typeof emp.username === 'string' ? emp.username.trim() : '');
+    if (!name) continue;
+
+    const explicitUserId = emp.user_id ?? emp.userId;
+    const employeeCode =
+      emp.employee_id !== undefined && emp.employee_id !== null && String(emp.employee_id).trim() !== ''
+        ? String(emp.employee_id).trim()
+        : emp.employeeId !== undefined && emp.employeeId !== null && String(emp.employeeId).trim() !== ''
+          ? String(emp.employeeId).trim()
+          : undefined;
+    const email = typeof emp.email === 'string' && emp.email.trim() ? emp.email.toLowerCase().trim() : undefined;
+
+    const entry: EmployeeDirectoryEntry = {
+      name,
+      role: typeof emp.role === 'string' ? emp.role : undefined,
+      department:
+        (typeof emp.department === 'string' && emp.department) ||
+        (typeof emp.designation === 'string' && emp.designation) ||
+        undefined,
+      employeeCode,
+      userId: explicitUserId,
+      email,
+    };
+
+    for (const uKey of [emp.user_id, emp.userId]) {
+      const k = toCleanKey(uKey);
+      if (k) map[`${DIRECTORY_KEY_PREFIX.userId}${k}`] = entry;
+    }
+    for (const cKey of [emp.employee_id, emp.employeeId]) {
+      const k = toCleanKey(cKey);
+      if (k) map[`${DIRECTORY_KEY_PREFIX.employeeCode}${k.toUpperCase()}`] = entry;
+    }
+    if (email) {
+      map[`${DIRECTORY_KEY_PREFIX.email}${email}`] = entry;
+    }
+    const rKey = toCleanKey(emp.id);
+    if (rKey) {
+      map[`${DIRECTORY_KEY_PREFIX.recordId}${rKey}`] = entry;
+    }
+  }
+
+  return map;
+};
+
+/**
+ * Resolves the actual employee full name and metadata for an expense record using direct/nested API fields,
+ * the collision-safe company employee directory map, and optional logged-in user fallback.
+ */
+export const resolveExpenseEmployeeDetails = (
+  expense: any,
+  directoryMap: Record<string, EmployeeDirectoryEntry> = {},
+  fallbackUser?: any
+): EmployeeDirectoryEntry => {
+  const nestedEmp =
+    expense && typeof expense.employee === 'object' && expense.employee !== null ? expense.employee : undefined;
+  const nestedUser =
+    expense && typeof expense.user === 'object' && expense.user !== null ? expense.user : undefined;
+  const submittedBy =
+    expense && typeof expense.submittedBy === 'object' && expense.submittedBy !== null ? expense.submittedBy : undefined;
+
+  const placeholderIdMatch =
+    typeof expense?.employee === 'string' ? expense.employee.trim().match(/^employee\s*#?(\d+)$/i) : null;
+
+  const matchedEntry = lookupDirectoryByTypedKeys(
+    directoryMap,
+    [
+      expense?.user_id,
+      expense?.userId,
+      expense?.created_by,
+      expense?.submitted_by,
+      nestedEmp?.user_id,
+      nestedUser?.user_id,
+      nestedUser?.id,
+      submittedBy?.user_id,
+      placeholderIdMatch?.[1],
+    ],
+    [
+      expense?.employee_id,
+      expense?.employeeId,
+      nestedEmp?.employee_id,
+      nestedEmp?.employeeId,
+      submittedBy?.employee_id,
+    ],
+    [
+      nestedEmp?.id,
+      submittedBy?.id,
+    ],
+    [
+      expense?.employee_email,
+      expense?.user_email,
+      nestedEmp?.email,
+      nestedUser?.email,
+      submittedBy?.email,
+    ]
+  );
+
+  // Explicit structured API name (First + Last / full_name / employee_name / nested object)
+  const directStructuredName = extractEmployeeFullName(
+    expense && typeof expense === 'object' ? { ...expense, employee: nestedEmp } : expense
+  );
+  const directName = extractEmployeeFullName(expense);
+  const ownedByFallbackUser = Boolean(fallbackUser && isExpenseOwnedByUser(expense, fallbackUser));
+  const fallbackUserName = ownedByFallbackUser ? extractEmployeeFullName(fallbackUser) : '';
+
+  const ownerId =
+    expense?.user_id ??
+    expense?.created_by ??
+    expense?.submitted_by ??
+    expense?.userId ??
+    submittedBy?.user_id ??
+    submittedBy?.id ??
+    placeholderIdMatch?.[1];
+  const rawEmployeeCode =
+    matchedEntry?.employeeCode ??
+    nestedEmp?.employee_id ??
+    nestedEmp?.employeeId ??
+    expense?.employee_id ??
+    expense?.employeeId ??
+    submittedBy?.employee_id ??
+    (ownedByFallbackUser ? fallbackUser?.employeeId || fallbackUser?.employee_id : undefined);
+
+  const resolvedName =
+    directStructuredName ||
+    matchedEntry?.name ||
+    directName ||
+    fallbackUserName ||
+    (ownerId !== undefined && ownerId !== null && String(ownerId).trim() !== ''
+      ? `Employee #${ownerId}`
+      : 'Staff Member');
+
+  const resolvedRole =
+    expense?.employee_role ||
+    expense?.role ||
+    nestedEmp?.role ||
+    nestedUser?.role ||
+    matchedEntry?.role ||
+    submittedBy?.role ||
+    (ownedByFallbackUser ? fallbackUser?.role : undefined);
+
+  const resolvedDepartment =
+    expense?.employee_department ||
+    expense?.department ||
+    nestedEmp?.department ||
+    nestedUser?.department ||
+    matchedEntry?.department ||
+    (ownedByFallbackUser ? fallbackUser?.department : undefined);
+
+  const resolvedEmail =
+    expense?.employee_email ||
+    expense?.user_email ||
+    nestedEmp?.email ||
+    nestedUser?.email ||
+    matchedEntry?.email ||
+    submittedBy?.email ||
+    (ownedByFallbackUser ? fallbackUser?.email : undefined);
+
+  return {
+    name: resolvedName,
+    role: resolvedRole,
+    department: resolvedDepartment,
+    employeeCode:
+      rawEmployeeCode !== undefined && rawEmployeeCode !== null && String(rawEmployeeCode).trim() !== ''
+        ? String(rawEmployeeCode).trim()
+        : undefined,
+    userId: matchedEntry?.userId ?? ownerId,
+    email: resolvedEmail,
+  };
+};
+
 /**
  * Safely reads deleted expense IDs from localStorage so deleted items stay excluded
  * across API fetches and local cache merges (supports both legacy and shared storage keys).
@@ -864,12 +1264,19 @@ export const mergeApiExpensesWithStorage = <T extends Record<string, any>>(
     if (!Number.isNaN(numericId) && deletedIds.has(numericId)) continue;
 
     const key = normalizeIdentifier(rawId);
+    if (key && seenKeys.has(key)) continue;
     const cached = key ? localById.get(key) : undefined;
     if (key) seenKeys.add(key);
 
     const apiDocs = Array.isArray(apiItem.documents) && apiItem.documents.length > 0 ? apiItem.documents : undefined;
     const cachedDocs = Array.isArray(cached?.documents) && cached.documents.length > 0 ? cached.documents : undefined;
     const resolvedDocs = apiDocs || cachedDocs;
+
+    const resolvedSubmittedByName = !isPlaceholderEmployeeName(apiItem.submittedBy?.name)
+      ? apiItem.submittedBy?.name
+      : !isPlaceholderEmployeeName(cached?.submittedBy?.name)
+        ? cached?.submittedBy?.name
+        : undefined;
 
     const mergedSubmittedBy =
       apiItem.submittedBy || cached?.submittedBy
@@ -879,15 +1286,25 @@ export const mergeApiExpensesWithStorage = <T extends Record<string, any>>(
             id: apiItem.submittedBy?.id ?? cached?.submittedBy?.id,
             user_id: apiItem.submittedBy?.user_id ?? cached?.submittedBy?.user_id,
             employee_id: apiItem.submittedBy?.employee_id ?? cached?.submittedBy?.employee_id,
-            name: apiItem.submittedBy?.name || cached?.submittedBy?.name,
+            name: resolvedSubmittedByName,
             email: apiItem.submittedBy?.email || cached?.submittedBy?.email,
             role: apiItem.submittedBy?.role || cached?.submittedBy?.role,
           }
         : undefined;
 
+    const resolvedEmployeeName = !isPlaceholderEmployeeName(apiItem.employee)
+      ? apiItem.employee
+      : !isPlaceholderEmployeeName(cached?.employee)
+        ? cached?.employee
+        : resolvedSubmittedByName || apiItem.employee || cached?.employee;
+
     merged.push({
       ...(cached || {}),
       ...apiItem,
+      employee: resolvedEmployeeName,
+      employeeId: apiItem.employeeId || cached?.employeeId,
+      role: apiItem.role || cached?.role,
+      department: apiItem.department || cached?.department,
       receiptName: apiItem.receiptName || cached?.receiptName || undefined,
       documents: resolvedDocs,
       supportingFiles:
@@ -906,7 +1323,46 @@ export const mergeApiExpensesWithStorage = <T extends Record<string, any>>(
     merged.push(cachedItem);
   }
 
-  return merged;
+  return sortAndDedupeExpenses(merged);
+};
+
+const getExpenseSortTimestamp = (record: Record<string, any>): number => {
+  const candidates = [record.createdAt, record.created_at, record.updatedAt, record.updated_at, record.expenseDate, record.expense_date, record.date];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = Date.parse(raw);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+  }
+  return 0;
+};
+
+/**
+ * Sorts expense records newest-first and removes duplicates keyed by expense_id / id.
+ */
+export const sortAndDedupeExpenses = <T extends Record<string, any>>(records: T[]): T[] => {
+  if (!Array.isArray(records)) return [];
+  const seenKeys = new Set<string>();
+  const unique: T[] = [];
+
+  for (const item of records) {
+    if (!item || typeof item !== 'object') continue;
+    const key = normalizeIdentifier(item.expense_id ?? item.id);
+    if (key) {
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+    }
+    unique.push(item);
+  }
+
+  return [...unique].sort((a, b) => {
+    const timeDiff = getExpenseSortTimestamp(b) - getExpenseSortTimestamp(a);
+    if (timeDiff !== 0) return timeDiff;
+    const idA = Number(a.expense_id ?? a.id ?? 0);
+    const idB = Number(b.expense_id ?? b.id ?? 0);
+    if (!Number.isNaN(idA) && !Number.isNaN(idB)) return idB - idA;
+    return 0;
+  });
 };
 
 export const expensesService = {

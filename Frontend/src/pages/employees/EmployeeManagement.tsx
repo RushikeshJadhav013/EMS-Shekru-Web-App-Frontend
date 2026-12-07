@@ -128,8 +128,9 @@ const formatDisplayDate = (raw: unknown): string => {
   return format(localDate, 'dd MMM yyyy');
 };
 
-const getEmployeeInitials = (name?: string): string => {
-  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+const getEmployeeInitials = (name?: unknown): string => {
+  if (typeof name !== 'string') return 'U';
+  const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'U';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
@@ -153,17 +154,49 @@ const toCamelCase = (obj: any): any => {
   }, {} as any);
 };
 
+const normalizeStringField = (value: unknown): string => {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => normalizeStringField(item).trim())
+      .filter(Boolean)
+      .join(', ');
+  }
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const candidate = obj.name ?? obj.label ?? obj.title ?? '';
+    return typeof candidate === 'string' || typeof candidate === 'number' ? String(candidate) : '';
+  }
+  return '';
+};
+
 const mapEmployeeData = (emp: any): EmployeeRecord => {
-  if (!emp) return emp;
+  if (!emp || typeof emp !== 'object') return emp;
   const mapped = toCamelCase(emp);
+
+  // Normalize core string fields so malformed backend payloads never crash render
+  mapped.id = mapped.id ?? mapped.userId ?? emp.id ?? emp.user_id ?? '';
+  mapped.employeeId = mapped.employeeId !== undefined && mapped.employeeId !== null ? String(mapped.employeeId) : '';
+  mapped.name = normalizeStringField(mapped.name);
+  mapped.email = normalizeStringField(mapped.email);
+  mapped.department = normalizeStringField(mapped.department);
+  mapped.role = normalizeStringField(mapped.role);
+  mapped.designation = normalizeStringField(mapped.designation);
+  mapped.phone = normalizeStringField(mapped.phone);
+  mapped.address = normalizeStringField(mapped.address);
 
   // ✅ Fix photo URLs to include backend base URL
   const baseUrl = import.meta.env.VITE_API_BASE_URL || 'https://api-testing.staffly.space';
-  if (mapped.profilePhoto && !mapped.profilePhoto.startsWith('http')) {
+  if (typeof mapped.profilePhoto === 'string' && mapped.profilePhoto && !mapped.profilePhoto.startsWith('http')) {
     mapped.profilePhoto = `${baseUrl}/${mapped.profilePhoto}`;
+  } else if (typeof mapped.profilePhoto !== 'string') {
+    mapped.profilePhoto = undefined;
   }
-  if (mapped.photoUrl && !mapped.photoUrl.startsWith('http')) {
+  if (typeof mapped.photoUrl === 'string' && mapped.photoUrl && !mapped.photoUrl.startsWith('http')) {
     mapped.photoUrl = `${baseUrl}/${mapped.photoUrl}`;
+  } else if (typeof mapped.photoUrl !== 'string') {
+    mapped.photoUrl = undefined;
   }
   if (!mapped.photoUrl && mapped.profilePhoto) {
     mapped.photoUrl = mapped.profilePhoto;
@@ -171,7 +204,7 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
 
   // ✅ Map is_active/isActive to status robustly
   // Backend might return is_active as "true"/"false" strings or boolean
-  let finalStatus = mapped.status || 'active';
+  let finalStatus = normalizeStringField(mapped.status) || 'active';
   const rawActive = mapped.isActive !== undefined ? mapped.isActive : emp.is_active;
   const resignationDate = mapped.resignationDate || emp.resignation_date;
 
@@ -190,7 +223,7 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
     finalStatus = 'ex-employee';
   } else if (rawActive !== undefined && rawActive !== null) {
     const s = String(rawActive).toLowerCase().trim();
-    if (s === 'ex-employee' || s === 'ex_employee' || mapped.status === 'ex-employee' || emp.status === 'ex-employee') {
+    if (s === 'ex-employee' || s === 'ex_employee' || finalStatus === 'ex-employee' || emp.status === 'ex-employee') {
       finalStatus = 'ex-employee';
     } else if (s === 'true' || rawActive === true || s === 'active') {
       finalStatus = 'active';
@@ -616,9 +649,13 @@ export default function EmployeeManagement() {
         status: 'active'
       });
 
-      if (newDept?.name && newDept.name.trim()) {
+      if (newDept && typeof newDept.name === 'string' && newDept.name.trim()) {
         const cleanDeptName = newDept.name.trim();
-        setDepartments(prev => Array.from(new Set([...prev, cleanDeptName])).sort());
+        setDepartments(prev =>
+          Array.from(
+            new Set([...prev, cleanDeptName].filter((d): d is string => typeof d === 'string' && d.trim().length > 0))
+          ).sort()
+        );
         setFormData(prev => ({ ...prev, department: cleanDeptName }));
         if (isHROrManager) {
           setSelectedDepartments(prev =>
@@ -663,8 +700,9 @@ export default function EmployeeManagement() {
   const isHROrManager = isHR || isManager;
 
   const visibleDepartments = useMemo(() => {
-    if (isHR) return departments;
-    return departments.filter(d => d.toLowerCase() !== 'hr');
+    const validDepartments = departments.filter((d): d is string => typeof d === 'string' && d.trim().length > 0);
+    if (isHR) return validDepartments;
+    return validDepartments.filter(d => d.toLowerCase() !== 'hr');
   }, [departments, isHR]);
 
   const countryCodes = [
@@ -692,12 +730,12 @@ export default function EmployeeManagement() {
       // Fetch 'ex-employee' status employees
       const exData = await apiService.getEmployees({ is_active: 'ex-employee' });
 
-      const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData) : [];
-      const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData) : [];
+      const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
+      const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData).filter(Boolean) : [];
 
       // Exclude Admin users from the stats to align with the list view logic
-      const filteredAll = mappedAll.filter((e: any) => e.role !== 'admin');
-      const filteredEx = mappedEx.filter((e: any) => e.role !== 'admin');
+      const filteredAll = mappedAll.filter((e: any) => e && e.role !== 'admin');
+      const filteredEx = mappedEx.filter((e: any) => e && e.role !== 'admin');
 
       const activeCount = filteredAll.filter((e: any) => e.status === 'active').length;
       const inactiveCount = filteredAll.filter((e: any) => e.status === 'inactive').length;
@@ -733,7 +771,7 @@ export default function EmployeeManagement() {
           department: dept !== 'all' ? dept : undefined,
           role: role !== 'all' ? role : undefined,
         });
-        const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData) : [];
+        const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
         const activeAndInactive = mappedAll.filter(emp => emp && emp.status !== 'ex-employee' && (emp.status === 'active' || emp.status === 'inactive'));
         setEmployees(activeAndInactive);
       } else {
@@ -744,7 +782,7 @@ export default function EmployeeManagement() {
           department: dept !== 'all' ? dept : undefined,
           role: role !== 'all' ? role : undefined,
         });
-        const mappedData = Array.isArray(data) ? data.map(mapEmployeeData) : [];
+        const mappedData = Array.isArray(data) ? data.map(mapEmployeeData).filter(Boolean) : [];
         setEmployees(mappedData);
       }
     } catch (error: any) {
@@ -767,12 +805,29 @@ export default function EmployeeManagement() {
   useEffect(() => {
     const fetchDepartments = async () => {
       try {
-        const departmentData = await apiService.getDepartmentNames();
+        const departmentData: unknown = await apiService.getDepartmentNames();
+        const deptPayload = departmentData && typeof departmentData === 'object'
+          ? (departmentData as Record<string, unknown>)
+          : null;
+        const rawList: unknown[] = Array.isArray(departmentData)
+          ? departmentData
+          : Array.isArray(deptPayload?.departments)
+            ? (deptPayload.departments as unknown[])
+            : Array.isArray(deptPayload?.data)
+              ? (deptPayload.data as unknown[])
+              : [];
         const departmentNames = Array.from(
           new Set(
-            (Array.isArray(departmentData) ? departmentData : [])
-              .map(dept => (typeof dept?.name === 'string' ? dept.name.trim() : ''))
-              .filter(Boolean)
+            rawList
+              .map((dept) => {
+                if (typeof dept === 'string') return dept;
+                if (dept && typeof dept === 'object' && 'name' in dept) {
+                  return (dept as { name?: unknown }).name;
+                }
+                return undefined;
+              })
+              .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+              .map((name) => name.trim())
           )
         ).sort();
         setDepartments(departmentNames);
@@ -798,35 +853,39 @@ export default function EmployeeManagement() {
 
   const filteredEmployees = useMemo(() => {
     return employees.filter(emp => {
+      if (!emp) return false;
       // ✅ Exclude Admin users - Admin is the boss and should not appear in employee lists
       if (emp.role === 'admin') {
         return false;
       }
 
       const query = searchQuery.trim().toLowerCase();
-      const name = emp.name || '';
-      const employeeId = emp.employeeId || '';
-      const email = emp.email || '';
+      const name = String(emp.name ?? '');
+      const employeeId = String(emp.employeeId ?? '');
+      const email = String(emp.email ?? '');
 
       const matchesSearch =
         name.toLowerCase().includes(query) ||
         employeeId.toLowerCase().includes(query) ||
         email.toLowerCase().includes(query);
+      const deptStr = typeof emp.department === 'string' ? emp.department : normalizeStringField(emp.department);
       const matchesDepartment = selectedDepartment === 'all' || (
-        emp.department
-          ? emp.department.split(',').map((d: string) => d.trim().toLowerCase()).includes(selectedDepartment.toLowerCase())
+        deptStr
+          ? deptStr.split(',').map((d: string) => d.trim().toLowerCase()).includes(selectedDepartment.toLowerCase())
           : false
       );
+      const roleStr = typeof emp.role === 'string' ? emp.role : normalizeStringField(emp.role);
       const matchesRole = selectedRole === 'all' ||
-        (emp.role && emp.role.toLowerCase().replace(/[\s_]+/g, '') === selectedRole.toLowerCase().replace(/[\s_]+/g, ''));
+        (Boolean(roleStr) && roleStr.toLowerCase().replace(/[\s_]+/g, '') === selectedRole.toLowerCase().replace(/[\s_]+/g, ''));
 
       let matchesStatus = false;
+      const statusStr = typeof emp.status === 'string' ? emp.status : normalizeStringField(emp.status);
       if (selectedStatus === 'all') {
         matchesStatus = true;
       } else if (selectedStatus === 'new-joinee') {
         matchesStatus = isCurrentMonthNewJoiner(emp);
       } else {
-        matchesStatus = emp.status && emp.status.toLowerCase() === selectedStatus.toLowerCase();
+        matchesStatus = Boolean(statusStr) && statusStr.toLowerCase() === selectedStatus.toLowerCase();
       }
 
       return matchesSearch && matchesDepartment && matchesRole && matchesStatus;
@@ -3216,7 +3275,9 @@ export default function EmployeeManagement() {
                       All Departments
                     </div>
                   </SelectItem>
-                  {departments.filter((dept) => Boolean(dept && dept.trim())).map((dept) => {
+                  {departments
+                    .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
+                    .map((dept) => {
                     const cleanDept = dept.trim();
                     return (
                       <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
@@ -3362,14 +3423,20 @@ export default function EmployeeManagement() {
                     </TableCell>
                   </TableRow>
                 ) : (
-                  paginatedEmployees.map((employee) => {
+                  paginatedEmployees.map((employee, rowIndex) => {
+                    const roleStr = typeof employee.role === 'string' ? employee.role : normalizeStringField(employee.role);
+                    const deptStr = typeof employee.department === 'string' ? employee.department : normalizeStringField(employee.department);
+                    const statusStr = typeof employee.status === 'string' ? employee.status : normalizeStringField(employee.status);
+                    const nameStr = typeof employee.name === 'string' ? employee.name : normalizeStringField(employee.name);
+                    const rowKey = employee.employeeId || String(employee.id ?? '') || `row-${rowIndex}`;
+
                     const departmentDisplay =
-                      employee.role?.toLowerCase() === 'hr' || !employee.department
+                      roleStr.toLowerCase() === 'hr' || !deptStr
                         ? 'No Dept'
-                        : employee.department;
+                        : deptStr;
 
                     return (
-                    <TableRow key={employee.employeeId} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
+                    <TableRow key={rowKey} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
                       <TableCell className="w-[44px] min-w-[44px] px-2 text-center align-middle">
                         <div className="flex items-center justify-center">
                           <input
@@ -3388,13 +3455,13 @@ export default function EmployeeManagement() {
                       </TableCell>
                       <TableCell className="w-[64px] min-w-[64px] px-2 text-center align-middle">
                         <Avatar className="h-9 w-9 sm:h-10 sm:w-10 mx-auto border-2 border-blue-200 dark:border-blue-800">
-                          <AvatarImage src={employee.photoUrl} alt={employee.name} />
-                          <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{employee.name.split(' ').map(n => n[0]).join('')}</AvatarFallback>
+                          <AvatarImage src={employee.photoUrl} alt={nameStr} />
+                          <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{getEmployeeInitials(nameStr) || '-'}</AvatarFallback>
                         </Avatar>
                       </TableCell>
                       <TableCell className="min-w-[96px] max-w-[125px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
                         <div className="max-w-[110px] mx-auto truncate text-center text-black dark:text-white" title={employee.employeeId}>
-                          {employee.employeeId}
+                          {employee.employeeId || '-'}
                         </div>
                       </TableCell>
                       <TableCell className="min-w-[125px] max-w-[165px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
@@ -3402,16 +3469,16 @@ export default function EmployeeManagement() {
                           <button
                             onClick={() => openViewDialog(employee)}
                             className="inline-flex items-center justify-center gap-1.5 max-w-[150px] min-w-0 mx-auto hover:text-blue-600 dark:hover:text-blue-400 hover:underline text-center font-medium group text-black dark:text-white"
-                            title={`${employee.name} — Click to view employee details`}
+                            title={`${nameStr || 'Employee'} — Click to view employee details`}
                           >
-                            <span className="break-words line-clamp-2 min-w-0">{employee.name}</span>
+                            <span className="break-words line-clamp-2 min-w-0">{nameStr || '-'}</span>
                             <Eye className="h-3.5 w-3.5 shrink-0 text-gray-400 hidden group-hover:inline-block" />
                           </button>
                         </div>
                       </TableCell>
                       <TableCell className="min-w-[145px] max-w-[195px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
                         <div className="max-w-[180px] mx-auto truncate text-center text-black dark:text-white" title={employee.email}>
-                          {employee.email}
+                          {employee.email || '-'}
                         </div>
                       </TableCell>
                       <TableCell className="min-w-[110px] max-w-[155px] px-2.5 text-center align-middle">
@@ -3425,10 +3492,10 @@ export default function EmployeeManagement() {
                       </TableCell>
                       <TableCell className="min-w-[145px] max-w-[185px] px-2.5 text-center align-middle">
                         {(() => {
-                          const normalizedRole = getInternalRole(employee.role || '');
+                          const normalizedRole = getInternalRole(roleStr);
                           const color = ROLE_COLOR_MAP[normalizedRole] || ROLE_COLOR_MAP.employee;
-                          const roleDisplay = employee.role
-                            ? employee.role.charAt(0).toUpperCase() + employee.role.slice(1).replace('_', ' ')
+                          const roleDisplay = roleStr
+                            ? roleStr.charAt(0).toUpperCase() + roleStr.slice(1).replace('_', ' ')
                             : '-';
                           const designationDisplay = formatDesignation(employee.designation);
 
@@ -3455,8 +3522,8 @@ export default function EmployeeManagement() {
                         })()}
                       </TableCell>
                       <TableCell className="min-w-[82px] px-2.5 text-center align-middle whitespace-nowrap">
-                        <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: employee.status === 'active' ? "#10B981" : employee.status === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
-                          {employee.status ? (employee.status === 'ex-employee' ? 'Ex-Employee' : employee.status.charAt(0).toUpperCase() + employee.status.slice(1)) : '-'}
+                        <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: statusStr === 'active' ? "#10B981" : statusStr === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
+                          {statusStr ? (statusStr === 'ex-employee' ? 'Ex-Employee' : statusStr.charAt(0).toUpperCase() + statusStr.slice(1)) : '-'}
                         </span>
                       </TableCell>
                       <TableCell className="w-[116px] min-w-[116px] px-2.5 text-center align-middle whitespace-nowrap">
@@ -4144,13 +4211,21 @@ export default function EmployeeManagement() {
             <DialogTitle className="text-xl font-semibold">Employee Profile</DialogTitle>
             <DialogDescription>Quick profile preview</DialogDescription>
           </DialogHeader>
-          {viewEmployee && (
+          {viewEmployee && (() => {
+            const viewName = normalizeStringField(viewEmployee.name);
+            const viewRole = normalizeStringField(viewEmployee.role);
+            const viewStatus = normalizeStringField(viewEmployee.status);
+            const viewDept = normalizeStringField(viewEmployee.department);
+            const viewGender = normalizeStringField(viewEmployee.gender);
+            const viewType = normalizeStringField(viewEmployee.employeeType);
+            const viewShift = normalizeStringField(viewEmployee.shift).trim();
+            return (
             <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
               <div className="flex flex-col items-center space-y-4 min-w-0">
                 <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
                   <AvatarImage
-                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewEmployee.name || 'user')}`}
-                    alt={viewEmployee.name}
+                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
+                    alt={viewName || viewEmployee.name || 'Employee'}
                     className="object-cover"
                   />
                   <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
@@ -4158,55 +4233,55 @@ export default function EmployeeManagement() {
                   </AvatarFallback>
                 </Avatar>
                 <div className="text-center w-full min-w-0 px-1">
-                  <h3 className="text-lg font-semibold break-words">{viewEmployee.name}</h3>
+                  <h3 className="text-lg font-semibold break-words">{viewName || '-'}</h3>
                   <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
                   <div className="mt-2 flex flex-col items-center gap-2">
                     <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all">
-                      {viewEmployee.role ? viewEmployee.role.charAt(0).toUpperCase() + viewEmployee.role.slice(1).replace('_', ' ') : '-'}
+                      {viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1).replace('_', ' ') : '-'}
                     </Badge>
-                    <Badge className={`${viewEmployee.status === 'active'
+                    <Badge className={`${viewStatus === 'active'
                       ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
                       : 'bg-gray-400 hover:bg-gray-500 text-white'
                       } border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all`}>
-                      {viewEmployee.status ? viewEmployee.status.charAt(0).toUpperCase() + viewEmployee.status.slice(1) : '-'}
+                      {viewStatus ? viewStatus.charAt(0).toUpperCase() + viewStatus.slice(1) : '-'}
                     </Badge>
                   </div>
                 </div>
                 <div className="w-full min-w-0 space-y-2.5 text-sm bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 p-4 rounded-lg">
                   <div className="flex items-start justify-between gap-4 min-w-0">
                     <span className="text-muted-foreground shrink-0">Employee ID</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId}</span>
+                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId || '-'}</span>
                   </div>
                   <div className="flex items-start justify-between gap-4 min-w-0">
                     <span className="text-muted-foreground shrink-0">Email</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email}</span>
+                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email || '-'}</span>
                   </div>
                   <div className="flex items-start justify-between gap-4 min-w-0">
                     <span className="text-muted-foreground shrink-0">Department</span>
                     <div className="font-medium min-w-0 text-right break-words">
-                      {viewEmployee.role?.toLowerCase() === 'hr' || (viewEmployee.department && viewEmployee.department.includes(',')) || !viewEmployee.department ? (
+                      {viewRole.toLowerCase() === 'hr' || (viewDept && viewDept.includes(',')) || !viewDept ? (
                         <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300 text-sm font-semibold border border-blue-200 dark:border-blue-800">
                           No Dept
                         </span>
                       ) : (
-                        <span>{viewEmployee.department}</span>
+                        <span>{viewDept}</span>
                       )}
                     </div>
                   </div>
                   {[
-                    { label: 'Role', value: viewEmployee.role ? viewEmployee.role.charAt(0).toUpperCase() + viewEmployee.role.slice(1) : '-' },
+                    { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
                     { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
                     { label: 'Phone', value: viewEmployee.phone || '-' },
                     { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
-                    { label: 'Gender', value: viewEmployee.gender ? viewEmployee.gender.charAt(0).toUpperCase() + viewEmployee.gender.slice(1) : '-' },
-                    { label: 'Employee Type', value: viewEmployee.employeeType ? viewEmployee.employeeType.charAt(0).toUpperCase() + viewEmployee.employeeType.slice(1) : '-' },
+                    { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
+                    { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
                     { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
                     { label: 'PAN Card', value: viewEmployee.panCard || '-' },
                     { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
                     {
                       label: 'Shift',
-                      value: viewEmployee.shift && viewEmployee.shift.trim()
-                        ? viewEmployee.shift.charAt(0).toUpperCase() + viewEmployee.shift.slice(1).toLowerCase()
+                      value: viewShift
+                        ? viewShift.charAt(0).toUpperCase() + viewShift.slice(1).toLowerCase()
                         : '-'
                     },
                   ].map((field) => (
@@ -4218,7 +4293,8 @@ export default function EmployeeManagement() {
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -4290,7 +4366,9 @@ export default function EmployeeManagement() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Departments</SelectItem>
-                    {departments.filter((dept) => Boolean(dept && dept.trim())).map((dept) => {
+                    {departments
+                      .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
+                      .map((dept) => {
                       const cleanDept = dept.trim();
                       return (
                         <SelectItem key={cleanDept} value={cleanDept}>

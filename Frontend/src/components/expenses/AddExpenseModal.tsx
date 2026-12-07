@@ -39,6 +39,9 @@ import {
   REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
   validateExpenseDocumentFile,
   isDummyExpenseDocumentName,
+  filterValidExpenseDocuments,
+  isForbiddenError,
+  isExpenseOwnedByUser,
 } from '@/services/expensesService';
 
 interface AddExpenseModalProps {
@@ -104,6 +107,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const [categoriesList, setCategoriesList] = useState<{ value: string; label: string }[]>(EXPENSE_CATEGORIES);
   const [existingDocuments, setExistingDocuments] = useState<ExpenseDocumentResponse[]>([]);
   const [existingDocCleared, setExistingDocCleared] = useState<boolean>(false);
+  const [docsApiRestricted, setDocsApiRestricted] = useState<boolean>(false);
   const [isCheckingExistingDocs, setIsCheckingExistingDocs] = useState<boolean>(false);
 
   // Pre-fill form when editing an existing expense record
@@ -180,16 +184,17 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           : (editExpense.amount !== undefined && editExpense.amount !== null ? String(editExpense.amount) : '')
       );
       const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
-      const prefillDocs: ExpenseDocumentResponse[] = Array.isArray(editExpense.documents)
-        ? editExpense.documents.filter(
-            (d: any) =>
-              d &&
-              (d.document_id || (d.document_name && !isDummyExpenseDocumentName(d.document_name, invNum)))
-          )
-        : [];
+      const prefillDocs = filterValidExpenseDocuments(editExpense.documents, invNum);
+      const prefillReceiptName =
+        prefillDocs[0]?.document_name ||
+        (typeof editExpense.receiptName === 'string' &&
+        !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
+          ? editExpense.receiptName.trim()
+          : '');
       setExistingDocuments(prefillDocs);
       setExistingDocCleared(false);
-      setBillFileName(prefillDocs[0]?.document_name || '');
+      setDocsApiRestricted(false);
+      setBillFileName(prefillReceiptName);
       setBillFile(null);
 
       // 6. Payment details
@@ -211,11 +216,30 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     }
   }, [isOpen, editExpense, categoriesList]);
 
-  // Verify with backend whether an existing expense in edit mode actually has an uploaded document
+  // Hydrate existing uploaded documents in edit mode once (without redundant re-verification or losing state on 403)
   useEffect(() => {
-    if (!isOpen || !editExpense?.id || editExpense.id > 1_000_000_000_000) {
+    if (!isOpen || !editExpense?.id) {
       setExistingDocuments([]);
+      setDocsApiRestricted(false);
       setIsCheckingExistingDocs(false);
+      return;
+    }
+
+    const numId = Number(editExpense.id);
+    if (!numId || numId > 1_000_000_000_000) {
+      setIsCheckingExistingDocs(false);
+      return;
+    }
+
+    const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
+    const prefilledValidDocs = filterValidExpenseDocuments(editExpense.documents, invNum);
+    if (prefilledValidDocs.length > 0) {
+      setExistingDocuments(prefilledValidDocs);
+      setDocsApiRestricted(false);
+      setIsCheckingExistingDocs(false);
+      if (prefilledValidDocs[0]?.document_name) {
+        setBillFileName((prev) => prev || prefilledValidDocs[0].document_name);
+      }
       return;
     }
 
@@ -223,30 +247,42 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     const verifyExistingDocs = async () => {
       setIsCheckingExistingDocs(true);
       try {
-        const docs = await expensesService.getExpenseDocuments(Number(editExpense.id), {
+        const docs = await expensesService.getExpenseDocuments(numId, {
           throwOnError: true,
         });
         if (!isMounted) return;
-        const validDocs = Array.isArray(docs)
-          ? docs.filter(
-              (d) =>
-                d &&
-                (Boolean(d.document_id) ||
-                  (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
-            )
-          : [];
+        const validDocs = filterValidExpenseDocuments(docs, invNum);
         setExistingDocuments(validDocs);
+        setDocsApiRestricted(false);
         if (validDocs.length > 0 && validDocs[0]?.document_name) {
-          setBillFileName((prev) => prev || validDocs[0].document_name);
+          setBillFileName((prev) => validDocs[0].document_name || prev);
         } else {
-          setBillFileName('');
+          setBillFileName((prev) =>
+            prev && !isDummyExpenseDocumentName(prev, invNum) ? prev : ''
+          );
         }
-      } catch (err) {
-        console.warn('Could not verify existing expense documents from backend:', err);
-        if (isMounted) {
-          setExistingDocuments([]);
-          setBillFileName('');
+      } catch (err: any) {
+        if (!isMounted) return;
+        if (isForbiddenError(err)) {
+          // Backend restricts GET /expenses/{id}/documents/ for this role (403 Forbidden).
+          // Attempt single-record GET /expenses/{id} metadata hydration without wiping cached attachment info.
+          try {
+            const detailed = await expensesService.getExpenseById(numId);
+            if (!isMounted) return;
+            const detailedDocs = filterValidExpenseDocuments((detailed as any)?.documents, invNum);
+            if (detailedDocs.length > 0) {
+              setExistingDocuments(detailedDocs);
+              setBillFileName((prev) => detailedDocs[0]?.document_name || prev);
+              setDocsApiRestricted(false);
+              return;
+            }
+          } catch {
+            // Preserve prefilled attachment state below
+          }
+          setDocsApiRestricted(true);
+          return;
         }
+        console.warn('Could not load existing expense documents from backend:', err);
       } finally {
         if (isMounted) setIsCheckingExistingDocs(false);
       }
@@ -426,14 +462,21 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     } else if (!editExpense) {
       errors.billFile = REQUIRED_EXPENSE_DOCUMENT_MESSAGE;
     } else {
+      const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
+      const hasPrefilledDoc = Boolean(
+        !existingDocCleared &&
+        (filterValidExpenseDocuments(editExpense.documents, invNum).length > 0 ||
+          (billFileName && !isDummyExpenseDocumentName(billFileName, invNum)))
+      );
+      const hasRestrictedServerDoc = Boolean(
+        !existingDocCleared &&
+        docsApiRestricted &&
+        editExpense.id &&
+        Number(editExpense.id) <= 1_000_000_000_000
+      );
       const hasConfirmedBackendDoc =
         !existingDocCleared &&
-        existingDocuments.some(
-          (d) =>
-            d &&
-            (Boolean(d.document_id) ||
-              (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
-        );
+        (existingDocuments.length > 0 || hasPrefilledDoc || hasRestrictedServerDoc);
       if (!hasConfirmedBackendDoc && !isCheckingExistingDocs) {
         errors.billFile = REQUIRED_EXPENSE_DOCUMENT_MESSAGE;
       }
@@ -458,6 +501,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     handleRemoveFile();
     setExistingDocuments([]);
     setExistingDocCleared(false);
+    setDocsApiRestricted(false);
     setPaymentMode('Personal Card (Reimbursement)');
     setPaymentDate('');
     setTransactionNumber('');
@@ -578,7 +622,28 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       const parsedAmount = parseFloat(amount) || 0;
       const numExpenseId = Number(editExpense.id);
 
-      // In edit mode (non-admin), verify a valid document exists on backend if no new file selected
+      // Enforce ownership check when explicit owner metadata belongs to another user
+      const explicitOwnerId =
+        editExpense.user_id ?? editExpense.created_by ?? editExpense.submitted_by;
+      if (
+        !isEditingAsAdmin &&
+        explicitOwnerId !== undefined &&
+        explicitOwnerId !== null &&
+        user?.id !== undefined &&
+        !isExpenseOwnedByUser(editExpense, user)
+      ) {
+        setIsSubmitting(false);
+        toast({
+          title: 'Permission Denied',
+          description: 'You are only authorized to edit your own pending expense requests.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      // In edit mode (non-admin), avoid unnecessary re-verification when document metadata is already loaded
+      // or when GET /expenses/{id}/documents/ is restricted by backend role policy (403 Forbidden).
+      const invNum = editExpense.invoiceNumber || editExpense.invoice_number;
       if (!isEditingAsAdmin && !billFile) {
         if (existingDocCleared) {
           setIsSubmitting(false);
@@ -591,42 +656,50 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           return;
         }
 
-        if (numExpenseId && numExpenseId <= 1_000_000_000_000) {
+        const hasKnownExistingDoc =
+          verifiedExistingDocs.length > 0 ||
+          filterValidExpenseDocuments(editExpense.documents, invNum).length > 0 ||
+          Boolean(billFileName && !isDummyExpenseDocumentName(billFileName, invNum));
+
+        if (
+          !hasKnownExistingDoc &&
+          !docsApiRestricted &&
+          numExpenseId &&
+          numExpenseId <= 1_000_000_000_000
+        ) {
           try {
             const backendDocs = await expensesService.getExpenseDocuments(numExpenseId, {
               throwOnError: true,
             });
-            verifiedExistingDocs = Array.isArray(backendDocs)
-              ? backendDocs.filter(
-                  (d) =>
-                    d &&
-                    (Boolean(d.document_id) ||
-                      (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
-                )
-              : [];
+            verifiedExistingDocs = filterValidExpenseDocuments(backendDocs, invNum);
             setExistingDocuments(verifiedExistingDocs);
+            if (verifiedExistingDocs.length === 0) {
+              setIsSubmitting(false);
+              setFormErrors((prev) => ({ ...prev, billFile: REQUIRED_EXPENSE_DOCUMENT_MESSAGE }));
+              toast({
+                title: 'Document Required',
+                description: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
+                variant: 'destructive',
+              });
+              return;
+            }
           } catch (docVerifyErr: any) {
-            setIsSubmitting(false);
-            toast({
-              title: 'Document Verification Failed',
-              description:
-                docVerifyErr?.message ||
-                'Unable to verify existing uploaded documents with the server. Please upload a receipt or try again.',
-              variant: 'destructive',
-            });
-            return;
+            if (isForbiddenError(docVerifyErr)) {
+              // Document listing endpoint is restricted for this role (403 Forbidden);
+              // preserve the existing server attachment and allow updating expense details.
+              setDocsApiRestricted(true);
+            } else {
+              setIsSubmitting(false);
+              toast({
+                title: 'Document Verification Failed',
+                description:
+                  docVerifyErr?.message ||
+                  'Unable to verify existing uploaded documents with the server. Please upload a receipt or try again.',
+                variant: 'destructive',
+              });
+              return;
+            }
           }
-        }
-
-        if (verifiedExistingDocs.length === 0) {
-          setIsSubmitting(false);
-          setFormErrors((prev) => ({ ...prev, billFile: REQUIRED_EXPENSE_DOCUMENT_MESSAGE }));
-          toast({
-            title: 'Document Required',
-            description: REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
-            variant: 'destructive',
-          });
-          return;
         }
       }
 
@@ -734,11 +807,25 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
           : updatedApiRecord.expense_date)
         : formattedDate;
 
-      const finalEditDocs = uploadedEditDoc ? [uploadedEditDoc] : verifiedExistingDocs;
+      const prefilledDocsToPreserve = !existingDocCleared
+        ? filterValidExpenseDocuments(editExpense.documents, invNum)
+        : [];
+      const preservedDocs =
+        verifiedExistingDocs.length > 0 ? verifiedExistingDocs : prefilledDocsToPreserve;
+      const preservedReceiptName = !existingDocCleared
+        ? (billFileName && !isDummyExpenseDocumentName(billFileName, invNum)
+            ? billFileName
+            : editExpense.receiptName && !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
+              ? editExpense.receiptName
+              : undefined)
+        : undefined;
+
+      const finalEditDocs = uploadedEditDoc ? [uploadedEditDoc] : preservedDocs;
       const resolvedEditReceiptName =
         uploadedEditDoc?.document_name ||
         billFile?.name ||
         verifiedExistingDocs[0]?.document_name ||
+        preservedReceiptName ||
         undefined;
 
       const updatedExpenseRecord = {
@@ -925,6 +1012,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       createdAt: new Date().toISOString(),
       user_id: user?.id,
       employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
+      employeeId: (user as any)?.employee_id || (user as any)?.employeeId || (user?.id ? String(user.id) : undefined),
       submittedBy: {
         id: user?.id,
         user_id: user?.id,
@@ -1085,9 +1173,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                           setFormErrors((prev) => ({ ...prev, subCategory: '' }));
                         }
                       }}
-                      className={`w-full h-[44px] px-3.5 border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${
-                        formErrors.subCategory ? 'border-rose-500' : ''
-                      }`}
+                      className={`w-full h-[44px] px-3.5 border border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.subCategory ? 'border-rose-500' : ''
+                        }`}
                     />
                     {formErrors.subCategory && (
                       <p className="text-xs font-semibold text-rose-500">{formErrors.subCategory}</p>
@@ -1265,13 +1352,12 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                   </Label>
 
                   <div
-                    className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${
-                      formErrors.billFile
+                    className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${formErrors.billFile
                         ? 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
                         : isEditingAsAdmin
                           ? 'border-black dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
                           : 'border-black dark:border-slate-700 bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
-                    }`}
+                      }`}
                   >
                     <input
                       ref={fileInputRef}
@@ -1283,7 +1369,34 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                       className="hidden"
                     />
 
-                    {!billFileName ? (
+                    {!billFileName && editExpense && docsApiRestricted && !existingDocCleared ? (
+                      <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[12px] p-3 max-w-md mx-auto">
+                        <div className="flex items-center gap-2.5 min-w-0 text-left">
+                          <FileCheck className="w-5 h-5 text-emerald-600 shrink-0" />
+                          <span className="font-bold text-xs sm:text-sm text-black dark:text-white truncate">
+                            Existing receipt attached on server
+                          </span>
+                        </div>
+                        {!isEditingAsAdmin && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <label
+                              htmlFor="modalBillUploadInput"
+                              className="text-xs font-bold text-[#4545E9] hover:underline cursor-pointer"
+                            >
+                              Replace
+                            </label>
+                            <button
+                              type="button"
+                              onClick={handleRemoveFile}
+                              className="p-1 rounded-full hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-500 hover:text-rose-500 transition-colors"
+                              title="Remove existing receipt"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : !billFileName ? (
                       <div className="flex flex-col items-center justify-center gap-1.5 py-1">
                         <div className="w-10 h-10 rounded-full bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-[#4545E9]">
                           <Upload className="w-5 h-5 stroke-[2]" />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { normalizeRole } from '@/utils/navigation';
@@ -11,6 +11,7 @@ import {
   sanitizeStoredExpenseRecords,
   isExpenseOwnedByUser,
   mergeApiExpensesWithStorage,
+  sortAndDedupeExpenses,
   getDeletedExpenseIds,
   recordDeletedExpenseId,
   canApproveOrRejectExpense,
@@ -19,6 +20,11 @@ import {
   verifyExpenseHasSupportingDocument,
   resolveExpenseDocumentForPreview,
   canViewExpenseDocuments,
+  EmployeeDirectoryEntry,
+  isPlaceholderEmployeeName,
+  buildEmployeeDirectoryMap,
+  hasEmployeeDirectoryMatch,
+  resolveExpenseEmployeeDetails,
 } from '@/services/expensesService';
 import { apiService } from '@/lib/api';
 import { AddExpenseModal } from '@/components/expenses/AddExpenseModal';
@@ -41,6 +47,8 @@ import {
   Loader2,
   ExternalLink,
   Download,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -83,6 +91,7 @@ import {
   getTodayYMD,
   getPastMonthsYMD,
 } from '@/constants/expenseConstants';
+import { getPaginationPageRange } from '@/pages/expenses/ExpensesPage';
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 
@@ -119,9 +128,10 @@ export default function EmployeeExpensesPage() {
   const isEmployeeRoleHidden = ['hr', 'manager', 'tl', 'team_lead', 'teamlead', 'employee', 'staff'].includes(userRole);
   const showEmployeeColumn = !isEmployeeRoleHidden;
   const [activeTab, setActiveTab] = useState<'my' | 'approval'>('my');
+  const [approvalSubTab, setApprovalSubTab] = useState<'pending' | 'decisions'>('pending');
   const [processingApprovalId, setProcessingApprovalId] = useState<number | null>(null);
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
-  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+  const pendingItemsPerPage = 5;
   const [approvalDocsByExpenseId, setApprovalDocsByExpenseId] = useState<Record<number, ExpenseDocumentResponse[]>>({});
   const [approvalDocStatusByExpenseId, setApprovalDocStatusByExpenseId] = useState<Record<number, 'loading' | 'loaded' | 'error'>>({});
   const fetchedApprovalDocIdsRef = useRef<Set<number>>(new Set());
@@ -195,17 +205,92 @@ export default function EmployeeExpensesPage() {
   };
 
   // Full expenses list stored in shared storage key
-  const [allExpenses, setAllExpenses] = useState<ExpenseItem[]>(getStoredExpenses);
+  const [allExpenses, setAllExpenses] = useState<ExpenseItem[]>(() => sortAndDedupeExpenses(getStoredExpenses()));
+  const [employeesMap, setEmployeesMap] = useState<Record<string, EmployeeDirectoryEntry>>({});
+  const employeesMapRef = useRef<Record<string, EmployeeDirectoryEntry>>({});
+  const fetchedEmployeeLookupIdsRef = useRef<Set<string>>(new Set());
+  const expensesSerializedRef = useRef<string>('');
+  const suppressStorageBroadcastRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
 
-  // Sync to shared localStorage whenever expenses update
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    employeesMapRef.current = employeesMap;
+  }, [employeesMap]);
+
+  // Sync to shared localStorage whenever expenses update (deduped & guarded against event loops)
   useEffect(() => {
     try {
-      localStorage.setItem(EXPENSES_STORAGE_KEY, JSON.stringify(allExpenses));
-      window.dispatchEvent(new Event('staffly_expenses_updated'));
+      const serialized = JSON.stringify(allExpenses);
+      if (serialized === expensesSerializedRef.current) {
+        suppressStorageBroadcastRef.current = false;
+        return;
+      }
+      expensesSerializedRef.current = serialized;
+      localStorage.setItem(EXPENSES_STORAGE_KEY, serialized);
+      if (suppressStorageBroadcastRef.current) {
+        suppressStorageBroadcastRef.current = false;
+        return;
+      }
+      window.dispatchEvent(
+        new CustomEvent('staffly_expenses_updated', { detail: { source: 'EmployeeExpensesPage' } })
+      );
     } catch (err) {
+      suppressStorageBroadcastRef.current = false;
       console.error('Failed to save expenses to localStorage:', err);
     }
   }, [allExpenses]);
+
+  // Listen for cross-tab/modal storage updates so newly submitted employee expenses appear in HR view
+  useEffect(() => {
+    const syncFromSharedStorage = () => {
+      try {
+        const raw = localStorage.getItem(EXPENSES_STORAGE_KEY);
+        if (!raw || raw === expensesSerializedRef.current) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        const deletedIds = getDeletedExpenseIds();
+        const { sanitized } = sanitizeStoredExpenseRecords<ExpenseItem>(parsed);
+        const filtered = sanitized.filter((item) => {
+          if (!item) return false;
+          const numericId = Number(item.id ?? (item as any).expense_id);
+          return Number.isNaN(numericId) || !deletedIds.has(numericId);
+        });
+        const sorted = sortAndDedupeExpenses(filtered);
+        const nextSerialized = JSON.stringify(sorted);
+        if (nextSerialized === expensesSerializedRef.current) return;
+        suppressStorageBroadcastRef.current = true;
+        setAllExpenses(sorted);
+      } catch (err) {
+        console.debug('Storage sync info:', err);
+      }
+    };
+
+    const handleCustomExpenseUpdate = (evt: Event) => {
+      const customEvt = evt as CustomEvent<{ source?: string }>;
+      if (customEvt?.detail?.source === 'EmployeeExpensesPage') return;
+      syncFromSharedStorage();
+    };
+
+    const handleStorageEvent = (evt: StorageEvent) => {
+      if (evt.key === EXPENSES_STORAGE_KEY || evt.key === null) {
+        syncFromSharedStorage();
+      }
+    };
+
+    window.addEventListener('staffly_expenses_updated', handleCustomExpenseUpdate);
+    window.addEventListener('storage', handleStorageEvent);
+    return () => {
+      window.removeEventListener('staffly_expenses_updated', handleCustomExpenseUpdate);
+      window.removeEventListener('storage', handleStorageEvent);
+    };
+  }, []);
 
   // Enriched employee code for the logged-in user (helps match cached Admin/HR records carrying EMP-codes)
   const [resolvedUserEmployeeCode, setResolvedUserEmployeeCode] = useState<string>('');
@@ -245,141 +330,352 @@ export default function EmployeeExpensesPage() {
     };
   }, [user, resolvedUserEmployeeCode]);
 
-  // Fetch expenses from Backend API on mount / user change
+  // Fetch company employee directory for HR approver to resolve real requester names (First + Last Name)
   useEffect(() => {
-    if (!effectiveUser) return;
+    if (!isHrApprover) return;
     let isMounted = true;
 
-    const fetchApiExpenses = async () => {
+    const extractEmployeeArray = (raw: unknown): unknown[] => {
+      if (Array.isArray(raw)) return raw;
+      if (raw && typeof raw === 'object') {
+        const obj = raw as Record<string, unknown>;
+        if (Array.isArray(obj.employees)) return obj.employees;
+        if (Array.isArray(obj.data)) return obj.data;
+      }
+      return [];
+    };
+
+    const fetchEmployeesDirectory = async () => {
+      let data: unknown[] = [];
       try {
-        const res = await expensesService.getAllExpenses({ limit: 100 });
-        if (!isMounted) return;
-        const deletedIds = getDeletedExpenseIds();
-        const apiCount = Array.isArray(res?.expenses) ? res.expenses.length : 0;
+        data = extractEmployeeArray(await apiService.getEmployees({ is_active: 'all' }));
+      } catch (err) {
+        console.debug('HR employee directory fetch (all) info:', err);
+      }
 
-        // When backend returns 403 Forbidden for employee/non-admin roles, preserve existing cached records
-        if (res?.restricted) {
-          let mergedCount = 0;
-          setAllExpenses((prev) => {
-            const next = mergeApiExpensesWithStorage([], prev, {
-              deletedIds,
-              isRestricted: true,
-            });
-            mergedCount = next.length;
-            return next;
-          });
-          setApiDiagnostics({
-            apiStatus: res.statusCode ?? 403,
-            restricted: true,
-            apiCount: 0,
-            mergedCount,
-          });
-          return;
+      if (data.length === 0) {
+        try {
+          data = extractEmployeeArray(await apiService.getEmployees());
+        } catch (err) {
+          console.debug('HR employee directory fallback fetch info:', err);
         }
+      }
 
-        if (res && Array.isArray(res.expenses)) {
-          const mapped: ExpenseItem[] = res.expenses.map((e: ExpenseOut) => {
-            const d = new Date(e.expense_date);
-            const formattedDate = !isNaN(d.getTime())
-              ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-              : e.expense_date;
-            let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
-            const st = (e.status || '').toLowerCase();
-            if (st === 'approved') statusCapitalized = 'Approved';
-            else if (st === 'rejected') statusCapitalized = 'Rejected';
-
-            const ownerId = e.user_id ?? e.created_by ?? e.submitted_by ?? e.userId;
-            const ownerEmployeeId = e.employee_id ?? e.employeeId ?? undefined;
-            const ownerMatchesUser = isExpenseOwnedByUser(e, effectiveUser);
-            const resolvedOwnerName =
-              e.employee_name ||
-              e.user_name ||
-              (ownerMatchesUser ? effectiveUser?.name : undefined) ||
-              (ownerId ? `Employee #${ownerId}` : 'Staff Member');
-            const resolvedOwnerEmail =
-              e.employee_email ||
-              e.user_email ||
-              (ownerMatchesUser ? effectiveUser?.email : undefined);
-
-            const numericExpenseId = Number(e.expense_id ?? (e as any).id);
-            const currentSlug = localStorage.getItem('company_slug') || undefined;
-
-            return {
-              id: numericExpenseId,
-              expense_id: numericExpenseId,
-              companySlug: currentSlug,
-              user_id: e.user_id,
-              employee_id: ownerEmployeeId,
-              created_by: e.created_by,
-              submitted_by: e.submitted_by,
-              employee: resolvedOwnerName,
-              category: (e.category || 'miscellaneous') as any,
-              description: e.description || '',
-              amount: typeof e.amount === 'string' ? parseFloat(e.amount) || 0 : (e.amount || 0),
-              date: formattedDate,
-              expenseDate: e.expense_date,
-              createdAt: e.created_at || e.expense_date,
-              status: statusCapitalized,
-              paymentMethod: e.payment_mode || 'UPI',
-              receiptName: undefined,
-              subCategory: e.sub_category,
-              vendorName: e.client_name || undefined,
-              costCenter: e.cost_center || undefined,
-              projectClient: e.project_name || undefined,
-              submittedBy: {
-                id: ownerId ?? ownerEmployeeId,
-                user_id: e.user_id,
-                employee_id: ownerEmployeeId,
-                name: resolvedOwnerName,
-                email: resolvedOwnerEmail,
-                role: e.employee_role || e.role || (ownerMatchesUser ? effectiveUser?.role : undefined),
-              }
-            } as any;
-          });
-
-          let mergedCount = 0;
-          setAllExpenses((prev) => {
-            let currentStored: ExpenseItem[] = [];
-            try {
-              const raw = localStorage.getItem(EXPENSES_STORAGE_KEY);
-              if (raw) {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed)) currentStored = parsed;
-              }
-            } catch {
-              currentStored = [];
-            }
-            const baseLocal = currentStored.length > 0 ? currentStored : prev;
-            const next = mergeApiExpensesWithStorage(mapped, baseLocal, {
-              deletedIds,
-              isRestricted: false,
-            });
-            mergedCount = next.length;
-            return next;
-          });
-
-          setApiDiagnostics({
-            apiStatus: res.statusCode ?? 200,
-            restricted: false,
-            apiCount,
-            mergedCount,
-          });
-        }
-      } catch (err: any) {
-        if (import.meta.env.DEV) {
-          console.debug('[EmployeeExpenses] API fetch error:', {
-            status: err?.status,
-            role: userRole,
-          });
+      if (data.length > 0 && isMounted) {
+        const map = buildEmployeeDirectoryMap(data);
+        if (Object.keys(map).length > 0) {
+          setEmployeesMap((prev) => ({ ...prev, ...map }));
         }
       }
     };
-    fetchApiExpenses();
 
+    fetchEmployeesDirectory();
     return () => {
       isMounted = false;
     };
+  }, [isHrApprover]);
+
+  // Enrich cached, placeholder ("Employee #ID"), or stale mismatched expense records whenever directory data arrives
+  useEffect(() => {
+    if (!isHrApprover) return;
+
+    setAllExpenses((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        if (!item) return item;
+        const itemMeta = item as unknown as Record<string, unknown>;
+        const submittedBy =
+          itemMeta.submittedBy && typeof itemMeta.submittedBy === 'object'
+            ? (itemMeta.submittedBy as Record<string, unknown>)
+            : undefined;
+        const hasAuthoritativeMatch = hasEmployeeDirectoryMatch(employeesMap, {
+          userId: itemMeta.user_id ?? itemMeta.created_by ?? itemMeta.submitted_by ?? submittedBy?.user_id,
+          employeeCode: item.employeeId ?? itemMeta.employee_id ?? submittedBy?.employee_id,
+          recordId: submittedBy?.id,
+          email: itemMeta.employee_email ?? itemMeta.user_email ?? submittedBy?.email,
+        });
+        const resolved = resolveExpenseEmployeeDetails(item, employeesMap, effectiveUser);
+        const currentIsPlaceholder = isPlaceholderEmployeeName(item.employee);
+        const nextHasRealName = !isPlaceholderEmployeeName(resolved.name);
+        const nextEmployeeName =
+          (currentIsPlaceholder && nextHasRealName) || (hasAuthoritativeMatch && nextHasRealName)
+            ? resolved.name
+            : item.employee || resolved.name;
+        const nextEmployeeId = item.employeeId || resolved.employeeCode;
+        const nextRole =
+          item.role || (resolved.role ? String(resolved.role).toUpperCase() : undefined);
+        const nextDepartment = item.department || resolved.department;
+
+        if (
+          nextEmployeeName !== item.employee ||
+          nextEmployeeId !== item.employeeId ||
+          nextRole !== item.role ||
+          nextDepartment !== item.department
+        ) {
+          changed = true;
+          return {
+            ...item,
+            employee: nextEmployeeName,
+            ...(nextEmployeeId ? { employeeId: nextEmployeeId } : {}),
+            ...(nextRole ? { role: nextRole } : {}),
+            ...(nextDepartment ? { department: nextDepartment } : {}),
+            ...(submittedBy && nextHasRealName
+              ? { submittedBy: { ...submittedBy, name: nextEmployeeName } }
+              : {}),
+          };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+
+    // Fallback individual lookup for any remaining placeholder names (e.g., Employee #4)
+    const missingLookups = new Map<string, { lookupId: string; expenseId?: number }>();
+    allExpenses.forEach((item) => {
+      if (!item || !isPlaceholderEmployeeName(item.employee)) return;
+      const itemMeta = item as unknown as Record<string, unknown>;
+      const submittedBy =
+        itemMeta.submittedBy && typeof itemMeta.submittedBy === 'object'
+          ? (itemMeta.submittedBy as Record<string, unknown>)
+          : undefined;
+      const placeholderMatch =
+        typeof item.employee === 'string' ? item.employee.trim().match(/^employee\s*#?(\d+)$/i) : null;
+      const userCandidate =
+        itemMeta.user_id ??
+        itemMeta.created_by ??
+        itemMeta.submitted_by ??
+        submittedBy?.user_id ??
+        placeholderMatch?.[1];
+      const codeCandidate = item.employeeId ?? itemMeta.employee_id ?? submittedBy?.employee_id;
+      const candidateId = userCandidate ?? submittedBy?.id ?? codeCandidate;
+      const lookupId = candidateId !== undefined && candidateId !== null ? String(candidateId).trim() : '';
+      if (
+        !lookupId ||
+        hasEmployeeDirectoryMatch(employeesMap, {
+          userId: userCandidate,
+          employeeCode: codeCandidate,
+          recordId: submittedBy?.id,
+          email: itemMeta.employee_email ?? itemMeta.user_email ?? submittedBy?.email,
+        }) ||
+        fetchedEmployeeLookupIdsRef.current.has(lookupId)
+      ) {
+        return;
+      }
+
+      const backendExpId = resolveBackendExpenseId(item) ?? undefined;
+      missingLookups.set(lookupId, { lookupId, expenseId: backendExpId });
+    });
+
+    if (missingLookups.size === 0) return;
+
+    missingLookups.forEach(({ lookupId }) => fetchedEmployeeLookupIdsRef.current.add(lookupId));
+    let active = true;
+
+    Promise.allSettled(
+      Array.from(missingLookups.values()).map(async ({ lookupId, expenseId }) => {
+        try {
+          const empData = await apiService.getEmployeeById(lookupId);
+          if (empData && typeof empData === 'object') {
+            const empObj = empData as Record<string, unknown>;
+            const hasExplicitUserId = empObj.user_id !== undefined || empObj.userId !== undefined;
+            const normalizedEmp = hasExplicitUserId
+              ? empObj
+              : { ...empObj, id: empObj.id ?? lookupId };
+            const built = buildEmployeeDirectoryMap([normalizedEmp]);
+            if (Object.keys(built).length > 0) {
+              return built;
+            }
+          }
+        } catch {
+          // Continue to detail endpoint fallback
+        }
+
+        if (expenseId) {
+          try {
+            const detailed = await expensesService.getExpenseById(expenseId);
+            if (detailed) {
+              const resolvedFromDetail = resolveExpenseEmployeeDetails(detailed, {}, effectiveUser);
+              if (!isPlaceholderEmployeeName(resolvedFromDetail.name)) {
+                return {
+                  [`u:${lookupId}`]: {
+                    ...resolvedFromDetail,
+                    userId: resolvedFromDetail.userId ?? lookupId,
+                  },
+                };
+              }
+            }
+          } catch {
+            // Ignore detail fallback failure
+          }
+        }
+        return null;
+      })
+    ).then((results) => {
+      if (!active) return;
+      const updates: Record<string, EmployeeDirectoryEntry> = {};
+      results.forEach((res) => {
+        if (res.status === 'fulfilled' && res.value) {
+          Object.assign(updates, res.value);
+        }
+      });
+      if (Object.keys(updates).length > 0) {
+        setEmployeesMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [isHrApprover, allExpenses, employeesMap, effectiveUser]);
+
+  // Fetch expenses from Backend API (reused on mount, HR Approval tab activation, and focus sync)
+  const refreshExpensesFromApi = useCallback(async () => {
+    if (!effectiveUser) return;
+    try {
+      const res = await expensesService.getAllExpenses({ limit: 100 });
+      if (!isMountedRef.current) return;
+      const deletedIds = getDeletedExpenseIds();
+      const apiCount = Array.isArray(res?.expenses) ? res.expenses.length : 0;
+
+      // When backend returns 403 Forbidden for employee/non-admin roles, preserve existing cached records
+      if (res?.restricted) {
+        let mergedCount = 0;
+        setAllExpenses((prev) => {
+          const next = sortAndDedupeExpenses(
+            mergeApiExpensesWithStorage([], prev, {
+              deletedIds,
+              isRestricted: true,
+            })
+          );
+          mergedCount = next.length;
+          return next;
+        });
+        setApiDiagnostics({
+          apiStatus: res.statusCode ?? 403,
+          restricted: true,
+          apiCount: 0,
+          mergedCount,
+        });
+        return;
+      }
+
+      if (res && Array.isArray(res.expenses)) {
+        const mapped: ExpenseItem[] = res.expenses.map((e: ExpenseOut) => {
+          const d = new Date(e.expense_date);
+          const formattedDate = !isNaN(d.getTime())
+            ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+            : e.expense_date;
+          let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
+          const st = (e.status || '').toLowerCase();
+          if (st === 'approved') statusCapitalized = 'Approved';
+          else if (st === 'rejected') statusCapitalized = 'Rejected';
+
+          const ownerId = e.user_id ?? e.created_by ?? e.submitted_by ?? e.userId;
+          const ownerEmployeeId = e.employee_id ?? e.employeeId ?? undefined;
+          const resolved = resolveExpenseEmployeeDetails(e, employeesMapRef.current, effectiveUser);
+          const resolvedCode = resolved.employeeCode ?? (ownerEmployeeId ? String(ownerEmployeeId) : undefined);
+
+          const numericExpenseId = Number(e.expense_id ?? (e as any).id);
+          const currentSlug = localStorage.getItem('company_slug') || undefined;
+
+          return {
+            id: numericExpenseId,
+            expense_id: numericExpenseId,
+            companySlug: currentSlug,
+            user_id: e.user_id ?? resolved.userId,
+            employee_id: ownerEmployeeId ?? resolvedCode,
+            employeeId: resolvedCode ?? (ownerId !== undefined && ownerId !== null ? String(ownerId) : undefined),
+            created_by: e.created_by,
+            submitted_by: e.submitted_by,
+            employee: resolved.name,
+            role: resolved.role ? String(resolved.role).toUpperCase() : undefined,
+            department: resolved.department || undefined,
+            category: (e.category || 'miscellaneous') as any,
+            description: e.description || '',
+            amount: typeof e.amount === 'string' ? parseFloat(e.amount) || 0 : (e.amount || 0),
+            date: formattedDate,
+            expenseDate: e.expense_date,
+            createdAt: e.created_at || e.expense_date,
+            status: statusCapitalized,
+            paymentMethod: e.payment_mode || 'UPI',
+            receiptName: undefined,
+            subCategory: e.sub_category,
+            vendorName: e.client_name || undefined,
+            costCenter: e.cost_center || undefined,
+            projectClient: e.project_name || undefined,
+            submittedBy: {
+              id: ownerId ?? ownerEmployeeId ?? resolvedCode,
+              user_id: e.user_id ?? resolved.userId,
+              employee_id: ownerEmployeeId ?? resolvedCode,
+              name: !isPlaceholderEmployeeName(resolved.name) ? resolved.name : undefined,
+              email: resolved.email,
+              role: resolved.role,
+            }
+          } as any;
+        });
+
+        let mergedCount = 0;
+        setAllExpenses((prev) => {
+          let currentStored: ExpenseItem[] = [];
+          try {
+            const raw = localStorage.getItem(EXPENSES_STORAGE_KEY);
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              if (Array.isArray(parsed)) currentStored = parsed;
+            }
+          } catch {
+            currentStored = [];
+          }
+          const baseLocal = currentStored.length > 0 ? currentStored : prev;
+          const next = sortAndDedupeExpenses(
+            mergeApiExpensesWithStorage(mapped, baseLocal, {
+              deletedIds,
+              isRestricted: false,
+            })
+          );
+          mergedCount = next.length;
+          return next;
+        });
+
+        setApiDiagnostics({
+          apiStatus: res.statusCode ?? 200,
+          restricted: false,
+          apiCount,
+          mergedCount,
+        });
+      }
+    } catch (err: any) {
+      if (import.meta.env.DEV) {
+        console.debug('[EmployeeExpenses] API fetch error:', {
+          status: err?.status,
+          role: userRole,
+        });
+      }
+    }
   }, [effectiveUser, userRole]);
+
+  useEffect(() => {
+    if (!effectiveUser) return;
+    refreshExpensesFromApi();
+  }, [effectiveUser, refreshExpensesFromApi]);
+
+  // Auto-refresh HR Expense Approval queue when opening the tab or returning focus to the page
+  useEffect(() => {
+    if (!isHrApprover || activeTab !== 'approval' || !effectiveUser) return;
+    refreshExpensesFromApi();
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshExpensesFromApi();
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [isHrApprover, activeTab, effectiveUser, refreshExpensesFromApi]);
 
   // Logged in user identifiers (kept non-empty for UI/form metadata)
   const currentUserName = effectiveUser?.name?.trim() || '';
@@ -421,6 +717,7 @@ export default function EmployeeExpensesPage() {
 
     setAppliedCustomFromDate(customFromDate);
     setAppliedCustomToDate(customToDate);
+    setTransactionsCurrentPage(1);
   };
 
   // Fetch dynamic categories from GET /{company_slug}/expenses/categories
@@ -596,8 +893,9 @@ export default function EmployeeExpensesPage() {
           }
         }
 
-        let resolvedReceiptName: string | undefined = undefined;
-        let resolvedDocuments: ExpenseDocumentResponse[] = [];
+        let resolvedReceiptName: string | undefined = expense.receiptName;
+        let resolvedDocuments: ExpenseDocumentResponse[] =
+          Array.isArray(expense.documents) ? expense.documents : [];
         try {
           const docs = await expensesService.getExpenseDocuments(detailed.expense_id);
           if (Array.isArray(docs) && docs.length > 0) {
@@ -607,7 +905,7 @@ export default function EmployeeExpensesPage() {
             }
           }
         } catch {
-          // ignore doc lookup failure
+          // ignore doc lookup failure and keep existing metadata
         }
 
         setViewExpense((prev) => ({
@@ -620,8 +918,8 @@ export default function EmployeeExpensesPage() {
           date: formattedDate,
           status: statusCapitalized,
           paymentMethod: detailed.payment_mode || prev?.paymentMethod || expense.paymentMethod || 'UPI',
-          receiptName: resolvedReceiptName,
-          documents: resolvedDocuments,
+          receiptName: resolvedReceiptName || prev?.receiptName,
+          documents: resolvedDocuments.length > 0 ? resolvedDocuments : prev?.documents,
           subCategory: detailed.sub_category || prev?.subCategory || expense.subCategory,
           vendorName: resolvedVendorName,
           costCenter: detailed.cost_center || prev?.costCenter || expense.costCenter,
@@ -688,6 +986,58 @@ export default function EmployeeExpensesPage() {
     return matchesSearch && matchesCategory && matchesStatus && matchesDate;
   });
 
+  // Expense Transactions Pagination (maximum 5 records per page)
+  const [transactionsCurrentPage, setTransactionsCurrentPage] = useState(1);
+  const transactionsItemsPerPage = 5;
+
+  const transactionsTotalPages = Math.ceil(filteredUserExpenses.length / transactionsItemsPerPage) || 1;
+  const safeTransactionsPage = Math.min(Math.max(1, transactionsCurrentPage), transactionsTotalPages);
+  const transactionsStartIndex = (safeTransactionsPage - 1) * transactionsItemsPerPage;
+  const paginatedUserExpenses = filteredUserExpenses.slice(
+    transactionsStartIndex,
+    transactionsStartIndex + transactionsItemsPerPage
+  );
+
+  const transactionsVisiblePages = useMemo<(number | '...')[]>(() => {
+    if (transactionsTotalPages <= 7) {
+      return Array.from({ length: transactionsTotalPages }, (_, index) => index + 1);
+    }
+    const pages: (number | '...')[] = [1];
+    if (safeTransactionsPage > 3) {
+      pages.push('...');
+    }
+    const start = Math.max(2, safeTransactionsPage - 1);
+    const end = Math.min(transactionsTotalPages - 1, safeTransactionsPage + 1);
+    for (let i = start; i <= end; i++) {
+      pages.push(i);
+    }
+    if (safeTransactionsPage < transactionsTotalPages - 2) {
+      pages.push('...');
+    }
+    pages.push(transactionsTotalPages);
+    return pages;
+  }, [transactionsTotalPages, safeTransactionsPage]);
+
+  // Reset pagination to page 1 when expense data changes or filters are applied
+  useEffect(() => {
+    setTransactionsCurrentPage(1);
+  }, [
+    searchQuery,
+    selectedCategory,
+    selectedStatus,
+    dateFilterOption,
+    appliedCustomFromDate,
+    appliedCustomToDate,
+    allExpenses,
+  ]);
+
+  // Handle page boundaries cleanly if records are deleted or filtered out
+  useEffect(() => {
+    if (transactionsCurrentPage > transactionsTotalPages) {
+      setTransactionsCurrentPage(Math.max(1, transactionsTotalPages));
+    }
+  }, [transactionsTotalPages, transactionsCurrentPage]);
+
   // Non-sensitive diagnostic visibility trace (only detailed in DEV mode)
   useEffect(() => {
     if (!effectiveUser || !import.meta.env.DEV) return;
@@ -737,31 +1087,46 @@ export default function EmployeeExpensesPage() {
     return false;
   };
 
-  const currentCompanySlug = typeof localStorage !== 'undefined' ? localStorage.getItem('company_slug') || '' : '';
+  const currentCompanySlug =
+    typeof localStorage !== 'undefined' ? (localStorage.getItem('company_slug') || '').trim().toLowerCase() : '';
   const pendingApprovalRequests = isHrApprover
-    ? allExpenses.filter((item) => {
+    ? sortAndDedupeExpenses(
+      allExpenses.filter((item) => {
         if (!item) return false;
-        const itemSlug = (item as any).companySlug;
+        const itemSlug = typeof (item as any).companySlug === 'string' ? (item as any).companySlug.trim().toLowerCase() : '';
         if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
         if (isRestrictedFromHrApproval(item, effectiveUser)) return false;
         return (item.status || '').toLowerCase() === 'pending';
       })
+    )
     : [];
   const pendingTotalPages = Math.ceil(pendingApprovalRequests.length / pendingItemsPerPage) || 1;
+  const safePendingPage = Math.min(Math.max(1, pendingCurrentPage), pendingTotalPages);
+  const pendingStartIndex = (safePendingPage - 1) * pendingItemsPerPage;
   const paginatedPendingRequests = pendingApprovalRequests.slice(
-    (pendingCurrentPage - 1) * pendingItemsPerPage,
-    pendingCurrentPage * pendingItemsPerPage
+    pendingStartIndex,
+    pendingStartIndex + pendingItemsPerPage
+  );
+  const pendingVisiblePages = useMemo<(number | '...')[]>(
+    () => getPaginationPageRange(pendingTotalPages, safePendingPage),
+    [pendingTotalPages, safePendingPage]
   );
   const recentDecisionExpenses = isHrApprover
-    ? allExpenses.filter((item) => {
+    ? sortAndDedupeExpenses(
+      allExpenses.filter((item) => {
         if (!item) return false;
-        const itemSlug = (item as any).companySlug;
+        const itemSlug = typeof (item as any).companySlug === 'string' ? (item as any).companySlug.trim().toLowerCase() : '';
         if (itemSlug && currentCompanySlug && itemSlug !== currentCompanySlug) return false;
         if (isRestrictedFromHrApproval(item, effectiveUser)) return false;
         const st = (item.status || '').toLowerCase();
         return st === 'approved' || st === 'rejected';
       })
+    )
     : [];
+
+  useEffect(() => {
+    setPendingCurrentPage(1);
+  }, [pendingApprovalRequests.length]);
 
   useEffect(() => {
     if (pendingCurrentPage > pendingTotalPages) {
@@ -1233,11 +1598,10 @@ export default function EmployeeExpensesPage() {
           <button
             type="button"
             onClick={() => setActiveTab('my')}
-            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${
-              activeTab === 'my'
-                ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
-                : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
-            }`}
+            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${activeTab === 'my'
+              ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+              : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+              }`}
           >
             <Wallet className={`w-4 h-4 stroke-[2] ${activeTab === 'my' ? 'text-white' : ''}`} />
             <span>My Expenses</span>
@@ -1246,11 +1610,10 @@ export default function EmployeeExpensesPage() {
           <button
             type="button"
             onClick={() => setActiveTab('approval')}
-            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${
-              activeTab === 'approval'
-                ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
-                : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
-            }`}
+            className={`flex-1 h-[38px] min-w-[100px] flex items-center justify-center gap-2 rounded-[16px] font-semibold text-[14px] md:text-[15px] transition-all duration-200 cursor-pointer select-none border box-border ${activeTab === 'approval'
+              ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+              : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+              }`}
           >
             <ShieldCheck className={`w-4 h-4 stroke-[2] ${activeTab === 'approval' ? 'text-white' : ''}`} />
             <span>Expense Approval</span>
@@ -1265,454 +1628,600 @@ export default function EmployeeExpensesPage() {
 
       {/* 2. TAB CONTENT AREA - MY EXPENSES */}
       {(!isHrApprover || activeTab === 'my') && (
-      <div className="bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[28px] md:rounded-[30px] p-6 md:p-8 shadow-none space-y-6">
-        {/* Section Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="text-2xl md:text-3xl font-bold text-black dark:text-white tracking-tight">
-              Expense Transactions
-            </h2>
-            <p className="text-sm font-semibold text-gray-600 dark:text-gray-400 mt-1">
-              View and manage your expense records
-            </p>
-          </div>
-        </div>
-
-        {/* SEARCH AND FILTER AREA */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 pt-2">
-          {/* Search Input */}
-          <div className="relative">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-            <input
-              type="text"
-              placeholder="Search expenses..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full h-[46px] pl-10 pr-4 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-            />
+        <div className="bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[28px] md:rounded-[30px] p-6 md:p-8 shadow-none space-y-6">
+          {/* Section Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-2xl md:text-3xl font-bold text-black dark:text-white tracking-tight">
+                Expense Transactions
+              </h2>
+              <p className="text-sm font-semibold text-gray-600 dark:text-gray-400 mt-1">
+                View and manage your expense records
+              </p>
+            </div>
           </div>
 
-          {/* Category Dropdown */}
-          <select
-            value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
-            className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-          >
-            <option value="all">All Categories</option>
-            {categoriesList.map((cat) => (
-              <option key={cat.value} value={cat.value}>
-                {cat.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Status Dropdown */}
-          <select
-            value={selectedStatus}
-            onChange={(e) => setSelectedStatus(e.target.value)}
-            className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-          >
-            <option value="all">All Status</option>
-            <option value="approved">Approved</option>
-            <option value="pending">Pending</option>
-            <option value="rejected">Rejected</option>
-          </select>
-
-          {/* Date Filter Dropdown */}
-          <select
-            value={dateFilterOption}
-            onChange={(e) => {
-              setDateFilterOption(e.target.value);
-              if (e.target.value !== 'custom') {
-                setCustomFromDate('');
-                setCustomToDate('');
-                setAppliedCustomFromDate('');
-                setAppliedCustomToDate('');
-              }
-            }}
-            className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-          >
-            <option value="all">All Dates</option>
-            <option value="1month">Last 1 Month</option>
-            <option value="3months">Last 3 Months</option>
-            <option value="6months">Last 6 Months</option>
-            <option value="custom">Custom Date Range</option>
-          </select>
-        </div>
-
-        {/* CUSTOM DATE RANGE INPUTS (Displayed when "Custom Date Range" is selected) */}
-        {dateFilterOption === 'custom' && (
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 border-2 border-black dark:border-slate-700 rounded-[14px]">
-            <div className="flex-1 space-y-1">
-              <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
-                From Date
-              </label>
+          {/* SEARCH AND FILTER AREA */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 pt-2">
+            {/* Search Input */}
+            <div className="relative">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
               <input
-                type="date"
-                value={customFromDate}
-                onChange={(e) => setCustomFromDate(e.target.value)}
-                className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+                type="text"
+                placeholder="Search expenses..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full h-[46px] pl-10 pr-4 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
               />
             </div>
 
-            <div className="flex-1 space-y-1">
-              <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
-                To Date
-              </label>
-              <input
-                type="date"
-                value={customToDate}
-                onChange={(e) => setCustomToDate(e.target.value)}
-                className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleApplyCustomDateRange}
-              className="h-[42px] px-5 bg-[#4545E9] hover:bg-[#3737D4] active:scale-[0.98] text-white font-bold text-sm rounded-[10px] border-2 border-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm select-none"
+            {/* Category Dropdown */}
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
-              Apply Filter
-            </button>
-          </div>
-        )}
+              <option value="all">All Categories</option>
+              {categoriesList.map((cat) => (
+                <option key={cat.value} value={cat.value}>
+                  {cat.label}
+                </option>
+              ))}
+            </select>
 
-        {/* EXPENSE TABLE */}
-        <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
-          <div className="overflow-x-auto">
-            <Table className="w-full min-w-[760px] table-fixed">
-              <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[130px] whitespace-nowrap">
-                    Date
-                  </TableHead>
-                  {showEmployeeColumn && (
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">
-                      Employee
+            {/* Status Dropdown */}
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+            >
+              <option value="all">All Status</option>
+              <option value="approved">Approved</option>
+              <option value="pending">Pending</option>
+              <option value="rejected">Rejected</option>
+            </select>
+
+            {/* Date Filter Dropdown */}
+            <select
+              value={dateFilterOption}
+              onChange={(e) => {
+                setDateFilterOption(e.target.value);
+                if (e.target.value !== 'custom') {
+                  setCustomFromDate('');
+                  setCustomToDate('');
+                  setAppliedCustomFromDate('');
+                  setAppliedCustomToDate('');
+                }
+              }}
+              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+            >
+              <option value="all">All Dates</option>
+              <option value="1month">Last 1 Month</option>
+              <option value="3months">Last 3 Months</option>
+              <option value="6months">Last 6 Months</option>
+              <option value="custom">Custom Date Range</option>
+            </select>
+          </div>
+
+          {/* CUSTOM DATE RANGE INPUTS (Displayed when "Custom Date Range" is selected) */}
+          {dateFilterOption === 'custom' && (
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 border-2 border-black dark:border-slate-700 rounded-[14px]">
+              <div className="flex-1 space-y-1">
+                <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                  From Date
+                </label>
+                <input
+                  type="date"
+                  value={customFromDate}
+                  onChange={(e) => setCustomFromDate(e.target.value)}
+                  className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+                />
+              </div>
+
+              <div className="flex-1 space-y-1">
+                <label className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                  To Date
+                </label>
+                <input
+                  type="date"
+                  value={customToDate}
+                  onChange={(e) => setCustomToDate(e.target.value)}
+                  className="w-full h-[42px] px-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-600 rounded-[10px] text-sm text-black dark:text-white font-medium focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleApplyCustomDateRange}
+                className="h-[42px] px-5 bg-[#4545E9] hover:bg-[#3737D4] active:scale-[0.98] text-white font-bold text-sm rounded-[10px] border-2 border-black flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-sm select-none"
+              >
+                Apply Filter
+              </button>
+            </div>
+          )}
+
+          {/* EXPENSE TABLE */}
+          <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
+            <div className="overflow-x-auto">
+              <Table className="w-full min-w-[760px] table-fixed">
+                <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[130px] whitespace-nowrap">
+                      Date
                     </TableHead>
-                  )}
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[170px] whitespace-nowrap">
-                    Category
-                  </TableHead>
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">
-                    Description
-                  </TableHead>
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[130px] whitespace-nowrap">
-                    Amount
-                  </TableHead>
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
-                    Status
-                  </TableHead>
-                  <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
-                    Actions
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {filteredUserExpenses.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={showEmployeeColumn ? 7 : 6} className="text-center py-10 text-gray-500 font-semibold">
-                      No expense records found matching your filters.
-                    </TableCell>
+                    {showEmployeeColumn && (
+                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">
+                        Employee
+                      </TableHead>
+                    )}
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[170px] whitespace-nowrap">
+                      Category
+                    </TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">
+                      Description
+                    </TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[160px] whitespace-nowrap">
+                      Amount
+                    </TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                      Status
+                    </TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                      Actions
+                    </TableHead>
                   </TableRow>
-                ) : (
-                  filteredUserExpenses.map((expense) => (
-                    <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
-                        {expense.date}
-                      </TableCell>
-                      {showEmployeeColumn && (
-                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
-                          <span className="block truncate" title={expense.employee}>
-                            {expense.employee}
-                          </span>
-                        </TableCell>
-                      )}
-                      <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
-                        <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
-                          {getCategoryLabel(expense.category)}
-                        </span>
-                      </TableCell>
-                      <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
-                        <p
-                          className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
-                          title={expense.description}
-                        >
-                          {expense.description}
-                        </p>
-                      </TableCell>
-                      <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
-                        ₹{expense.amount.toLocaleString('en-IN')}
-                      </TableCell>
-                      <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
-                        {expense.status === 'Approved' && (
-                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
-                            Approved
-                          </span>
-                        )}
-                        {expense.status === 'Pending' && (
-                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
-                            Pending
-                          </span>
-                        )}
-                        {expense.status === 'Rejected' && (
-                          <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
-                            Rejected
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
-                        <div className="flex items-center justify-center gap-1.5 flex-nowrap">
-                          <button
-                            onClick={() => handleOpenViewExpense(expense)}
-                            className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-gray-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-                            title="View Details"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
-                          {expense.status && expense.status.toLowerCase() === 'pending' ? (
-                            <button
-                              onClick={() => setEditExpense(expense)}
-                              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors shrink-0"
-                              title="Edit Expense"
-                            >
-                              <SquarePen className="w-4 h-4" />
-                            </button>
-                          ) : null}
-                          {expense.status && expense.status.toLowerCase() === 'pending' ? (
-                            <button
-                              onClick={() => setDeleteExpenseId(expense.id)}
-                              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
-                              title="Delete Expense"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          ) : null}
-                        </div>
+                </TableHeader>
+                <TableBody>
+                  {filteredUserExpenses.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={showEmployeeColumn ? 7 : 6} className="text-center py-10 text-gray-500 font-semibold">
+                        No expense records found matching your filters.
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
+                  ) : (
+                    paginatedUserExpenses.map((expense) => (
+                      <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
+                          {expense.date}
+                        </TableCell>
+                        {showEmployeeColumn && (
+                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
+                            <span className="block truncate" title={expense.employee}>
+                              {expense.employee}
+                            </span>
+                          </TableCell>
+                        )}
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
+                          <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
+                            {getCategoryLabel(expense.category)}
+                          </span>
+                        </TableCell>
+                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
+                          <p
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
+                            title={expense.description}
+                          >
+                            {expense.description}
+                          </p>
+                        </TableCell>
+                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
+                          ₹{expense.amount.toLocaleString('en-IN')}
+                        </TableCell>
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                          {expense.status === 'Approved' && (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
+                              Approved
+                            </span>
+                          )}
+                          {expense.status === 'Pending' && (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
+                              Pending
+                            </span>
+                          )}
+                          {expense.status === 'Rejected' && (
+                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
+                              Rejected
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                          <div className="flex items-center justify-center gap-1.5 flex-nowrap">
+                            <button
+                              onClick={() => handleOpenViewExpense(expense)}
+                              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-gray-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                              title="View Details"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {expense.status && expense.status.toLowerCase() === 'pending' ? (
+                              <button
+                                onClick={() => setEditExpense(expense)}
+                                className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors shrink-0"
+                                title="Edit Expense"
+                              >
+                                <SquarePen className="w-4 h-4" />
+                              </button>
+                            ) : null}
+                            {expense.status && expense.status.toLowerCase() === 'pending' ? (
+                              <button
+                                onClick={() => setDeleteExpenseId(expense.id)}
+                                className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors shrink-0"
+                                title="Delete Expense"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
           </div>
+
+          {/* Pagination for Expense Transactions (hidden when 5 or fewer records) */}
+          {filteredUserExpenses.length > 5 && (
+            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+              <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                Showing {transactionsStartIndex + 1}–{Math.min(transactionsStartIndex + transactionsItemsPerPage, filteredUserExpenses.length)} of {filteredUserExpenses.length} records
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setTransactionsCurrentPage((prev) => Math.max(prev - 1, 1))}
+                  disabled={safeTransactionsPage === 1}
+                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Previous
+                </Button>
+
+                <div className="flex flex-wrap items-center gap-1">
+                  {transactionsVisiblePages.map((page, index) =>
+                    page === '...' ? (
+                      <span
+                        key={`transactions-ellipsis-${index}`}
+                        className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                      >
+                        ...
+                      </span>
+                    ) : (
+                      <button
+                        key={page}
+                        type="button"
+                        onClick={() => setTransactionsCurrentPage(page)}
+                        style={safeTransactionsPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                        className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safeTransactionsPage === page
+                          ? 'bg-[#2563EB] text-white shadow-sm'
+                          : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                      >
+                        {page}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setTransactionsCurrentPage((prev) => Math.min(prev + 1, transactionsTotalPages))}
+                  disabled={safeTransactionsPage === transactionsTotalPages}
+                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
       )}
 
       {/* 3. HR EXPENSE APPROVAL TAB (Approve & Reject ONLY; no Edit/Delete/Pay/Admin controls) */}
       {isHrApprover && activeTab === 'approval' && (
         <div className="bg-white dark:bg-slate-900 border-[1.5px] border-black dark:border-slate-700 rounded-[20px] p-6 md:p-8">
-          <h2 className="text-xl font-bold text-black dark:text-white mb-6">Expense Approval Requests</h2>
-
-          <div className="space-y-4">
-            {pendingApprovalRequests.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
-                <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
-                <p className="font-semibold text-sm">No pending expense requests to review</p>
-              </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            {approvalSubTab === 'pending' ? (
+              <h2 className="text-xl font-bold text-black dark:text-white">Expense Approval Requests</h2>
             ) : (
-              paginatedPendingRequests.map((request) => {
-                const reqBackendId = resolveBackendExpenseId(request);
-                const backendDocs =
-                  (reqBackendId ? approvalDocsByExpenseId[reqBackendId] : undefined) ??
-                  (Array.isArray((request as any).documents) ? (request as any).documents : []);
-                const validDoc = backendDocs.find(
-                  (d: ExpenseDocumentResponse) =>
-                    d &&
-                    (Boolean(d.document_id) ||
-                      (d.document_name &&
-                        !isDummyExpenseDocumentName(d.document_name, (request as any).invoiceNumber)))
-                );
-                const docStatus = reqBackendId ? approvalDocStatusByExpenseId[reqBackendId] : undefined;
-                const localValidName =
-                  !reqBackendId &&
-                  request.receiptName &&
-                  !isDummyExpenseDocumentName(request.receiptName, (request as any).invoiceNumber)
-                    ? request.receiptName
-                    : undefined;
-                const displayDocName = validDoc?.document_name || localValidName;
-
-                return (
-                  <div
-                    key={request.id}
-                    className="border-2 border-[#000000] dark:border-slate-700 rounded-xl p-4 sm:p-5 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 bg-white dark:bg-slate-900 overflow-hidden"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 lg:gap-6">
-                      <div className="space-y-2.5 flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
-                          <span className="text-[14px] font-black text-black dark:text-white">
-                            {request.employee}
-                          </span>
-                          <Badge
-                            variant="outline"
-                            className="text-[11px] uppercase font-bold text-black dark:text-white border-black/20"
-                          >
-                            {(request as any).role || 'EMPLOYEE'}
-                          </Badge>
-                          <span className="text-[12px] font-bold text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
-                            {getCategoryLabel(request.category)}
-                          </span>
-                          <span className="text-[12px] text-black dark:text-white font-bold">
-                            ID: {(request as any).employeeId || request.id}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-x-4 gap-y-1.5 text-[12px] text-black dark:text-white font-bold flex-wrap">
-                          <div className="flex items-center gap-1.5">
-                            <FileText className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
-                            <span>{(request as any).department || 'General'}</span>
-                          </div>
-                          <div className="flex items-center gap-1.5">
-                            <Calendar className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
-                            <span>{request.date}</span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">
-                              ₹{Number(request.amount || 0).toLocaleString('en-IN')}
-                            </span>
-                          </div>
-                          {reqBackendId && docStatus === 'loading' && !displayDocName ? (
-                            <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>Checking document...</span>
-                            </div>
-                          ) : reqBackendId && docStatus === 'error' && !displayDocName ? (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenDocument(request)}
-                              className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
-                            >
-                              <Receipt className="h-3 w-3 flex-shrink-0" />
-                              <span>Document Verification Blocked (Click to retry)</span>
-                            </button>
-                          ) : displayDocName ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenDocument({
-                                  ...request,
-                                  documents: validDoc ? backendDocs : (request as any).documents,
-                                  receiptName: displayDocName,
-                                })
-                              }
-                              className="flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] cursor-pointer hover:underline hover:opacity-80"
-                              title="Click to preview / open document"
-                            >
-                              {openingDocId === request.id ? (
-                                <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                              ) : (
-                                <Receipt className="h-3 w-3 flex-shrink-0" />
-                              )}
-                              <span className="truncate max-w-[180px]">{displayDocName}</span>
-                              <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
-                              <span className="text-rose-500 font-semibold">No Document Uploaded</span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-sm min-w-0">
-                          <div className="flex items-start gap-2 min-w-0">
-                            <span className="text-[13px] font-bold text-black dark:text-white whitespace-nowrap shrink-0 leading-5">
-                              Reason:
-                            </span>
-                            <div className="text-slate-800 dark:text-slate-200 text-[13px] font-semibold line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] leading-5">
-                              {request.description}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                      {/* ONLY Approve and Reject actions exposed to HR */}
-                      <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap flex-shrink-0">
-                        <Button
-                          size="sm"
-                          disabled={processingApprovalId === request.id}
-                          onClick={() => handleHrApprove(request.id)}
-                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
-                          <span className="whitespace-nowrap">
-                            {processingApprovalId === request.id ? 'Approving...' : 'Approve'}
-                          </span>
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={processingApprovalId === request.id}
-                          onClick={() => handleHrReject(request.id)}
-                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                        >
-                          <XCircle className="h-4 w-4 flex-shrink-0" />
-                          <span className="whitespace-nowrap">
-                            {processingApprovalId === request.id ? 'Rejecting...' : 'Reject'}
-                          </span>
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
+              <h2 className="text-xl font-bold text-black dark:text-white">Recent Decisions</h2>
             )}
+
+            <div className="w-full sm:w-auto min-w-[280px] min-h-[44px] bg-white dark:bg-slate-900 border border-[#111111] dark:border-slate-700 rounded-[18px] p-[4px] box-border flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('pending')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'pending'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <Clock className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'pending' ? 'text-white' : ''}`} />
+                <span>Pending Requests</span>
+                {pendingApprovalRequests.length > 0 && (
+                  <span className={`px-2 py-0.5 text-[11px] font-extrabold rounded-full ${approvalSubTab === 'pending' ? 'bg-amber-400 text-black' : 'bg-slate-100 dark:bg-slate-800 text-black dark:text-white'}`}>
+                    {pendingApprovalRequests.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('decisions')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'decisions'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <CheckCircle2 className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'decisions' ? 'text-white' : ''}`} />
+                <span>Recent Decisions</span>
+              </button>
+            </div>
           </div>
 
-          {pendingApprovalRequests.length > 0 && (
-            <div className="mt-6 px-1">
-              <Pagination
-                currentPage={pendingCurrentPage}
-                totalPages={pendingTotalPages}
-                totalItems={pendingApprovalRequests.length}
-                itemsPerPage={pendingItemsPerPage}
-                onPageChange={setPendingCurrentPage}
-                onItemsPerPageChange={setPendingItemsPerPage}
-                showItemsPerPage={true}
-                showEntriesInfo={true}
-              />
-            </div>
-          )}
+          {approvalSubTab === 'pending' && (
+            <>
+              <div className="space-y-4">
+                {pendingApprovalRequests.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                    <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
+                    <p className="font-semibold text-sm">No pending expense requests to review</p>
+                  </div>
+                ) : (
+                  paginatedPendingRequests.map((request) => {
+                    const reqBackendId = resolveBackendExpenseId(request);
+                    const backendDocs =
+                      (reqBackendId ? approvalDocsByExpenseId[reqBackendId] : undefined) ??
+                      (Array.isArray((request as any).documents) ? (request as any).documents : []);
+                    const validDoc = backendDocs.find(
+                      (d: ExpenseDocumentResponse) =>
+                        d &&
+                        (Boolean(d.document_id) ||
+                          (d.document_name &&
+                            !isDummyExpenseDocumentName(d.document_name, (request as any).invoiceNumber)))
+                    );
+                    const docStatus = reqBackendId ? approvalDocStatusByExpenseId[reqBackendId] : undefined;
+                    const localValidName =
+                      !reqBackendId &&
+                        request.receiptName &&
+                        !isDummyExpenseDocumentName(request.receiptName, (request as any).invoiceNumber)
+                        ? request.receiptName
+                        : undefined;
+                    const displayDocName = validDoc?.document_name || localValidName;
 
-          {recentDecisionExpenses.length > 0 && (
-            <div className="pt-6 border-t mt-6">
-              <h3 className="text-[16px] font-black text-black dark:text-white mb-3">Recent Decisions</h3>
-              <div className="space-y-3">
-                {recentDecisionExpenses.slice(0, 10).map((expense) => (
-                  <div
-                    key={expense.id}
-                    className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 shadow-sm min-w-0"
-                  >
-                    <div className="flex flex-col space-y-1.5 flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee}</span>
-                        <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
-                          {(expense as any).role || 'EMPLOYEE'}
-                        </span>
-                        <span className="font-bold text-[14px] text-black dark:text-white">
-                          {getCategoryLabel(expense.category)}
-                        </span>
-                      </div>
-                      <div className="text-[13px] font-bold text-black dark:text-white line-clamp-2 break-words [overflow-wrap:anywhere]">
-                        {expense.date} • {expense.description}
-                      </div>
-                      <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
-                        Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
-                      </div>
-                    </div>
-                    <div className="shrink-0">
-                      {expense.status === 'Approved' ? (
-                        <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                          <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                          <span>Approved</span>
+                    return (
+                      <div
+                        key={request.id}
+                        className="border-2 border-[#000000] dark:border-slate-700 rounded-xl p-4 sm:p-5 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 bg-white dark:bg-slate-900 overflow-hidden"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 lg:gap-6">
+                          <div className="space-y-2.5 flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
+                              <span className="text-[14px] font-black text-black dark:text-white">
+                                {request.employee || 'Staff Member'}
+                              </span>
+                              <Badge
+                                variant="outline"
+                                className="text-[11px] uppercase font-bold text-black dark:text-white border-black/20"
+                              >
+                                {(request as any).role || 'EMPLOYEE'}
+                              </Badge>
+                              <span className="text-[12px] font-bold text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
+                                {getCategoryLabel(request.category)}
+                              </span>
+                              <span className="text-[12px] text-black dark:text-white font-bold">
+                                ID: {(request as any).employeeId || (request as any).employee_id || request.id}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-x-4 gap-y-1.5 text-[12px] text-black dark:text-white font-bold flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <FileText className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
+                                <span>{(request as any).department || 'General'}</span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <Calendar className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
+                                <span>{request.date}</span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">
+                                  ₹{Number(request.amount || 0).toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                              {reqBackendId && docStatus === 'loading' && !displayDocName ? (
+                                <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>Checking document...</span>
+                                </div>
+                              ) : reqBackendId && docStatus === 'error' && !displayDocName ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDocument(request)}
+                                  className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
+                                >
+                                  <Receipt className="h-3 w-3 flex-shrink-0" />
+                                  <span>Document Verification Blocked (Click to retry)</span>
+                                </button>
+                              ) : displayDocName ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenDocument({
+                                      ...request,
+                                      documents: validDoc ? backendDocs : (request as any).documents,
+                                      receiptName: displayDocName,
+                                    })
+                                  }
+                                  className="flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] cursor-pointer hover:underline hover:opacity-80"
+                                  title="Click to preview / open document"
+                                >
+                                  {openingDocId === request.id ? (
+                                    <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                                  ) : (
+                                    <Receipt className="h-3 w-3 flex-shrink-0" />
+                                  )}
+                                  <span className="truncate max-w-[180px]">{displayDocName}</span>
+                                  <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />
+                                </button>
+                              ) : (
+                                <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
+                                  <span className="text-rose-500 font-semibold">No Document Uploaded</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-sm min-w-0">
+                              <div className="flex items-start gap-2 min-w-0">
+                                <span className="text-[13px] font-bold text-black dark:text-white whitespace-nowrap shrink-0 leading-5">
+                                  Reason:
+                                </span>
+                                <div className="text-slate-800 dark:text-slate-200 text-[13px] font-semibold line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] leading-5">
+                                  {request.description}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          {/* ONLY Approve and Reject actions exposed to HR */}
+                          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap flex-shrink-0">
+                            <Button
+                              size="sm"
+                              disabled={processingApprovalId === request.id}
+                              onClick={() => handleHrApprove(request.id)}
+                              className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                              <span className="whitespace-nowrap">
+                                {processingApprovalId === request.id ? 'Approving...' : 'Approve'}
+                              </span>
+                            </Button>
+                            <Button
+                              size="sm"
+                              disabled={processingApprovalId === request.id}
+                              onClick={() => handleHrReject(request.id)}
+                              className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="h-4 w-4 flex-shrink-0" />
+                              <span className="whitespace-nowrap">
+                                {processingApprovalId === request.id ? 'Rejecting...' : 'Reject'}
+                              </span>
+                            </Button>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                          <XCircle className="w-4 h-4 stroke-[2.5]" />
-                          <span>Rejected</span>
-                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {pendingApprovalRequests.length > 0 && (
+                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Showing {pendingStartIndex + 1} to {Math.min(pendingStartIndex + pendingItemsPerPage, pendingApprovalRequests.length)} of {pendingApprovalRequests.length} {pendingApprovalRequests.length === 1 ? 'entry' : 'entries'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.max(prev - 1, 1))}
+                      disabled={safePendingPage === 1}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {pendingVisiblePages.map((page, index) =>
+                        page === '...' ? (
+                          <span
+                            key={`hr-pending-ellipsis-${index}`}
+                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                          >
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={page}
+                            type="button"
+                            onClick={() => setPendingCurrentPage(page)}
+                            style={safePendingPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safePendingPage === page
+                              ? 'bg-[#2563EB] text-white shadow-sm'
+                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                              }`}
+                          >
+                            {page}
+                          </button>
+                        )
                       )}
                     </div>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.min(prev + 1, pendingTotalPages))}
+                      disabled={safePendingPage === pendingTotalPages}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {approvalSubTab === 'decisions' && (
+            <div>
+              {recentDecisionExpenses.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                  <p className="font-semibold text-sm">No recent decisions found.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {recentDecisionExpenses.slice(0, 10).map((expense) => (
+                    <div
+                      key={expense.id}
+                      className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 shadow-sm min-w-0"
+                    >
+                      <div className="flex flex-col space-y-1.5 flex-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee || 'Staff Member'}</span>
+                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                            {(expense as any).role || 'EMPLOYEE'}
+                          </span>
+                          <span className="font-bold text-[14px] text-black dark:text-white">
+                            {getCategoryLabel(expense.category)}
+                          </span>
+                        </div>
+                        <div className="text-[13px] font-bold text-black dark:text-white line-clamp-2 break-words [overflow-wrap:anywhere]">
+                          {expense.date} • {expense.description}
+                        </div>
+                        <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
+                          Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
+                        </div>
+                      </div>
+                      <div className="shrink-0">
+                        {expense.status === 'Approved' ? (
+                          <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                            <span>Approved</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                            <XCircle className="w-4 h-4 stroke-[2.5]" />
+                            <span>Rejected</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1727,7 +2236,7 @@ export default function EmployeeExpensesPage() {
           setEditExpense(null);
         }}
         onExpenseCreated={(newExp) => {
-          setAllExpenses([newExp, ...allExpenses]);
+          setAllExpenses((prev) => sortAndDedupeExpenses([newExp, ...prev]));
         }}
         onExpenseUpdated={(updatedExp) => {
           setAllExpenses((prev) =>
@@ -1777,8 +2286,8 @@ export default function EmployeeExpensesPage() {
               <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Document / Receipt</span>
                 {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
-                ((viewExpense as any).receiptName &&
-                  !isDummyExpenseDocumentName((viewExpense as any).receiptName, (viewExpense as any).invoiceNumber)) ? (
+                  ((viewExpense as any).receiptName &&
+                    !isDummyExpenseDocumentName((viewExpense as any).receiptName, (viewExpense as any).invoiceNumber)) ? (
                   <button
                     type="button"
                     onClick={() => handleOpenDocument(viewExpense)}

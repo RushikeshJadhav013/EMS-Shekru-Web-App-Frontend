@@ -440,6 +440,7 @@ export default function AddExpensePage() {
       companySlug: localStorage.getItem('company_slug') || undefined,
       user_id: user?.id,
       employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
+      employeeId: (user as any)?.employee_id || (user as any)?.employeeId || (user?.id ? String(user.id) : undefined),
       title: expenseTitle.trim(),
       date: formattedDate,
       expenseDate: createdApiRecord.expense_date || isoExpenseDate,
@@ -754,9 +755,8 @@ export default function AddExpensePage() {
                         setFormErrors((prev) => ({ ...prev, subCategory: '' }));
                       }
                     }}
-                    className={`w-full h-[46px] px-3.5 border-2 border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] ${
-                      formErrors.subCategory ? 'border-rose-500' : ''
-                    }`}
+                    className={`w-full h-[46px] px-3.5 border-2 border-black dark:border-slate-700 rounded-[12px] text-sm font-medium bg-white dark:bg-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9] ${formErrors.subCategory ? 'border-rose-500' : ''
+                      }`}
                   />
                   {formErrors.subCategory && (
                     <p className="text-xs font-semibold text-rose-500">{formErrors.subCategory}</p>
@@ -992,8 +992,8 @@ export default function AddExpensePage() {
 
                 <div
                   className={`border-2 border-dashed rounded-[20px] p-5 text-center bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-50 transition-colors ${formErrors.billFile
-                      ? 'border-rose-500'
-                      : 'border-black dark:border-slate-700'
+                    ? 'border-rose-500'
+                    : 'border-black dark:border-slate-700'
                     }`}
                 >
                   <input

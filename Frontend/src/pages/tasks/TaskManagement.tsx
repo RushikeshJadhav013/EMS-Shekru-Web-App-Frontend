@@ -306,6 +306,96 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
   };
 };
 
+export const normalizeProjectIdValue = (value: unknown): string => {
+  if (value === undefined || value === null || value === "") return "";
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null" || trimmed === "none") {
+    return "";
+  }
+  return trimmed;
+};
+
+/**
+ * Strictly checks whether a task belongs to the selected project by projectId
+ * (never matching by project name or unrelated fields).
+ */
+export const matchesSelectedProjectId = (
+  task: Pick<TaskWithPassMeta, "projectId"> & Record<string, any>,
+  projectId: string | number | null | undefined,
+): boolean => {
+  const targetPid = normalizeProjectIdValue(projectId);
+  if (!targetPid) return false;
+  const taskPid = normalizeProjectIdValue(
+    task?.projectId ?? task?.project_id ?? task?.project?.project_id ?? task?.project?._id,
+  );
+  return Boolean(taskPid && taskPid === targetPid);
+};
+
+/**
+ * Normalizes and strictly filters project tasks returned by GET /tasks/projects/{projectId}
+ * so tasks explicitly belonging to other projects are excluded and missing project_id fields
+ * are backfilled with the requested projectId.
+ */
+export const normalizeTasksForProject = (
+  rawTasks: BackendTask[],
+  projectId: string | number,
+): TaskWithPassMeta[] => {
+  if (!Array.isArray(rawTasks)) return [];
+  const targetPid = normalizeProjectIdValue(projectId);
+  const seen = new Set<string>();
+  const result: TaskWithPassMeta[] = [];
+
+  for (const raw of rawTasks) {
+    if (!raw || typeof raw !== "object") continue;
+    const mapped = mapBackendTaskToFrontend(raw);
+    const mappedPid = normalizeProjectIdValue(mapped.projectId);
+    if (mappedPid && targetPid && mappedPid !== targetPid) {
+      continue;
+    }
+    const taskKey = String(mapped.id);
+    if (seen.has(taskKey)) continue;
+    seen.add(taskKey);
+    const resolvedPid =
+      mapped.projectId !== null && mapped.projectId !== undefined
+        ? mapped.projectId
+        : !Number.isNaN(Number(projectId))
+          ? Number(projectId)
+          : null;
+    result.push({ ...mapped, projectId: resolvedPid });
+  }
+
+  return result;
+};
+
+/**
+ * Deduplicates and merges task arrays by task ID while preserving resolved projectId metadata.
+ */
+export const mergeTasksPreservingProject = (
+  primaryTasks: TaskWithPassMeta[],
+  supplementaryTasks: TaskWithPassMeta[],
+): TaskWithPassMeta[] => {
+  const byId = new Map<string, TaskWithPassMeta>();
+  for (const t of supplementaryTasks) {
+    if (!t) continue;
+    byId.set(String(t.id), t);
+  }
+  for (const t of primaryTasks) {
+    if (!t) continue;
+    const key = String(t.id);
+    const existing = byId.get(key);
+    byId.set(key, {
+      ...(existing || {}),
+      ...t,
+      projectId: t.projectId ?? existing?.projectId ?? null,
+    });
+  }
+  return Array.from(byId.values()).sort((a: any, b: any) => {
+    const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+    const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+    return dateB - dateA;
+  });
+};
+
 const formatDisplayDate = (date?: string | null) => {
   if (!date) return "No deadline";
   const parsed = parseToIST(date);
@@ -476,6 +566,10 @@ const TaskManagement: React.FC = () => {
   >("received");
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] =
     useState<string>("all");
+  const [selectedProjectFilter, setSelectedProjectFilter] =
+    useState<string>("all");
+  const [isLoadingSelectedProjectTasks, setIsLoadingSelectedProjectTasks] =
+    useState<boolean>(false);
   const [activeViewTab, setActiveViewTab] = useState<"all" | "project">("all");
   const [newTask, setNewTask] = useState({
     title: "",
@@ -520,6 +614,12 @@ const TaskManagement: React.FC = () => {
   const userCacheRef = React.useRef<Map<string, EmployeeSummary>>(new Map());
   const [isLoadingTasks, setIsLoadingTasks] = useState(false);
   const [isProjectsLoading, setIsProjectsLoading] = useState(false);
+  const projectsRef = React.useRef<any[]>([]);
+  const selectedProjectRequestRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const createTaskInFlightRef = React.useRef(false);
@@ -614,15 +714,69 @@ const TaskManagement: React.FC = () => {
   const [debugBranchId, setDebugBranchId] = useState(localStorage.getItem('branchId') || '');
   const [debugCompanyId, setDebugCompanyId] = useState(localStorage.getItem('companyId') || '');
 
-  const toggleProject = useCallback((projectId: string) => {
+  const toggleProject = useCallback((projectId: string | number) => {
+    const targetPid = String(projectId);
     setProjects((prevProjects) =>
       prevProjects.map((p) =>
-        p.project_id === projectId || p.id === projectId
+        String(p.project_id ?? p.id) === targetPid
           ? { ...p, isExpanded: !p.isExpanded }
           : p
       )
     );
-    setProjectTaskPages((pages) => ({ ...pages, [projectId]: 1 }));
+    setProjectTaskPages((pages) => ({ ...pages, [targetPid]: 1 }));
+  }, []);
+
+  const handleProjectFilterChange = useCallback(async (projectIdValue: string) => {
+    const normalized = projectIdValue && projectIdValue !== "all" ? String(projectIdValue) : "all";
+    setSelectedProjectFilter(normalized);
+    setTaskCurrentPage(1);
+    setProjectCurrentPage(1);
+    setProjectTaskPages(normalized !== "all" ? { [normalized]: 1 } : {});
+
+    if (normalized === "all") {
+      setIsLoadingSelectedProjectTasks(false);
+      return;
+    }
+
+    // Automatically expand the selected project card in Project Tasks view
+    setProjects((prev) =>
+      prev.map((p) =>
+        String(p.project_id ?? p.id) === normalized
+          ? { ...p, isExpanded: true }
+          : p
+      )
+    );
+
+    const numericPid = Number(normalized);
+    if (!Number.isFinite(numericPid) || numericPid <= 0) return;
+
+    const reqId = ++selectedProjectRequestRef.current;
+    setIsLoadingSelectedProjectTasks(true);
+    try {
+      const tasksData = await apiService.getProjectTasks(numericPid);
+      if (selectedProjectRequestRef.current !== reqId) return;
+
+      const rawList = Array.isArray(tasksData)
+        ? tasksData
+        : (tasksData as any)?.tasks || (tasksData as any)?.data || [];
+      const projectTasks = normalizeTasksForProject(rawList, numericPid);
+
+      setProjects((prev) =>
+        prev.map((p) =>
+          String(p.project_id ?? p.id) === normalized
+            ? { ...p, tasks: projectTasks, task_count: projectTasks.length, isExpanded: true }
+            : p
+        )
+      );
+
+      setTasks((prev) => mergeTasksPreservingProject(projectTasks, prev));
+    } catch (err) {
+      console.error(`Failed to fetch tasks for project ${normalized}`, err);
+    } finally {
+      if (selectedProjectRequestRef.current === reqId) {
+        setIsLoadingSelectedProjectTasks(false);
+      }
+    }
   }, []);
 
   const isCreateDisabled =
@@ -1023,14 +1177,21 @@ const TaskManagement: React.FC = () => {
 
       // Sort tasks by status priority first, then by deadline within each status
       
-const sortedTasks = [...updatedConverted].sort((a: any, b: any) => {
-  const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
-  const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+      const sortedTasks = [...updatedConverted].sort((a: any, b: any) => {
+        const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+        const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+        return dateB - dateA;
+      });
 
-  return dateB - dateA;
-});
-
-setTasks(sortedTasks);
+      const existingProjectTasks = projectsRef.current.flatMap((p) =>
+        Array.isArray(p?.tasks) ? p.tasks : [],
+      );
+      setTasks((prev) =>
+        mergeTasksPreservingProject(sortedTasks, [
+          ...prev.filter((t) => t.projectId !== null && t.projectId !== undefined),
+          ...existingProjectTasks,
+        ]),
+      );
 
       setTaskHistory({});
       await Promise.all(
@@ -1072,7 +1233,10 @@ setTasks(sortedTasks);
             }
             // Fetch tasks specifically linked to this project
             const tasksData = await apiService.getProjectTasks(pid);
-            projectTasks = Array.isArray(tasksData) ? tasksData : (tasksData as any)?.tasks || [];
+            const rawProjectTasks = Array.isArray(tasksData)
+              ? tasksData
+              : (tasksData as any)?.tasks || (tasksData as any)?.data || [];
+            projectTasks = normalizeTasksForProject(rawProjectTasks, pid);
           } catch (e) {
             console.error(`Failed to fetch supplementary data for project ${pid}`, e);
           }
@@ -1082,9 +1246,9 @@ setTasks(sortedTasks);
           ...p,
           project_id: pid,
           name: p.name || "Untitled Project",
-          task_count: p.task_count || projectTasks.length || 0,
+          task_count: projectTasks.length || p.task_count || 0,
           members: Array.isArray(members) ? members : [],
-          tasks: projectTasks.map(mapBackendTaskToFrontend),
+          tasks: projectTasks,
           isExpanded: false,
         };
       }));
@@ -1135,18 +1299,10 @@ setTasks(sortedTasks);
         });
       }
 
-      // Also merge all project tasks into the main tasks state to ensure they show up in stats and global list if visible
-      const allProjectTasks = normalizedProjects.flatMap(p => p.tasks || []);
+      // Also merge all project tasks into the main tasks state preserving projectId attribution
+      const allProjectTasks = normalizedProjects.flatMap((p) => p.tasks || []);
       if (allProjectTasks.length > 0) {
-        setTasks(prev => {
-          const combined = [...prev];
-          allProjectTasks.forEach(pt => {
-            if (!combined.some(t => t.id === pt.id)) {
-              combined.push(pt);
-            }
-          });
-          return combined;
-        });
+        setTasks((prev) => mergeTasksPreservingProject(prev, allProjectTasks));
       }
     }).catch(err => console.error("Failed to fetch projects", err))
       .finally(() => setIsProjectsLoading(false));
@@ -1828,6 +1984,11 @@ setTasks(sortedTasks);
       base = base.filter((task) => task.assignedTo.some(id => String(id) === String(userId)));
     }
 
+    // Project filter (strictly by projectId)
+    if (selectedProjectFilter !== "all") {
+      base = base.filter((task) => matchesSelectedProjectId(task, selectedProjectFilter));
+    }
+
     // Department filter
     if (
       taskOwnershipFilter === "all" &&
@@ -1859,7 +2020,7 @@ setTasks(sortedTasks);
     }
 
     return base;
-  }, [baseVisibleTasks, taskOwnershipFilter, selectedDepartmentFilter, userId, normalizedUserRole, employees]);
+  }, [baseVisibleTasks, taskOwnershipFilter, selectedProjectFilter, selectedDepartmentFilter, userId, normalizedUserRole, employees]);
 
   // 3. Stats derived from scoped tasks
   const taskCountsByStatus = useMemo(() => {
@@ -1923,9 +2084,19 @@ setTasks(sortedTasks);
   }, [
     taskOwnershipFilter,
     filterStatus,
+    isOverdueFilterActive,
     searchQuery,
     selectedDepartmentFilter,
+    selectedProjectFilter,
   ]);
+
+  // Keep page within valid range when visible task count shrinks
+  useEffect(() => {
+    const safeMaxPage = Math.max(1, taskTotalPages);
+    if (taskCurrentPage > safeMaxPage) {
+      setTaskCurrentPage(safeMaxPage);
+    }
+  }, [taskCurrentPage, taskTotalPages]);
 
   // 6. Selected Task Info Helpers
   const selectedTaskAssignerInfo = useMemo(() => {
@@ -1948,15 +2119,38 @@ setTasks(sortedTasks);
 
   const filteredProjects = useMemo(() => {
     const query = searchQuery.toLowerCase();
+    const targetProjectId =
+      selectedProjectFilter !== "all" ? normalizeProjectIdValue(selectedProjectFilter) : "";
 
-    return projects
+    const scopedProjects = targetProjectId
+      ? projects.filter(
+          (p) => normalizeProjectIdValue(p.project_id ?? p.id) === targetProjectId,
+        )
+      : projects;
+
+    return scopedProjects
       .map((p) => {
+        const pid = p.project_id ?? p.id;
         const projectMatchesSearch =
           (p.name || "").toLowerCase().includes(query) ||
           (p.description || "").toLowerCase().includes(query);
 
-        // Filter tasks within this project based on current filters AND visibility
-        const projectTasksFromMain = tasks.filter(t => t.projectId && String(t.projectId) === String(p.project_id || p.id));
+        // Combine tasks from main state and project-scoped cache, strictly filtered by projectId
+        const rawProjectTasks = Array.isArray(p.tasks) ? p.tasks : [];
+        const combinedProjectTasksMap = new Map<string, any>();
+        rawProjectTasks.forEach((t: any) => {
+          if (t && matchesSelectedProjectId(t, pid)) {
+            combinedProjectTasksMap.set(String(t.id), t);
+          }
+        });
+        tasks.forEach((t) => {
+          if (t && matchesSelectedProjectId(t, pid)) {
+            const existing = combinedProjectTasksMap.get(String(t.id));
+            combinedProjectTasksMap.set(String(t.id), existing ? { ...existing, ...t } : t);
+          }
+        });
+        const projectTasksFromMain = Array.from(combinedProjectTasksMap.values());
+
         const filteredProjectTasks = projectTasksFromMain.filter((task: any) => {
           // 1. Visibility Check
           if (!isTaskVisible(task)) return false;
@@ -1983,20 +2177,22 @@ setTasks(sortedTasks);
         });
 
         const sortedProjectTasks = [...filteredProjectTasks].sort((a: any, b: any) => {
-  const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
-  const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+          const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+          const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+          return dateB - dateA;
+        });
 
-  return dateB - dateA;
-});
-
-return {
-  ...p,
-  filteredTasks: sortedProjectTasks,
-  projectMatchesSearch,
-};
+        return {
+          ...p,
+          filteredTasks: sortedProjectTasks,
+          projectMatchesSearch,
+        };
       })
-      .filter((p) => p.projectMatchesSearch || p.filteredTasks.length > 0);
-  }, [projects, tasks, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch]);
+      .filter((p) => {
+        if (targetProjectId) return true;
+        return p.projectMatchesSearch || p.filteredTasks.length > 0;
+      });
+  }, [projects, tasks, selectedProjectFilter, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch]);
 
   // Paginated projects
   const paginatedProjects = useMemo(() => {
@@ -2059,7 +2255,7 @@ return {
   useEffect(() => {
     setProjectCurrentPage(1);
     setProjectTaskPages({});
-  }, [searchQuery, filterStatus, isOverdueFilterActive, taskOwnershipFilter]);
+  }, [searchQuery, filterStatus, isOverdueFilterActive, taskOwnershipFilter, selectedProjectFilter]);
 
   // Counts for the Project View stat cards
   const projectCounts = useMemo(() => {
@@ -4408,6 +4604,31 @@ return {
                         </SelectContent>
                       </Select>
                     </div>
+
+                    <div className="flex flex-col gap-2">
+                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                        Project
+                      </Label>
+                      <Select
+                        value={selectedProjectFilter}
+                        onValueChange={handleProjectFilterChange}
+                      >
+                        <SelectTrigger className="w-full sm:w-[190px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 rounded-lg shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
+                          <SelectValue placeholder="All Projects" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Projects</SelectItem>
+                          {projects.map((p: any) => {
+                            const pid = String(p.project_id ?? p.id);
+                            return (
+                              <SelectItem key={pid} value={pid}>
+                                {p.name || `Project #${pid}`}
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
 
                   <div className="flex items-end gap-3">
@@ -4485,7 +4706,7 @@ return {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {isLoadingTasks ? (
+                          {isLoadingTasks || isLoadingSelectedProjectTasks ? (
                             <TableRow>
                               <TableCell
                                 colSpan={8}
@@ -4500,13 +4721,15 @@ return {
                                 colSpan={8}
                                 className="text-center py-8 text-muted-foreground"
                               >
-                                {taskOwnershipFilter === "all"
-                                  ? "No tasks found in the system"
-                                  : taskOwnershipFilter === "created"
-                                    ? normalizedUserRole === "admin"
-                                      ? "No tasks created yet. Create your first task to get started."
-                                      : "No tasks created by you yet"
-                                    : "No tasks assigned to you yet"}
+                                {selectedProjectFilter !== "all"
+                                  ? "No matching tasks found for the selected project."
+                                  : taskOwnershipFilter === "all"
+                                    ? "No tasks found in the system"
+                                    : taskOwnershipFilter === "created"
+                                      ? normalizedUserRole === "admin"
+                                        ? "No tasks created yet. Create your first task to get started."
+                                        : "No tasks created by you yet"
+                                      : "No tasks assigned to you yet"}
                               </TableCell>
                             </TableRow>
                           ) : (
@@ -4761,6 +4984,7 @@ return {
                           onItemsPerPageChange={setTaskItemsPerPage}
                           showItemsPerPage={true}
                           showEntriesInfo={true}
+                          entriesLabel="tasks"
                         />
                       </div>
                     )}
@@ -4768,6 +4992,17 @@ return {
                 </div>
               ) : (
                 <div className="space-y-6">
+                  {isLoadingTasks || isLoadingSelectedProjectTasks ? (
+                    <div className="py-12 text-center text-muted-foreground font-medium">
+                      Loading tasks...
+                    </div>
+                  ) : visibleTasks.length === 0 ? (
+                    <div className="py-12 text-center text-muted-foreground font-medium rounded-xl border-2 border-dashed border-black/15">
+                      {selectedProjectFilter !== "all"
+                        ? "No matching tasks found for the selected project."
+                        : "No matching tasks found."}
+                    </div>
+                  ) : null}
                   <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
                     {paginatedTasks.map((task) => {
                       const assignedByInfo = getAssignedByInfo(
@@ -5076,6 +5311,7 @@ return {
                         onItemsPerPageChange={setTaskItemsPerPage}
                         showItemsPerPage={true}
                         showEntriesInfo={true}
+                        entriesLabel="tasks"
                       />
                     </div>
                   )}
@@ -5154,23 +5390,23 @@ return {
                     <CardTitle className="text-[20px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>Filter Projects</CardTitle>
                   </div>
 
-                  <div className="flex flex-wrap items-end justify-between gap-4">
-                    <div className="flex min-w-0 flex-1 flex-wrap items-end gap-4">
-                      <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-4">
+                    {/* Row 1: Search, Status, and Ownership */}
+                    <div className="flex flex-wrap items-end gap-4">
+                      <div className="flex flex-col gap-2 w-full sm:w-auto">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
                         <div className="relative">
                           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
                           <Input
-                            className="pl-9 w-full sm:w-[280px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm"
+                            className="pl-9 w-full sm:w-[260px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm text-[14px] text-black dark:text-white font-medium"
                             placeholder="Search projects, tasks, assignees..."
-                            style={{ color: '#000000', fontSize: '14px' }}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                           />
                         </div>
                       </div>
 
-                      <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-2 w-full sm:w-auto">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
                         <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
                           <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}><SelectValue /></SelectTrigger>
@@ -5185,7 +5421,7 @@ return {
                         </Select>
                       </div>
 
-                      <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-2 w-full sm:w-auto">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
                         <Select
                           value={taskOwnershipFilter}
@@ -5205,79 +5441,105 @@ return {
                       </div>
                     </div>
 
-                    <div className="ml-auto flex flex-wrap items-end gap-3">
-                      <div className="flex flex-col gap-2">
-                        <Label className="text-[14px] font-black text-black dark:text-white">View Mode</Label>
-                        <div className="flex h-11 rounded-xl border-2 border-black/10 bg-slate-100 p-1 shadow-inner dark:border-white/10 dark:bg-slate-800">
-                          <Button
-                            variant={projectViewMode === "list" ? "default" : "ghost"}
-                            size="sm"
-                            onClick={() => setProjectViewMode("list")}
-                            className={cn(
-                              "h-full rounded-lg px-4 transition-all duration-200",
-                              projectViewMode === "list"
-                                ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
-                                : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
-                            )}
-                          >
-                            <ListTodo className="mr-2 h-4 w-4" />
-                            List
-                          </Button>
-                          <Button
-                            variant={projectViewMode === "grid" ? "default" : "ghost"}
-                            size="sm"
-                            onClick={() => setProjectViewMode("grid")}
-                            className={cn(
-                              "h-full rounded-lg px-4 transition-all duration-200",
-                              projectViewMode === "grid"
-                                ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
-                                : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
-                            )}
-                          >
-                            <Grid3x3 className="mr-2 h-4 w-4" />
-                            Grid
-                          </Button>
-                        </div>
+                    {/* Row 2: Project on left, View Mode & Actions aligned on right */}
+                    <div className="flex flex-wrap items-end justify-between gap-4">
+                      <div className="flex flex-col gap-2 w-full sm:w-auto">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Project</Label>
+                        <Select
+                          value={selectedProjectFilter}
+                          onValueChange={handleProjectFilterChange}
+                        >
+                          <SelectTrigger className="w-full sm:w-[190px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
+                            <SelectValue placeholder="All Projects" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Projects</SelectItem>
+                            {projects.map((p: any) => {
+                              const pid = String(p.project_id ?? p.id);
+                              return (
+                                <SelectItem key={pid} value={pid}>
+                                  {p.name || `Project #${pid}`}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
                       </div>
 
-                      <div className="flex flex-col gap-2">
-                        <Label className="text-[14px] font-black text-black dark:text-white">Actions</Label>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={handleProjectExport}
-                          disabled={isProjectExporting || filteredProjects.length === 0}
-                          title={
-                            filteredProjects.length === 0
-                              ? "No projects available to export"
-                              : expandedProjectsForExport.length === 1
-                              ? `Export PDF report for ${expandedProjectsForExport[0].name}`
-                              : expandedProjectsForExport.length > 1
-                              ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
-                              : "Export PDF report for all projects"
-                          }
-                          className="h-11 gap-2 rounded-lg border-2 border-black/20 bg-white px-6 text-[14px] font-black text-black shadow-sm transition-all duration-200 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-white/20 dark:bg-gray-950 dark:text-white dark:hover:border-blue-600 dark:hover:bg-blue-600 disabled:opacity-50"
-                        >
-                          {isProjectExporting ? (
-                            <>
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                              Exporting...
-                            </>
-                          ) : (
-                            <>
-                              <Download className="h-4 w-4" />
-                              Export PDF
-                            </>
-                          )}
-                        </Button>
+                      <div className="flex flex-wrap items-end gap-3">
+                        <div className="flex flex-col gap-2">
+                          <Label className="text-[14px] font-black text-black dark:text-white">View Mode</Label>
+                          <div className="flex h-11 rounded-xl border-2 border-black/10 bg-slate-100 p-1 shadow-inner dark:border-white/10 dark:bg-slate-800">
+                            <Button
+                              variant={projectViewMode === "list" ? "default" : "ghost"}
+                              size="sm"
+                              onClick={() => setProjectViewMode("list")}
+                              className={cn(
+                                "h-full rounded-lg px-4 transition-all duration-200",
+                                projectViewMode === "list"
+                                  ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
+                                  : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                              )}
+                            >
+                              <ListTodo className="mr-2 h-4 w-4" />
+                              List
+                            </Button>
+                            <Button
+                              variant={projectViewMode === "grid" ? "default" : "ghost"}
+                              size="sm"
+                              onClick={() => setProjectViewMode("grid")}
+                              className={cn(
+                                "h-full rounded-lg px-4 transition-all duration-200",
+                                projectViewMode === "grid"
+                                  ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
+                                  : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                              )}
+                            >
+                              <Grid3x3 className="mr-2 h-4 w-4" />
+                              Grid
+                            </Button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col gap-2">
+                          <Label className="text-[14px] font-black text-black dark:text-white">Actions</Label>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={handleProjectExport}
+                            disabled={isProjectExporting || filteredProjects.length === 0}
+                            title={
+                              filteredProjects.length === 0
+                                ? "No projects available to export"
+                                : expandedProjectsForExport.length === 1
+                                ? `Export PDF report for ${expandedProjectsForExport[0].name}`
+                                : expandedProjectsForExport.length > 1
+                                ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
+                                : "Export PDF report for all projects"
+                            }
+                            className="h-11 gap-2 rounded-lg border-2 border-black/20 bg-white px-6 text-[14px] font-black text-black shadow-sm transition-all duration-200 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-white/20 dark:bg-gray-950 dark:text-white dark:hover:border-blue-600 dark:hover:bg-blue-600 disabled:opacity-50"
+                          >
+                            {isProjectExporting ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Exporting...
+                              </>
+                            ) : (
+                              <>
+                                <Download className="h-4 w-4" />
+                                Export PDF
+                              </>
+                            )}
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </div>
               </CardHeader>
               <CardContent className="pt-6">
-                {isProjectsLoading ? (
+                {isProjectsLoading || isLoadingSelectedProjectTasks ? (
                   <div className="p-8 space-y-4">
                     {[1, 2, 3].map((i) => (<div key={i} className="h-24 w-full rounded-2xl bg-slate-50 dark:bg-slate-900 animate-pulse" />))}
                   </div>
@@ -5319,7 +5581,7 @@ return {
                                   <div className="flex flex-wrap items-center gap-4 mt-2">
                                     <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-3 py-1 rounded-full border-2 border-black/5" style={{ color: '#000000', fontSize: '12px' }}>
                                       <ClipboardList className="h-3.5 w-3.5" />
-                                      {project.task_count} Tasks
+                                      {project.filteredTasks.length} {project.filteredTasks.length === 1 ? "Task" : "Tasks"}
                                     </div>
                                     <div className={`flex items-center gap-1.5 uppercase tracking-widest px-3 py-1 rounded-full border-2 ${(project.status || '').toLowerCase().includes('progress') ? 'bg-blue-50 border-blue-100' : 'bg-slate-50 border-black/5'}`} style={{ fontSize: '12px', color: (project.status || '').toLowerCase().includes('progress') ? '#2563EB' : (project.status || '').toLowerCase().includes('completed') ? '#16A34A' : (project.status || '').toLowerCase().includes('cancelled') ? '#DC2626' : (project.status || '').toLowerCase().includes('archived') ? '#EAB308' : '#000000' }}>
                                       {project.status || 'Active'}
