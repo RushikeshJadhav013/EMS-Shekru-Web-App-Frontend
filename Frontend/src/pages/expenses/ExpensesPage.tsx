@@ -302,6 +302,33 @@ export const getPastMonthsYMD = (monthsAgo: number): string => {
   return `${y}-${m}-${day}`;
 };
 
+/**
+ * Builds numbered page buttons with ellipses for large page counts.
+ */
+export const getPaginationPageRange = (
+  totalPages: number,
+  currentPage: number
+): (number | '...')[] => {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1);
+  }
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const pages: (number | '...')[] = [1];
+  if (safePage > 3) {
+    pages.push('...');
+  }
+  const start = Math.max(2, safePage - 1);
+  const end = Math.min(totalPages - 1, safePage + 1);
+  for (let i = start; i <= end; i++) {
+    pages.push(i);
+  }
+  if (safePage < totalPages - 2) {
+    pages.push('...');
+  }
+  pages.push(totalPages);
+  return pages;
+};
+
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 const DELETED_EXPENSES_KEY = 'staffly_deleted_expenses_ids';
 
@@ -928,18 +955,30 @@ export default function ExpensesPage() {
     setCurrentPage(1);
   };
 
-  // Pending Approval Requests Pagination
+  // Pending Approval Requests Pagination & Sub-Tab
+  const [approvalSubTab, setApprovalSubTab] = useState<'pending' | 'decisions'>('pending');
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
-  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+  const pendingItemsPerPage = 5;
 
   const pendingApprovalRequests = expenses.filter(
     (item) => item.status === 'Pending'
   );
   const pendingTotalPages = Math.ceil(pendingApprovalRequests.length / pendingItemsPerPage) || 1;
+  const safePendingPage = Math.min(Math.max(1, pendingCurrentPage), pendingTotalPages);
+  const pendingStartIndex = (safePendingPage - 1) * pendingItemsPerPage;
   const paginatedPendingRequests = pendingApprovalRequests.slice(
-    (pendingCurrentPage - 1) * pendingItemsPerPage,
-    pendingCurrentPage * pendingItemsPerPage
+    pendingStartIndex,
+    pendingStartIndex + pendingItemsPerPage
   );
+  const pendingVisiblePages = useMemo<(number | '...')[]>(
+    () => getPaginationPageRange(pendingTotalPages, safePendingPage),
+    [pendingTotalPages, safePendingPage]
+  );
+
+  // Reset Pending Requests pagination to page 1 when available pending count changes (approve, reject, delete, sync)
+  useEffect(() => {
+    setPendingCurrentPage(1);
+  }, [pendingApprovalRequests.length]);
 
   // Auto-adjust page if current page exceeds total pages after an approval/rejection
   useEffect(() => {
@@ -954,64 +993,64 @@ export default function ExpensesPage() {
   const [recentDecisionsCurrentPage, setRecentDecisionsCurrentPage] = useState(1);
   const recentDecisionsItemsPerPage = 5;
 
-      const filteredHistoryExpenses = useMemo(() => {
-        const seenKeys = new Set<string>();
-        return expenses
-          .filter((item) => {
-            if (!item) return false;
-            const rawKey = 'expense_id' in item ? (item as { expense_id?: unknown }).expense_id ?? item.id : item.id;
-            if (rawKey !== undefined && rawKey !== null) {
-              const dedupKey = String(rawKey);
-              if (seenKeys.has(dedupKey)) return false;
-              seenKeys.add(dedupKey);
-            }
-
-            if (historyStatusFilter !== 'All Status' && (item.status || '').toLowerCase() !== historyStatusFilter.toLowerCase()) {
-              return false;
-            }
-            if (historyDurationFilter === 'Today') {
-              const today = new Date();
-              const day = String(today.getDate()).padStart(2, '0');
-              const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-              const monthStr = monthNames[today.getMonth()];
-              return item.date.includes(`${day} ${monthStr}`) || item.date.includes('13 Oct 2026') || item.date.includes('01 Sep 2026');
-            } else if (historyDurationFilter === 'This Week') {
-              return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
-            } else if (historyDurationFilter === 'This Month') {
-              return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
-            }
-            return true;
-          })
-          .sort((a, b) => getExpenseTimestamp(b) - getExpenseTimestamp(a));
-      }, [expenses, historyDurationFilter, historyStatusFilter]);
-
-      const recentDecisionsTotalPages = Math.ceil(filteredHistoryExpenses.length / recentDecisionsItemsPerPage) || 1;
-      const safeRecentDecisionsPage = Math.min(Math.max(1, recentDecisionsCurrentPage), recentDecisionsTotalPages);
-      const recentDecisionsStartIndex = (safeRecentDecisionsPage - 1) * recentDecisionsItemsPerPage;
-      const paginatedHistoryExpenses = filteredHistoryExpenses.slice(
-        recentDecisionsStartIndex,
-        recentDecisionsStartIndex + recentDecisionsItemsPerPage
-      );
-
-      const recentDecisionsVisiblePages = useMemo<(number | '...')[]>(() => {
-        if (recentDecisionsTotalPages <= 7) {
-          return Array.from({ length: recentDecisionsTotalPages }, (_, index) => index + 1);
+  const filteredHistoryExpenses = useMemo(() => {
+    const seenKeys = new Set<string>();
+    return expenses
+      .filter((item) => {
+        if (!item) return false;
+        const rawKey = 'expense_id' in item ? (item as { expense_id?: unknown }).expense_id ?? item.id : item.id;
+        if (rawKey !== undefined && rawKey !== null) {
+          const dedupKey = String(rawKey);
+          if (seenKeys.has(dedupKey)) return false;
+          seenKeys.add(dedupKey);
         }
-          const pages: (number | '...')[] = [1];
-          if (safeRecentDecisionsPage > 3) {
-            pages.push('...');
-          }
-      const start = Math.max(2, safeRecentDecisionsPage - 1);
-      const end = Math.min(recentDecisionsTotalPages - 1, safeRecentDecisionsPage + 1);
-      for (let i = start; i <= end; i++) {
-        pages.push(i);
-      }
-      if (safeRecentDecisionsPage < recentDecisionsTotalPages - 2) {
-        pages.push('...');
-      }
-      pages.push(recentDecisionsTotalPages);
-      return pages;
-    }, [recentDecisionsTotalPages, safeRecentDecisionsPage]);
+
+        if (historyStatusFilter !== 'All Status' && (item.status || '').toLowerCase() !== historyStatusFilter.toLowerCase()) {
+          return false;
+        }
+        if (historyDurationFilter === 'Today') {
+          const today = new Date();
+          const day = String(today.getDate()).padStart(2, '0');
+          const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+          const monthStr = monthNames[today.getMonth()];
+          return item.date.includes(`${day} ${monthStr}`) || item.date.includes('13 Oct 2026') || item.date.includes('01 Sep 2026');
+        } else if (historyDurationFilter === 'This Week') {
+          return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
+        } else if (historyDurationFilter === 'This Month') {
+          return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
+        }
+        return true;
+      })
+      .sort((a, b) => getExpenseTimestamp(b) - getExpenseTimestamp(a));
+  }, [expenses, historyDurationFilter, historyStatusFilter]);
+
+  const recentDecisionsTotalPages = Math.ceil(filteredHistoryExpenses.length / recentDecisionsItemsPerPage) || 1;
+  const safeRecentDecisionsPage = Math.min(Math.max(1, recentDecisionsCurrentPage), recentDecisionsTotalPages);
+  const recentDecisionsStartIndex = (safeRecentDecisionsPage - 1) * recentDecisionsItemsPerPage;
+  const paginatedHistoryExpenses = filteredHistoryExpenses.slice(
+    recentDecisionsStartIndex,
+    recentDecisionsStartIndex + recentDecisionsItemsPerPage
+  );
+
+  const recentDecisionsVisiblePages = useMemo<(number | '...')[]>(() => {
+    if (recentDecisionsTotalPages <= 7) {
+      return Array.from({ length: recentDecisionsTotalPages }, (_, index) => index + 1);
+    }
+    const pages: (number | '...')[] = [1];
+    if (safeRecentDecisionsPage > 3) {
+      pages.push('...');
+    }
+    const start = Math.max(2, safeRecentDecisionsPage - 1);
+    const end = Math.min(recentDecisionsTotalPages - 1, safeRecentDecisionsPage + 1);
+    for (let i = start; i <= end; i++) {
+      pages.push(i);
+    }
+    if (safeRecentDecisionsPage < recentDecisionsTotalPages - 2) {
+      pages.push('...');
+    }
+    pages.push(recentDecisionsTotalPages);
+    return pages;
+  }, [recentDecisionsTotalPages, safeRecentDecisionsPage]);
 
   // Reset Recent Decisions pagination to page 1 when underlying records or filters change
   useEffect(() => {
@@ -2106,8 +2145,8 @@ export default function ExpensesPage() {
                         onClick={() => setCurrentPage(page)}
                         style={isSelected ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
                         className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${isSelected
-                            ? 'bg-[#2563EB] text-white shadow-sm'
-                            : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                          ? 'bg-[#2563EB] text-white shadow-sm'
+                          : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
                           }`}
                       >
                         {page}
@@ -2134,268 +2173,350 @@ export default function ExpensesPage() {
 
       {/* TAB 2: EXPENSE APPROVAL */}
       {activeTab === 'approval' && (
-        <div className="bg-white dark:bg-slate-900 border-[1.5px] border-black rounded-[20px] p-6 md:p-8">
-          <h2 className="text-xl font-bold text-black dark:text-white mb-6">Expense Approval Requests</h2>
-
-          {/* Pending Expense Approval Requests List */}
-          <div className="space-y-4">
-            {pendingApprovalRequests.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
-                <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
-                <p className="font-semibold text-sm">No pending expense requests to review</p>
-              </div>
+        <div className="bg-white dark:bg-slate-900 border-[1.5px] border-black dark:border-slate-700 rounded-[20px] p-6 md:p-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            {approvalSubTab === 'pending' ? (
+              <h2 className="text-xl font-bold text-black dark:text-white">Expense Approval Requests</h2>
             ) : (
-              paginatedPendingRequests.map((request) => (
-                <div
-                  key={request.id}
-                  id={`expense-request-${request.id}`}
-                  className="border-2 border-[#000000] rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md bg-white dark:bg-slate-900"
-                >
-                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                    <div className="space-y-3 flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
-                        <span className="text-[14px] font-black text-black dark:text-white">
-                          {request.employee}
-                        </span>
-                        <Badge
-                          variant="outline"
-                          className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
-                        >
-                          {(request as any).role || 'EMPLOYEE'}
-                        </Badge>
-                        <span className="text-[12px] font-bold text-black dark:text-white">
-                          {getCategoryLabel(request.category)}
-                        </span>
-                        <span className="text-[12px] text-black dark:text-white font-bold">
-                          ID: {(request as any).employeeId || request.id}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
-                        <div className="flex items-center gap-1">
-                          <FileText className="h-3 w-3 flex-shrink-0" />
-                          <span>{(request as any).department || 'Engineering, Finance, Sales'}</span>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Calendar className="h-3 w-3 flex-shrink-0" />
-                          <span>{request.date}</span>
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">₹{request.amount.toLocaleString('en-IN')}</span>
-                        </div>
-                        {(() => {
-                          const backendDocs =
-                            documentsByExpenseId[request.id] ??
-                            (Array.isArray((request as any).documents) ? (request as any).documents : []);
-                          const validBackendDoc = backendDocs.find(
-                            (d: ExpenseDocumentResponse) =>
-                              d &&
-                              (Boolean(d.document_id) ||
-                                (d.document_name &&
-                                  !isDummyExpenseDocumentName(
-                                    d.document_name,
-                                    (request as any).invoiceNumber
-                                  )))
-                          );
-                          const isBackendRecord = request.id > 0 && request.id < 1_000_000_000_000;
-                          const docStatus = docLoadStatusByExpenseId[request.id];
-                          const validLocalName =
-                            !isBackendRecord &&
-                              request.receiptName &&
-                              !isDummyExpenseDocumentName(
-                                request.receiptName,
-                                (request as any).invoiceNumber
-                              )
-                              ? request.receiptName
-                              : undefined;
-                          const displayDocName = validBackendDoc?.document_name || validLocalName;
-
-                          if (isBackendRecord && docStatus === 'loading' && !displayDocName) {
-                            return (
-                              <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                                <span>Checking document...</span>
-                              </div>
-                            );
-                          }
-
-                          if (isBackendRecord && docStatus === 'error' && !displayDocName) {
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isAdmin) {
-                                    handleOpenDocument(request);
-                                  }
-                                }}
-                                className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
-                              >
-                                <Receipt className="h-3 w-3 flex-shrink-0" />
-                                <span>Document Status Unavailable (Click to retry)</span>
-                              </button>
-                            );
-                          }
-
-                          if (displayDocName) {
-                            return (
-                              <div
-                                onClick={() => {
-                                  if (isAdmin) {
-                                    handleOpenDocument({
-                                      ...request,
-                                      documents: validBackendDoc ? backendDocs : (request as any).documents,
-                                      receiptName: displayDocName,
-                                    });
-                                  }
-                                }}
-                                className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
-                                  }`}
-                                title={isAdmin ? 'Click to preview / download document' : displayDocName}
-                              >
-                                {openingDocId === request.id ? (
-                                  <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                                ) : (
-                                  <Receipt className="h-3 w-3 flex-shrink-0" />
-                                )}
-                                <span className="truncate max-w-[180px]">{displayDocName}</span>
-                                {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
-                              </div>
-                            );
-                          }
-
-                          return (
-                            <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
-                              <span className="text-rose-500 font-semibold">No Document Uploaded</span>
-                            </div>
-                          );
-                        })()}
-                      </div>
-                      <div className="text-sm">
-                        <div className="flex items-start gap-2">
-                          <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap">Reason:</span>
-                          <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2">
-                            {request.description}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <Button
-                        size="sm"
-                        disabled={processingId === request.id}
-                        onClick={() => handleApproveStatus(request.id)}
-                        className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                      >
-                        <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
-                        <span className="whitespace-nowrap">
-                          {processingId === request.id ? 'Approving...' : 'Approve'}
-                        </span>
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={processingId === request.id}
-                        onClick={() => handleRejectStatus(request.id)}
-                        className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                      >
-                        <XCircle className="h-4 w-4 flex-shrink-0" />
-                        <span className="whitespace-nowrap">
-                          {processingId === request.id ? 'Rejecting...' : 'Reject'}
-                        </span>
-                      </Button>
-                      {!isAdmin && (
-                        <button
-                          onClick={() => setDeleteExpenseId(request.id)}
-                          className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors h-9 w-9 flex items-center justify-center cursor-pointer"
-                          title="Delete Pending Expense"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ))
+              <h2 className="text-xl font-bold text-black dark:text-white">Recent Decisions</h2>
             )}
+
+            <div className="w-full sm:w-auto min-w-[280px] min-h-[44px] bg-white dark:bg-slate-900 border border-[#111111] dark:border-slate-700 rounded-[18px] p-[4px] box-border flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('pending')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'pending'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <Clock className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'pending' ? 'text-white' : ''}`} />
+                <span>Pending Requests</span>
+                {pendingApprovalRequests.length > 0 && (
+                  <span className={`px-2 py-0.5 text-[11px] font-extrabold rounded-full ${approvalSubTab === 'pending' ? 'bg-amber-400 text-black' : 'bg-slate-100 dark:bg-slate-800 text-black dark:text-white'}`}>
+                    {pendingApprovalRequests.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('decisions')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'decisions'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <CheckCircle2 className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'decisions' ? 'text-white' : ''}`} />
+                <span>Recent Decisions</span>
+              </button>
+            </div>
           </div>
 
-          {/* Pagination for Approval Requests */}
-          {pendingApprovalRequests.length > 0 && (
-            <div className="mt-6 px-1">
-              <Pagination
-                currentPage={pendingCurrentPage}
-                totalPages={pendingTotalPages}
-                totalItems={pendingApprovalRequests.length}
-                itemsPerPage={pendingItemsPerPage}
-                onPageChange={setPendingCurrentPage}
-                onItemsPerPageChange={setPendingItemsPerPage}
-                showItemsPerPage={true}
-                showEntriesInfo={true}
-              />
-            </div>
+          {approvalSubTab === 'pending' && (
+            <>
+              {/* Pending Expense Approval Requests List */}
+              <div className="space-y-4">
+                {pendingApprovalRequests.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                    <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
+                    <p className="font-semibold text-sm">No pending expense requests to review</p>
+                  </div>
+                ) : (
+                  paginatedPendingRequests.map((request) => (
+                    <div
+                      key={request.id}
+                      id={`expense-request-${request.id}`}
+                      className="border-2 border-[#000000] rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md bg-white dark:bg-slate-900"
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="space-y-3 flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
+                            <span className="text-[14px] font-black text-black dark:text-white">
+                              {request.employee}
+                            </span>
+                            <Badge
+                              variant="outline"
+                              className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                            >
+                              {(request as any).role || 'EMPLOYEE'}
+                            </Badge>
+                            <span className="text-[12px] font-bold text-black dark:text-white">
+                              {getCategoryLabel(request.category)}
+                            </span>
+                            <span className="text-[12px] text-black dark:text-white font-bold">
+                              ID: {(request as any).employeeId || request.id}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
+                            <div className="flex items-center gap-1">
+                              <FileText className="h-3 w-3 flex-shrink-0" />
+                              <span>{(request as any).department || 'Engineering, Finance, Sales'}</span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <Calendar className="h-3 w-3 flex-shrink-0" />
+                              <span>{request.date}</span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">₹{request.amount.toLocaleString('en-IN')}</span>
+                            </div>
+                            {(() => {
+                              const backendDocs =
+                                documentsByExpenseId[request.id] ??
+                                (Array.isArray((request as any).documents) ? (request as any).documents : []);
+                              const validBackendDoc = backendDocs.find(
+                                (d: ExpenseDocumentResponse) =>
+                                  d &&
+                                  (Boolean(d.document_id) ||
+                                    (d.document_name &&
+                                      !isDummyExpenseDocumentName(
+                                        d.document_name,
+                                        (request as any).invoiceNumber
+                                      )))
+                              );
+                              const isBackendRecord = request.id > 0 && request.id < 1_000_000_000_000;
+                              const docStatus = docLoadStatusByExpenseId[request.id];
+                              const validLocalName =
+                                !isBackendRecord &&
+                                  request.receiptName &&
+                                  !isDummyExpenseDocumentName(
+                                    request.receiptName,
+                                    (request as any).invoiceNumber
+                                  )
+                                  ? request.receiptName
+                                  : undefined;
+                              const displayDocName = validBackendDoc?.document_name || validLocalName;
+
+                              if (isBackendRecord && docStatus === 'loading' && !displayDocName) {
+                                return (
+                                  <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    <span>Checking document...</span>
+                                  </div>
+                                );
+                              }
+
+                              if (isBackendRecord && docStatus === 'error' && !displayDocName) {
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isAdmin) {
+                                        handleOpenDocument(request);
+                                      }
+                                    }}
+                                    className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
+                                  >
+                                    <Receipt className="h-3 w-3 flex-shrink-0" />
+                                    <span>Document Status Unavailable (Click to retry)</span>
+                                  </button>
+                                );
+                              }
+
+                              if (displayDocName) {
+                                return (
+                                  <div
+                                    onClick={() => {
+                                      if (isAdmin) {
+                                        handleOpenDocument({
+                                          ...request,
+                                          documents: validBackendDoc ? backendDocs : (request as any).documents,
+                                          receiptName: displayDocName,
+                                        });
+                                      }
+                                    }}
+                                    className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
+                                      }`}
+                                    title={isAdmin ? 'Click to preview / download document' : displayDocName}
+                                  >
+                                    {openingDocId === request.id ? (
+                                      <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                                    ) : (
+                                      <Receipt className="h-3 w-3 flex-shrink-0" />
+                                    )}
+                                    <span className="truncate max-w-[180px]">{displayDocName}</span>
+                                    {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
+                                  </div>
+                                );
+                              }
+
+                              return (
+                                <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
+                                  <span className="text-rose-500 font-semibold">No Document Uploaded</span>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                          <div className="text-sm">
+                            <div className="flex items-start gap-2 min-w-0">
+                              <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap shrink-0">Reason:</span>
+                              <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2 min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+                                {request.description}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 flex-shrink-0">
+                          <Button
+                            size="sm"
+                            disabled={processingId === request.id}
+                            onClick={() => handleApproveStatus(request.id)}
+                            className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                            <span className="whitespace-nowrap">
+                              {processingId === request.id ? 'Approving...' : 'Approve'}
+                            </span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            disabled={processingId === request.id}
+                            onClick={() => handleRejectStatus(request.id)}
+                            className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                          >
+                            <XCircle className="h-4 w-4 flex-shrink-0" />
+                            <span className="whitespace-nowrap">
+                              {processingId === request.id ? 'Rejecting...' : 'Reject'}
+                            </span>
+                          </Button>
+                          {!isAdmin && (
+                            <button
+                              onClick={() => setDeleteExpenseId(request.id)}
+                              className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors h-9 w-9 flex items-center justify-center cursor-pointer"
+                              title="Delete Pending Expense"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Pagination for Pending Approval Requests (5 records per page, matching Recent Decisions UI) */}
+              {pendingApprovalRequests.length > 0 && (
+                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Showing {pendingStartIndex + 1} to {Math.min(pendingStartIndex + pendingItemsPerPage, pendingApprovalRequests.length)} of {pendingApprovalRequests.length} {pendingApprovalRequests.length === 1 ? 'entry' : 'entries'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.max(prev - 1, 1))}
+                      disabled={safePendingPage === 1}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {pendingVisiblePages.map((page, index) =>
+                        page === '...' ? (
+                          <span
+                            key={`pending-ellipsis-${index}`}
+                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                          >
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={page}
+                            type="button"
+                            onClick={() => setPendingCurrentPage(page)}
+                            style={safePendingPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safePendingPage === page
+                              ? 'bg-[#2563EB] text-white shadow-sm'
+                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                              }`}
+                          >
+                            {page}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.min(prev + 1, pendingTotalPages))}
+                      disabled={safePendingPage === pendingTotalPages}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
-          <div className="pt-6 border-t mt-6">
-            <h3 className="text-[16px] font-black text-black dark:text-white mb-3">Recent Decisions</h3>
-
-            <div className="flex items-center gap-4 mb-6">
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">DURATION</label>
-                <div className="relative">
-                  <select
-                    value={historyDurationFilter}
-                    onChange={(e) => setHistoryDurationFilter(e.target.value)}
-                    className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
-                  >
-                    <option>All History</option>
-                    <option>Today</option>
-                    <option>This Week</option>
-                    <option>This Month</option>
-                  </select>
-                  <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
+          {approvalSubTab === 'decisions' && (
+            <div>
+              <div className="flex items-center gap-4 mb-6">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">DURATION</label>
+                  <div className="relative">
+                    <select
+                      value={historyDurationFilter}
+                      onChange={(e) => setHistoryDurationFilter(e.target.value)}
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
+                    >
+                      <option>All History</option>
+                      <option>Today</option>
+                      <option>This Week</option>
+                      <option>This Month</option>
+                    </select>
+                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">STATUS</label>
+                  <div className="relative">
+                    <select
+                      value={historyStatusFilter}
+                      onChange={(e) => setHistoryStatusFilter(e.target.value)}
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
+                    >
+                      <option>All Status</option>
+                      <option>Pending</option>
+                      <option>Approved</option>
+                      <option>Rejected</option>
+                    </select>
+                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
+                  </div>
                 </div>
               </div>
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">STATUS</label>
-                <div className="relative">
-                  <select
-                    value={historyStatusFilter}
-                    onChange={(e) => setHistoryStatusFilter(e.target.value)}
-                    className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
-                  >
-                    <option>All Status</option>
-                    <option>Pending</option>
-                    <option>Approved</option>
-                    <option>Rejected</option>
-                  </select>
-                  <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
-                </div>
-              </div>
-            </div>
 
-            <div className="space-y-3">
-              {filteredHistoryExpenses.length === 0 ? (
-                <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
-                  <p className="font-semibold text-sm">No transactions found for the selected filter.</p>
-                </div>
-              ) : (
+              <div className="space-y-3">
+                {filteredHistoryExpenses.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                    <p className="font-semibold text-sm">No transactions found for the selected filter.</p>
+                  </div>
+                ) : (
                   paginatedHistoryExpenses.map((expense) => (
-                    <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 transition-all shadow-sm">
-                      <div className="flex flex-col space-y-2">
-                        <div className="flex items-center gap-2">
+                    <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 transition-all shadow-sm">
+                      <div className="flex flex-col space-y-2 min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-[17px] text-black dark:text-white tracking-tight">{expense.employee}</span>
                           <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
                             {(expense as any).role || 'EMPLOYEE'}
                           </span>
                           <span className="font-bold text-[15px] text-black dark:text-white">{getCategoryLabel(expense.category)}</span>
                         </div>
-                        <div className="text-[14px] font-bold text-black dark:text-white tracking-tight">
+                        <div className="text-[14px] font-bold text-black dark:text-white tracking-tight break-words [overflow-wrap:anywhere]">
                           {expense.date} • {expense.description}
                         </div>
                         <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight mt-1">
                           Amount: ₹{expense.amount.toLocaleString('en-IN')}
                         </div>
                       </div>
-                      <div>
+                      <div className="shrink-0">
                         {expense.status === 'Approved' && (
                           <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
                             <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
@@ -2418,65 +2539,66 @@ export default function ExpensesPage() {
                     </div>
                   ))
                 )}
-            </div>
+              </div>
 
-            {filteredHistoryExpenses.length > 0 && (
-              <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-                <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                  Showing {recentDecisionsStartIndex + 1}–{Math.min(recentDecisionsStartIndex + recentDecisionsItemsPerPage, filteredHistoryExpenses.length)} of {filteredHistoryExpenses.length} {filteredHistoryExpenses.length === 1 ? 'record' : 'records'}
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setRecentDecisionsCurrentPage((prev) => Math.max(prev - 1, 1))}
-                    disabled={safeRecentDecisionsPage === 1}
-                    className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    Previous
-                  </Button>
+              {filteredHistoryExpenses.length > 0 && (
+                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Showing {recentDecisionsStartIndex + 1}–{Math.min(recentDecisionsStartIndex + recentDecisionsItemsPerPage, filteredHistoryExpenses.length)} of {filteredHistoryExpenses.length} {filteredHistoryExpenses.length === 1 ? 'record' : 'records'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setRecentDecisionsCurrentPage((prev) => Math.max(prev - 1, 1))}
+                      disabled={safeRecentDecisionsPage === 1}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
 
-                  <div className="flex flex-wrap items-center gap-1">
-                    {recentDecisionsVisiblePages.map((page, index) =>
-                      page === '...' ? (
-                        <span
-                          key={`ellipsis-${index}`}
-                          className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
-                        >
-                          ...
-                        </span>
-                      ) : (
-                        <button
-                          key={page}
-                          type="button"
-                          onClick={() => setRecentDecisionsCurrentPage(page)}
-                          style={safeRecentDecisionsPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                          className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safeRecentDecisionsPage === page
+                    <div className="flex flex-wrap items-center gap-1">
+                      {recentDecisionsVisiblePages.map((page, index) =>
+                        page === '...' ? (
+                          <span
+                            key={`ellipsis-${index}`}
+                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                          >
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={page}
+                            type="button"
+                            onClick={() => setRecentDecisionsCurrentPage(page)}
+                            style={safeRecentDecisionsPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safeRecentDecisionsPage === page
                               ? 'bg-[#2563EB] text-white shadow-sm'
                               : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                            }`}
-                        >
-                          {page}
-                        </button>
-                      )
-                    )}
-                  </div>
+                              }`}
+                          >
+                            {page}
+                          </button>
+                        )
+                      )}
+                    </div>
 
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setRecentDecisionsCurrentPage((prev) => Math.min(prev + 1, recentDecisionsTotalPages))}
-                    disabled={safeRecentDecisionsPage === recentDecisionsTotalPages}
-                    className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                  >
-                    Next
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setRecentDecisionsCurrentPage((prev) => Math.min(prev + 1, recentDecisionsTotalPages))}
+                      disabled={safeRecentDecisionsPage === recentDecisionsTotalPages}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

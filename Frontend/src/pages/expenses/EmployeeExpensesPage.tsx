@@ -88,6 +88,7 @@ import {
   getExpenseDateYMD,
   getTodayYMD,
   getPastMonthsYMD,
+  getPaginationPageRange,
 } from '@/pages/expenses/ExpensesPage';
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
@@ -124,9 +125,10 @@ export default function EmployeeExpensesPage() {
   const isEmployeeRoleHidden = ['hr', 'manager', 'tl', 'team_lead', 'teamlead', 'employee', 'staff'].includes(userRole);
   const showEmployeeColumn = !isEmployeeRoleHidden;
   const [activeTab, setActiveTab] = useState<'my' | 'approval'>('my');
+  const [approvalSubTab, setApprovalSubTab] = useState<'pending' | 'decisions'>('pending');
   const [processingApprovalId, setProcessingApprovalId] = useState<number | null>(null);
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
-  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+  const pendingItemsPerPage = 5;
   const [approvalDocsByExpenseId, setApprovalDocsByExpenseId] = useState<Record<number, ExpenseDocumentResponse[]>>({});
   const [approvalDocStatusByExpenseId, setApprovalDocStatusByExpenseId] = useState<Record<number, 'loading' | 'loaded' | 'error'>>({});
   const fetchedApprovalDocIdsRef = useRef<Set<number>>(new Set());
@@ -975,9 +977,15 @@ export default function EmployeeExpensesPage() {
     )
     : [];
   const pendingTotalPages = Math.ceil(pendingApprovalRequests.length / pendingItemsPerPage) || 1;
+  const safePendingPage = Math.min(Math.max(1, pendingCurrentPage), pendingTotalPages);
+  const pendingStartIndex = (safePendingPage - 1) * pendingItemsPerPage;
   const paginatedPendingRequests = pendingApprovalRequests.slice(
-    (pendingCurrentPage - 1) * pendingItemsPerPage,
-    pendingCurrentPage * pendingItemsPerPage
+    pendingStartIndex,
+    pendingStartIndex + pendingItemsPerPage
+  );
+  const pendingVisiblePages = useMemo<(number | '...')[]>(
+    () => getPaginationPageRange(pendingTotalPages, safePendingPage),
+    [pendingTotalPages, safePendingPage]
   );
   const recentDecisionExpenses = isHrApprover
     ? sortAndDedupeExpenses(
@@ -990,6 +998,10 @@ export default function EmployeeExpensesPage() {
       })
     )
     : [];
+
+  useEffect(() => {
+    setPendingCurrentPage(1);
+  }, [pendingApprovalRequests.length]);
 
   useEffect(() => {
     if (pendingCurrentPage > pendingTotalPages) {
@@ -1749,216 +1761,304 @@ export default function EmployeeExpensesPage() {
       {/* 3. HR EXPENSE APPROVAL TAB (Approve & Reject ONLY; no Edit/Delete/Pay/Admin controls) */}
       {isHrApprover && activeTab === 'approval' && (
         <div className="bg-white dark:bg-slate-900 border-[1.5px] border-black dark:border-slate-700 rounded-[20px] p-6 md:p-8">
-          <h2 className="text-xl font-bold text-black dark:text-white mb-6">Expense Approval Requests</h2>
-
-          <div className="space-y-4">
-            {pendingApprovalRequests.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
-                <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
-                <p className="font-semibold text-sm">No pending expense requests to review</p>
-              </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            {approvalSubTab === 'pending' ? (
+              <h2 className="text-xl font-bold text-black dark:text-white">Expense Approval Requests</h2>
             ) : (
-              paginatedPendingRequests.map((request) => {
-                const reqBackendId = resolveBackendExpenseId(request);
-                const backendDocs =
-                  (reqBackendId ? approvalDocsByExpenseId[reqBackendId] : undefined) ??
-                  (Array.isArray((request as any).documents) ? (request as any).documents : []);
-                const validDoc = backendDocs.find(
-                  (d: ExpenseDocumentResponse) =>
-                    d &&
-                    (Boolean(d.document_id) ||
-                      (d.document_name &&
-                        !isDummyExpenseDocumentName(d.document_name, (request as any).invoiceNumber)))
-                );
-                const docStatus = reqBackendId ? approvalDocStatusByExpenseId[reqBackendId] : undefined;
-                const localValidName =
-                  !reqBackendId &&
-                    request.receiptName &&
-                    !isDummyExpenseDocumentName(request.receiptName, (request as any).invoiceNumber)
-                    ? request.receiptName
-                    : undefined;
-                const displayDocName = validDoc?.document_name || localValidName;
-
-                return (
-                  <div
-                    key={request.id}
-                    className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 bg-white dark:bg-slate-900"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                      <div className="space-y-3 flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
-                          <span className="text-[14px] font-black text-black dark:text-white">
-                            {request.employee || 'Staff Member'}
-                          </span>
-                          <Badge
-                            variant="outline"
-                            className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
-                          >
-                            {(request as any).role || 'EMPLOYEE'}
-                          </Badge>
-                          <span className="text-[12px] font-bold text-black dark:text-white">
-                            {getCategoryLabel(request.category)}
-                          </span>
-                          <span className="text-[12px] text-black dark:text-white font-bold">
-                            ID: {(request as any).employeeId || (request as any).employee_id || request.id}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
-                          <div className="flex items-center gap-1">
-                            <FileText className="h-3 w-3 flex-shrink-0" />
-                            <span>{(request as any).department || 'General'}</span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <Calendar className="h-3 w-3 flex-shrink-0" />
-                            <span>{request.date}</span>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">
-                              ₹{Number(request.amount || 0).toLocaleString('en-IN')}
-                            </span>
-                          </div>
-                          {reqBackendId && docStatus === 'loading' && !displayDocName ? (
-                            <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              <span>Checking document...</span>
-                            </div>
-                          ) : reqBackendId && docStatus === 'error' && !displayDocName ? (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenDocument(request)}
-                              className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
-                            >
-                              <Receipt className="h-3 w-3 flex-shrink-0" />
-                              <span>Document Verification Blocked (Click to retry)</span>
-                            </button>
-                          ) : displayDocName ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenDocument({
-                                  ...request,
-                                  documents: validDoc ? backendDocs : (request as any).documents,
-                                  receiptName: displayDocName,
-                                })
-                              }
-                              className="flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] cursor-pointer hover:underline hover:opacity-80"
-                              title="Click to preview / open document"
-                            >
-                              {openingDocId === request.id ? (
-                                <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                              ) : (
-                                <Receipt className="h-3 w-3 flex-shrink-0" />
-                              )}
-                              <span className="truncate max-w-[180px]">{displayDocName}</span>
-                              <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />
-                            </button>
-                          ) : (
-                            <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
-                              <span className="text-rose-500 font-semibold">No Document Uploaded</span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-sm">
-                          <div className="flex items-start gap-2">
-                            <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap">
-                              Reason:
-                            </span>
-                            <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2">
-                              {request.description}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                      {/* ONLY Approve and Reject actions exposed to HR */}
-                      <div className="flex items-center gap-2 flex-shrink-0">
-                        <Button
-                          size="sm"
-                          disabled={processingApprovalId === request.id}
-                          onClick={() => handleHrApprove(request.id)}
-                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                        >
-                          <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
-                          <span className="whitespace-nowrap">
-                            {processingApprovalId === request.id ? 'Approving...' : 'Approve'}
-                          </span>
-                        </Button>
-                        <Button
-                          size="sm"
-                          disabled={processingApprovalId === request.id}
-                          onClick={() => handleHrReject(request.id)}
-                          className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
-                        >
-                          <XCircle className="h-4 w-4 flex-shrink-0" />
-                          <span className="whitespace-nowrap">
-                            {processingApprovalId === request.id ? 'Rejecting...' : 'Reject'}
-                          </span>
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
+              <h2 className="text-xl font-bold text-black dark:text-white">Recent Decisions</h2>
             )}
+
+            <div className="w-full sm:w-auto min-w-[280px] min-h-[44px] bg-white dark:bg-slate-900 border border-[#111111] dark:border-slate-700 rounded-[18px] p-[4px] box-border flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('pending')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'pending'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <Clock className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'pending' ? 'text-white' : ''}`} />
+                <span>Pending Requests</span>
+                {pendingApprovalRequests.length > 0 && (
+                  <span className={`px-2 py-0.5 text-[11px] font-extrabold rounded-full ${approvalSubTab === 'pending' ? 'bg-amber-400 text-black' : 'bg-slate-100 dark:bg-slate-800 text-black dark:text-white'}`}>
+                    {pendingApprovalRequests.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setApprovalSubTab('decisions')}
+                className={`flex-1 sm:flex-initial px-4 h-[36px] flex items-center justify-center gap-2 rounded-[14px] font-semibold text-[13px] md:text-[14px] transition-all duration-200 cursor-pointer select-none border box-border ${approvalSubTab === 'decisions'
+                  ? 'bg-[#4545E9] text-white border-[#3154D8] font-bold shadow-none'
+                  : 'bg-white dark:bg-slate-900 text-gray-800 dark:text-gray-200 border-[#D1D5DB] dark:border-slate-700 hover:bg-[#EEF2FF] dark:hover:bg-slate-800 hover:border-[#4545E9] hover:text-[#4545E9]'
+                  }`}
+              >
+                <CheckCircle2 className={`w-3.5 h-3.5 stroke-[2] ${approvalSubTab === 'decisions' ? 'text-white' : ''}`} />
+                <span>Recent Decisions</span>
+              </button>
+            </div>
           </div>
 
-          {pendingApprovalRequests.length > 0 && (
-            <div className="mt-6 px-1">
-              <Pagination
-                currentPage={pendingCurrentPage}
-                totalPages={pendingTotalPages}
-                totalItems={pendingApprovalRequests.length}
-                itemsPerPage={pendingItemsPerPage}
-                onPageChange={setPendingCurrentPage}
-                onItemsPerPageChange={setPendingItemsPerPage}
-                showItemsPerPage={true}
-                showEntriesInfo={true}
-              />
-            </div>
-          )}
+          {approvalSubTab === 'pending' && (
+            <>
+              <div className="space-y-4">
+                {pendingApprovalRequests.length === 0 ? (
+                  <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                    <CheckCircle2 className="h-10 w-10 mx-auto mb-2 opacity-40 text-emerald-500" />
+                    <p className="font-semibold text-sm">No pending expense requests to review</p>
+                  </div>
+                ) : (
+                  paginatedPendingRequests.map((request) => {
+                    const reqBackendId = resolveBackendExpenseId(request);
+                    const backendDocs =
+                      (reqBackendId ? approvalDocsByExpenseId[reqBackendId] : undefined) ??
+                      (Array.isArray((request as any).documents) ? (request as any).documents : []);
+                    const validDoc = backendDocs.find(
+                      (d: ExpenseDocumentResponse) =>
+                        d &&
+                        (Boolean(d.document_id) ||
+                          (d.document_name &&
+                            !isDummyExpenseDocumentName(d.document_name, (request as any).invoiceNumber)))
+                    );
+                    const docStatus = reqBackendId ? approvalDocStatusByExpenseId[reqBackendId] : undefined;
+                    const localValidName =
+                      !reqBackendId &&
+                        request.receiptName &&
+                        !isDummyExpenseDocumentName(request.receiptName, (request as any).invoiceNumber)
+                        ? request.receiptName
+                        : undefined;
+                    const displayDocName = validDoc?.document_name || localValidName;
 
-          {recentDecisionExpenses.length > 0 && (
-            <div className="pt-6 border-t mt-6">
-              <h3 className="text-[16px] font-black text-black dark:text-white mb-3">Recent Decisions</h3>
-              <div className="space-y-3">
-                {recentDecisionExpenses.slice(0, 10).map((expense) => (
-                  <div
-                    key={expense.id}
-                    className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 shadow-sm"
-                  >
-                    <div className="flex flex-col space-y-1.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee || 'Staff Member'}</span>
-                        <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
-                          {(expense as any).role || 'EMPLOYEE'}
-                        </span>
-                        <span className="font-bold text-[14px] text-black dark:text-white">
-                          {getCategoryLabel(expense.category)}
-                        </span>
-                      </div>
-                      <div className="text-[13px] font-bold text-black dark:text-white">
-                        {expense.date} • {expense.description}
-                      </div>
-                      <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
-                        Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
-                      </div>
-                    </div>
-                    <div>
-                      {expense.status === 'Approved' ? (
-                        <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                          <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                          <span>Approved</span>
+                    return (
+                      <div
+                        key={request.id}
+                        className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 bg-white dark:bg-slate-900"
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                          <div className="space-y-3 flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
+                              <span className="text-[14px] font-black text-black dark:text-white">
+                                {request.employee || 'Staff Member'}
+                              </span>
+                              <Badge
+                                variant="outline"
+                                className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                              >
+                                {(request as any).role || 'EMPLOYEE'}
+                              </Badge>
+                              <span className="text-[12px] font-bold text-black dark:text-white">
+                                {getCategoryLabel(request.category)}
+                              </span>
+                              <span className="text-[12px] text-black dark:text-white font-bold">
+                                ID: {(request as any).employeeId || (request as any).employee_id || request.id}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
+                              <div className="flex items-center gap-1">
+                                <FileText className="h-3 w-3 flex-shrink-0" />
+                                <span>{(request as any).department || 'General'}</span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <Calendar className="h-3 w-3 flex-shrink-0" />
+                                <span>{request.date}</span>
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <span className="font-bold text-[#4545E9] dark:text-[#818cf8]">
+                                  ₹{Number(request.amount || 0).toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                              {reqBackendId && docStatus === 'loading' && !displayDocName ? (
+                                <div className="flex items-center gap-1 text-gray-500 font-medium text-xs">
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>Checking document...</span>
+                                </div>
+                              ) : reqBackendId && docStatus === 'error' && !displayDocName ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDocument(request)}
+                                  className="flex items-center gap-1 text-amber-600 dark:text-amber-400 font-semibold text-xs hover:underline cursor-pointer"
+                                >
+                                  <Receipt className="h-3 w-3 flex-shrink-0" />
+                                  <span>Document Verification Blocked (Click to retry)</span>
+                                </button>
+                              ) : displayDocName ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenDocument({
+                                      ...request,
+                                      documents: validDoc ? backendDocs : (request as any).documents,
+                                      receiptName: displayDocName,
+                                    })
+                                  }
+                                  className="flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] cursor-pointer hover:underline hover:opacity-80"
+                                  title="Click to preview / open document"
+                                >
+                                  {openingDocId === request.id ? (
+                                    <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                                  ) : (
+                                    <Receipt className="h-3 w-3 flex-shrink-0" />
+                                  )}
+                                  <span className="truncate max-w-[180px]">{displayDocName}</span>
+                                  <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />
+                                </button>
+                              ) : (
+                                <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 font-medium text-xs">
+                                  <span className="text-rose-500 font-semibold">No Document Uploaded</span>
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-sm">
+                              <div className="flex items-start gap-2">
+                                <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap">
+                                  Reason:
+                                </span>
+                                <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2">
+                                  {request.description}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          {/* ONLY Approve and Reject actions exposed to HR */}
+                          <div className="flex items-center gap-2 flex-shrink-0">
+                            <Button
+                              size="sm"
+                              disabled={processingApprovalId === request.id}
+                              onClick={() => handleHrApprove(request.id)}
+                              className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                              <span className="whitespace-nowrap">
+                                {processingApprovalId === request.id ? 'Approving...' : 'Approve'}
+                              </span>
+                            </Button>
+                            <Button
+                              size="sm"
+                              disabled={processingApprovalId === request.id}
+                              onClick={() => handleHrReject(request.id)}
+                              className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 flex items-center justify-center text-[12px] disabled:opacity-50 cursor-pointer"
+                            >
+                              <XCircle className="h-4 w-4 flex-shrink-0" />
+                              <span className="whitespace-nowrap">
+                                {processingApprovalId === request.id ? 'Rejecting...' : 'Reject'}
+                              </span>
+                            </Button>
+                          </div>
                         </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                          <XCircle className="w-4 h-4 stroke-[2.5]" />
-                          <span>Rejected</span>
-                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {pendingApprovalRequests.length > 0 && (
+                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
+                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
+                    Showing {pendingStartIndex + 1} to {Math.min(pendingStartIndex + pendingItemsPerPage, pendingApprovalRequests.length)} of {pendingApprovalRequests.length} {pendingApprovalRequests.length === 1 ? 'entry' : 'entries'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.max(prev - 1, 1))}
+                      disabled={safePendingPage === 1}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {pendingVisiblePages.map((page, index) =>
+                        page === '...' ? (
+                          <span
+                            key={`hr-pending-ellipsis-${index}`}
+                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
+                          >
+                            ...
+                          </span>
+                        ) : (
+                          <button
+                            key={page}
+                            type="button"
+                            onClick={() => setPendingCurrentPage(page)}
+                            style={safePendingPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
+                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safePendingPage === page
+                              ? 'bg-[#2563EB] text-white shadow-sm'
+                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
+                              }`}
+                          >
+                            {page}
+                          </button>
+                        )
                       )}
                     </div>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setPendingCurrentPage((prev) => Math.min(prev + 1, pendingTotalPages))}
+                      disabled={safePendingPage === pendingTotalPages}
+                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {approvalSubTab === 'decisions' && (
+            <div>
+              {recentDecisionExpenses.length === 0 ? (
+                <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
+                  <p className="font-semibold text-sm">No recent decisions found.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {recentDecisionExpenses.slice(0, 10).map((expense) => (
+                    <div
+                      key={expense.id}
+                      className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 shadow-sm"
+                    >
+                      <div className="flex flex-col space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee || 'Staff Member'}</span>
+                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                            {(expense as any).role || 'EMPLOYEE'}
+                          </span>
+                          <span className="font-bold text-[14px] text-black dark:text-white">
+                            {getCategoryLabel(expense.category)}
+                          </span>
+                        </div>
+                        <div className="text-[13px] font-bold text-black dark:text-white">
+                          {expense.date} • {expense.description}
+                        </div>
+                        <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
+                          Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
+                        </div>
+                      </div>
+                      <div>
+                        {expense.status === 'Approved' ? (
+                          <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                            <span>Approved</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                            <XCircle className="w-4 h-4 stroke-[2.5]" />
+                            <span>Rejected</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
