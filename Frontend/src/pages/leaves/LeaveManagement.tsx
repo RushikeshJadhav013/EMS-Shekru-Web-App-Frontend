@@ -1980,7 +1980,7 @@ export default function LeaveManagement() {
           {canApply && (
             <TabsTrigger
               value="request"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
               style={{}}
             >
               Apply Leave
@@ -1989,7 +1989,7 @@ export default function LeaveManagement() {
           {(canApproveLeaves || canViewTeamLeaves) && (
             <TabsTrigger
               value="approvals"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
               style={{}}
             >
               {canApproveLeaves ? "Approvals" : "Team Leaves"}
@@ -1997,7 +1997,7 @@ export default function LeaveManagement() {
           )}
           <TabsTrigger
             value="calendar"
-            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
             style={{}}
           >
             Leave Calendar
@@ -2539,18 +2539,18 @@ export default function LeaveManagement() {
         )}
 
         <TabsContent value="calendar">
-          <Card className="border-2 border-[#000000] shadow-lg">
+          <Card className="border-2 border-[#000000] shadow-xl rounded-2xl overflow-hidden">
             <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
               <CardTitle className="text-[16px] font-black text-black dark:text-white" style={{}}>
                 Leave Calendar
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-6">
+            <CardContent className="p-6 space-y-6">
               {/* Admin holiday management UI */}
               {user?.role === "admin" && (
-                <div className="mb-6 space-y-6 mt-4">
+                <div className="space-y-6">
                   {/* Leave Allocation Configuration Panel */}
-                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg min-w-0">
+                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg min-w-0 overflow-hidden">
                     <div className="flex items-start justify-between gap-3 mb-4">
                       <div>
                         <h3 className="text-[16px] font-black text-black dark:text-white mb-1 flex items-center gap-2" style={{}}>
@@ -2565,7 +2565,7 @@ export default function LeaveManagement() {
                       </div>
                     </div>
 
-                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mt-6">
+                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 items-start mt-6">
                       <div className="space-y-2">
                         <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>
                           Total Annual Leave
@@ -2673,7 +2673,7 @@ export default function LeaveManagement() {
                       </p>
                     </div>
 
-                    <div className="mt-6 flex items-center gap-3">
+                    <div className="mt-6 flex flex-wrap items-center gap-3">
                       <Button
                         onClick={handleSaveLeaveAllocationConfig}
                         disabled={isSavingLeaveConfig}
@@ -3003,101 +3003,92 @@ export default function LeaveManagement() {
                 </div>
               )}
               {/* Calendar with holidays highlighted */}
-              <div className="xl:col-span-12 space-y-6">
-                <div className="relative group p-0 rounded-3xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-2xl shadow-indigo-100 dark:shadow-none transition-all duration-300">
-                  <div className="relative">
-                    <CalendarWithSelect
-                      key={`calendar-${holidays.length}-${Object.keys(weekOffConfig).length}`}
-                      mode="single"
-                      selected={selectedDate}
-                      onSelect={handleDayClick}
-                      currentMonth={displayedMonth}
-                      onMonthChange={setDisplayedMonth}
-                      className="rounded-2xl bg-transparent w-full"
-                      classNames={{
-                        months: "w-full",
-                        month: "w-full space-y-4",
-                        table: "w-full",
-                        head_row: "flex w-full",
-                        head_cell: "flex-1 h-12 text-base font-black border-b-2 border-black/5",
-                        row: "flex w-full",
-                        cell: "flex-1 h-24 md:h-32 border-b border-r border-black/5 relative p-0",
-                        day: "h-full w-full rounded-none flex flex-col items-end p-2 text-lg font-black hover:bg-slate-50 transition-all",
-                      }}
-                      modifiers={{
-                        holiday: holidays.flatMap((h) => {
-                          const dates: Date[] = [h.date];
-                          if (h.is_recurring) {
-                            // Add occurrence in the currently displayed year
-                            const displayedYear = displayedMonth.getFullYear();
-                            const recurringDate = new Date(displayedYear, h.date.getMonth(), h.date.getDate());
-                            // Also add current calendar year if different
-                            const currentYear = new Date().getFullYear();
-                            if (displayedYear !== h.date.getFullYear()) {
-                              dates.push(recurringDate);
-                            }
-                            if (currentYear !== h.date.getFullYear() && currentYear !== displayedYear) {
-                              dates.push(new Date(currentYear, h.date.getMonth(), h.date.getDate()));
-                            }
+              <div className="space-y-6">
+                <div className="relative p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-lg overflow-hidden transition-all duration-300">
+                  <CalendarWithSelect
+                    key={`calendar-${holidays.length}-${Object.keys(weekOffConfig).length}`}
+                    mode="single"
+                    selected={selectedDate}
+                    onSelect={handleDayClick}
+                    currentMonth={displayedMonth}
+                    onMonthChange={setDisplayedMonth}
+                    className="rounded-xl bg-transparent w-full"
+                    classNames={{
+                      day: "h-9 w-full max-w-[44px] mx-auto rounded-lg flex items-center justify-center text-sm sm:text-base font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-all",
+                    }}
+                    modifiers={{
+                      holiday: holidays.flatMap((h) => {
+                        const dates: Date[] = [h.date];
+                        if (h.is_recurring) {
+                          // Add occurrence in the currently displayed year
+                          const displayedYear = displayedMonth.getFullYear();
+                          const recurringDate = new Date(displayedYear, h.date.getMonth(), h.date.getDate());
+                          // Also add current calendar year if different
+                          const currentYear = new Date().getFullYear();
+                          if (displayedYear !== h.date.getFullYear()) {
+                            dates.push(recurringDate);
                           }
-                          return dates;
-                        }),
-                        weekOff: (date) =>
-                          userWeekOffDays.some(
-                            (day) =>
-                              weekDayIndexMap[day.toLowerCase()] ===
-                              date.getDay(),
-                          ),
-                        leave: leaveRequests
-                          .filter((r) => r.status === "approved")
-                          .reduce((acc: Date[], r) => {
-                            const start = new Date(r.startDate);
-                            const end = new Date(r.endDate);
-                            const curr = new Date(start);
-                            while (curr <= end) {
-                              acc.push(new Date(curr));
-                              curr.setDate(curr.getDate() + 1);
-                            }
-                            return acc;
-                          }, []),
-                      }}
-                      modifiersClassNames={{
-                        holiday:
-                          "bg-gradient-to-br from-rose-50 to-red-50 text-rose-600 border-l-4 border-l-rose-500",
-                        weekOff:
-                          "bg-slate-50/50 text-slate-400 border-l-4 border-l-slate-300",
-                        leave:
-                          "bg-indigo-50 text-indigo-600 border-l-4 border-l-indigo-500",
-                      }}
-                    />
-                  </div>
+                          if (currentYear !== h.date.getFullYear() && currentYear !== displayedYear) {
+                            dates.push(new Date(currentYear, h.date.getMonth(), h.date.getDate()));
+                          }
+                        }
+                        return dates;
+                      }),
+                      weekOff: (date) =>
+                        userWeekOffDays.some(
+                          (day) =>
+                            weekDayIndexMap[day.toLowerCase()] ===
+                            date.getDay(),
+                        ),
+                      leave: leaveRequests
+                        .filter((r) => r.status === "approved")
+                        .reduce((acc: Date[], r) => {
+                          const start = new Date(r.startDate);
+                          const end = new Date(r.endDate);
+                          const curr = new Date(start);
+                          while (curr <= end) {
+                            acc.push(new Date(curr));
+                            curr.setDate(curr.getDate() + 1);
+                          }
+                          return acc;
+                        }, []),
+                    }}
+                    modifiersClassNames={{
+                      holiday:
+                        "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-2 border-rose-500",
+                      weekOff:
+                        "bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border border-dashed border-slate-400 dark:border-slate-600",
+                      leave:
+                        "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-2 border-indigo-500",
+                    }}
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
                   {/* Legend */}
                   <div className="md:col-span-4">
-                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full">
-                      <CardHeader className="pb-3 border-b border-slate-50 dark:border-slate-800 bg-slate-50/30">
+                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full flex flex-col">
+                      <CardHeader className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
                         <CardTitle className="text-[16px] font-black text-black dark:text-white flex items-center gap-2 uppercase tracking-widest" style={{}}>
                           <AlertCircle className="h-4 w-4 text-black dark:text-white" />
                           Color Guide
                         </CardTitle>
                       </CardHeader>
-                      <CardContent className="pt-4 space-y-4">
+                      <CardContent className="p-6 space-y-4 flex-1">
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded bg-rose-500 shadow-sm" />
+                          <div className="h-4 w-4 rounded bg-rose-500 shadow-sm shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Company Holidays
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded border-2 border-dashed border-black dark:border-white bg-slate-100" />
+                          <div className="h-4 w-4 rounded border-2 border-dashed border-black dark:border-white bg-slate-100 shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Weekly-Off Days
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded bg-indigo-500" />
+                          <div className="h-4 w-4 rounded bg-indigo-500 shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Your Approved Leaves
                           </span>
@@ -3108,8 +3099,8 @@ export default function LeaveManagement() {
 
                   {/* Holiday List */}
                   <div className="md:col-span-8">
-                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden">
-                      <CardHeader className="pb-4 border-b border-slate-50 dark:border-slate-800">
+                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full flex flex-col">
+                      <CardHeader className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
                         <div className="flex items-center justify-between">
                           <CardTitle className="text-[16px] font-black text-black dark:text-white flex items-center gap-2" style={{}}>
                             <CalendarIcon className="h-5 w-5 text-red-500" />
@@ -3117,7 +3108,7 @@ export default function LeaveManagement() {
                           </CardTitle>
                         </div>
                       </CardHeader>
-                      <CardContent className="pt-6">
+                      <CardContent className="p-6 flex-1">
                         {(() => {
                           // Expand recurring holidays to the currently displayed year before filtering
                           const displayedYear = displayedMonth.getFullYear();
@@ -3144,7 +3135,7 @@ export default function LeaveManagement() {
 
                           if (monthHolidays.length === 0) {
                             return (
-                              <div className="flex flex-col items-center justify-center py-6 text-center">
+                              <div className="h-full min-h-[120px] flex flex-col items-center justify-center py-6 text-center">
                                 <p className="text-[14px] text-black dark:text-white font-medium" style={{}}>
                                   No company holidays scheduled for this month
                                 </p>

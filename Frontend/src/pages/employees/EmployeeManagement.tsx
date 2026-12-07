@@ -72,6 +72,69 @@ interface EmployeeRecord extends User {
   branchId?: number;
 }
 
+const normalizeDateForInput = (raw: unknown): string => {
+  if (raw === null || raw === undefined) return '';
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') {
+    return '';
+  }
+
+  const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const checkDate = new Date(year, month - 1, day);
+    if (
+      checkDate.getFullYear() === year &&
+      checkDate.getMonth() === month - 1 &&
+      checkDate.getDate() === day
+    ) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+    return '';
+  }
+
+  const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+    const checkDate = new Date(year, month - 1, day);
+    if (
+      checkDate.getFullYear() === year &&
+      checkDate.getMonth() === month - 1 &&
+      checkDate.getDate() === day
+    ) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+    return '';
+  }
+
+  const parsed = new Date(trimmed);
+  if (isNaN(parsed.getTime())) return '';
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, '0');
+  const day = String(parsed.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const formatDisplayDate = (raw: unknown): string => {
+  const normalized = normalizeDateForInput(raw);
+  if (!normalized) return '-';
+  const [year, month, day] = normalized.split('-').map(Number);
+  const localDate = new Date(year, month - 1, day);
+  if (isNaN(localDate.getTime())) return '-';
+  return format(localDate, 'dd MMM yyyy');
+};
+
+const getEmployeeInitials = (name?: string): string => {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
 const toCamelCase = (obj: any): any => {
   if (!obj) return obj;
   if (Array.isArray(obj)) return obj.map(toCamelCase);
@@ -141,6 +204,10 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   if (!mapped.shift && (mapped.shiftType || emp.shift_type)) {
     mapped.shift = mapped.shiftType || emp.shift_type;
   }
+
+  // Normalize joiningDate and resignationDate consistently across list/edit/view
+  mapped.joiningDate = normalizeDateForInput(mapped.joiningDate ?? emp.joining_date ?? emp.joiningDate);
+  mapped.resignationDate = normalizeDateForInput(mapped.resignationDate ?? emp.resignation_date ?? emp.resignationDate) || undefined;
 
   return mapped;
 };
@@ -1082,12 +1149,23 @@ export default function EmployeeManagement() {
     // For HR, department is now optional (SR requirement)
     const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.joiningDate?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
+    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
       toast({
         title: 'Error',
         description: formData.role === 'manager'
           ? 'Please fill in all required fields and select at least one department'
           : 'Please fill in all required fields',
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    if (joiningDateValidationError) {
+      document.getElementById('create-joiningDate')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('create-joiningDate')?.focus();
+      toast({
+        title: 'Validation Error',
+        description: joiningDateValidationError,
         variant: 'destructive'
       });
       return;
@@ -1254,12 +1332,23 @@ export default function EmployeeManagement() {
     // For HR, department is now optional
     const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.joiningDate?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
+    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
       toast({
         title: 'Error',
         description: formData.role === 'manager'
           ? 'Please fill in all required fields and select at least one department'
           : 'Please fill in all required fields',
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    if (joiningDateValidationError) {
+      document.getElementById('edit-joiningDate')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('edit-joiningDate')?.focus();
+      toast({
+        title: 'Validation Error',
+        description: joiningDateValidationError,
         variant: 'destructive'
       });
       return;
@@ -1386,10 +1475,17 @@ export default function EmployeeManagement() {
 
       // Call API with user_id instead of employee_id
       const updatedEmployee = await apiService.updateEmployee(userIdToUpdate, employeeData);
-      const mappedUpdated = mapEmployeeData(updatedEmployee);
+      const mappedUpdatedBase = mapEmployeeData(updatedEmployee);
+      const mappedUpdated: EmployeeRecord = {
+        ...mappedUpdatedBase,
+        joiningDate: mappedUpdatedBase.joiningDate || normalizeDateForInput(formData.joiningDate),
+      };
 
       // Update the employee in the list using the id field
       setEmployees(employees.map(emp => emp.id === userIdToUpdate ? mappedUpdated : emp));
+      if (viewEmployee?.id === userIdToUpdate) {
+        setViewEmployee(mappedUpdated);
+      }
       setIsEditDialogOpen(false);
       resetForm();
       fetchEmployees();
@@ -1994,15 +2090,7 @@ export default function EmployeeManagement() {
       const designation = String(data['designation'] ?? '');
       const address = String(data['address'] ?? '');
 
-      const rawJoining = data['joiningDate'] ?? data['joining_date'] ?? data['createdAt'] ?? data['created_at'] ?? '';
-      let joiningDate = '';
-      if (rawJoining) {
-        try {
-          joiningDate = new Date(String(rawJoining)).toISOString().split('T')[0];
-        } catch (e) {
-          joiningDate = String(rawJoining);
-        }
-      }
+      const joiningDate = normalizeDateForInput(data['joiningDate'] ?? data['joining_date']);
 
       let status = 'active';
       const rawStatus = (data['isActive'] ?? data['is_active'] ?? data['status']);
@@ -2096,9 +2184,7 @@ export default function EmployeeManagement() {
       setAddressFields(parsedAddress);
       setImagePreview(photoUrl);
       clearValidationErrors();
-      if (joiningDate) {
-        validateJoiningDate(joiningDate);
-      }
+      validateJoiningDate(joiningDate);
       setIsEditDialogOpen(true);
     };
 
@@ -3433,7 +3519,15 @@ export default function EmployeeManagement() {
         </CardContent>
       </Card >
 
-      <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
+      <Dialog
+        open={isEditDialogOpen}
+        onOpenChange={(open) => {
+          setIsEditDialogOpen(open);
+          if (!open) {
+            clearValidationErrors();
+          }
+        }}
+      >
         <DialogContent className="w-[95vw] max-w-[560px] max-h-[90vh] flex flex-col overflow-hidden !p-0 border-2 border-[#000000] shadow-2xl">
           <DialogHeader className="flex-shrink-0 !pr-12">
             <DialogTitle>Update Employee / User</DialogTitle>
@@ -3631,7 +3725,8 @@ export default function EmployeeManagement() {
                   }}
                   onBlur={() => validateJoiningDate(formData.joiningDate || '')}
                   required
-                  className={`w-full h-10 ${joiningDateError ? 'border-red-500' : ''}`}
+                  aria-invalid={Boolean(joiningDateError)}
+                  className={`w-full h-10 ${joiningDateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                 />
                 {joiningDateError && (
                   <p className="text-red-500 text-xs mt-1">{joiningDateError}</p>
@@ -4052,13 +4147,16 @@ export default function EmployeeManagement() {
           {viewEmployee && (
             <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
               <div className="flex flex-col items-center space-y-4 min-w-0">
-                <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
-                  <img
-                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${viewEmployee.name}`}
+                <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
+                  <AvatarImage
+                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewEmployee.name || 'user')}`}
                     alt={viewEmployee.name}
-                    className="w-full h-full object-cover"
+                    className="object-cover"
                   />
-                </div>
+                  <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
+                    {getEmployeeInitials(viewEmployee.name)}
+                  </AvatarFallback>
+                </Avatar>
                 <div className="text-center w-full min-w-0 px-1">
                   <h3 className="text-lg font-semibold break-words">{viewEmployee.name}</h3>
                   <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
@@ -4099,10 +4197,10 @@ export default function EmployeeManagement() {
                     { label: 'Role', value: viewEmployee.role ? viewEmployee.role.charAt(0).toUpperCase() + viewEmployee.role.slice(1) : '-' },
                     { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
                     { label: 'Phone', value: viewEmployee.phone || '-' },
-                    { label: 'Joining Date', value: viewEmployee.joiningDate ? format(new Date(viewEmployee.joiningDate), 'dd MMM yyyy') : '-' },
+                    { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
                     { label: 'Gender', value: viewEmployee.gender ? viewEmployee.gender.charAt(0).toUpperCase() + viewEmployee.gender.slice(1) : '-' },
                     { label: 'Employee Type', value: viewEmployee.employeeType ? viewEmployee.employeeType.charAt(0).toUpperCase() + viewEmployee.employeeType.slice(1) : '-' },
-                    { label: 'Resignation Date', value: viewEmployee.resignationDate ? format(new Date(viewEmployee.resignationDate), 'dd MMM yyyy') : '-' },
+                    { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
                     { label: 'PAN Card', value: viewEmployee.panCard || '-' },
                     { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
                     {

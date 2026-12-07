@@ -2662,14 +2662,14 @@ return {
 
   const handleReassignClick = useCallback((task: TaskWithPassMeta) => {
     setReassignTask(task);
-    // Set default deadline and start date
-    const today = new Date();
-    const todayString = today.toISOString().split("T")[0];
+    // Set default deadline and start date using local calendar date
+    const now = new Date();
+    const todayString = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
     const existingDeadline = formatDateForInput(task.deadline);
     const existingStartDate = formatDateForInput(task.startDate);
 
     const defaultDeadline =
-      existingDeadline && new Date(existingDeadline) >= today
+      existingDeadline && existingDeadline >= todayString
         ? existingDeadline
         : todayString;
 
@@ -2711,17 +2711,25 @@ return {
       return;
     }
 
-    // Validate deadline is not in the past
+    // Validate deadline is not in the past (local YYYY-MM-DD comparison)
     if (reassignForm.deadline) {
-      const selectedDate = new Date(reassignForm.deadline);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0); // Reset time to start of day for comparison
+      const now = new Date();
+      const todayString = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 
-      if (selectedDate < today) {
+      if (reassignForm.deadline < todayString) {
         toast({
           title: "Invalid deadline",
           description:
             "Task deadline cannot be in the past. Please select today or a future date.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (reassignForm.startDate && reassignForm.deadline < reassignForm.startDate) {
+        toast({
+          title: "Invalid deadline",
+          description: "Task deadline cannot be earlier than the start date.",
           variant: "destructive",
         });
         return;
@@ -4480,7 +4488,7 @@ return {
                           {isLoadingTasks ? (
                             <TableRow>
                               <TableCell
-                                colSpan={9}
+                                colSpan={8}
                                 className="text-center py-8 text-muted-foreground"
                               >
                                 Loading tasks...
@@ -4489,7 +4497,7 @@ return {
                           ) : visibleTasks.length === 0 ? (
                             <TableRow>
                               <TableCell
-                                colSpan={9}
+                                colSpan={8}
                                 className="text-center py-8 text-muted-foreground"
                               >
                                 {taskOwnershipFilter === "all"
@@ -4663,9 +4671,7 @@ return {
                                     )}
                                   </TableCell>
                                   <TableCell>
-                                    <div
-                                      className={`flex flex-row items-center gap-1 flex-nowrap shrink-0 ${task.status === "completed" ? "justify-center" : ""}`}
-                                    >
+                                    <div className="flex flex-row items-center justify-start gap-1 flex-nowrap shrink-0">
                                       {/* View Button - for everyone involved */}
                                       <Button
                                         variant="ghost"
@@ -5327,6 +5333,7 @@ return {
                           {project.isExpanded && (
                             <div className="px-3 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
                               <div className="bg-white dark:bg-gray-950 rounded-2xl border-2 border-[#000000] overflow-hidden shadow-xl">
+                                <div className="w-full overflow-x-auto [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
                                 <Table>
                                   <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
                                     <TableRow>
@@ -5354,7 +5361,7 @@ return {
                                         return (
                                           <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
                                             <TableCell className="py-4">
-                                              <div className="flex flex-col">
+                                              <div className="flex flex-col max-w-[280px] min-w-[180px]">
                                                 <div className="mb-1 flex items-start gap-2">
                                                   <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0 mt-0.5">#{task.id}</span>
                                                   <span
@@ -5520,6 +5527,7 @@ return {
                                     )}
                                   </TableBody>
                                 </Table>
+                                </div>
                                 {project.filteredTasks.length > 0 && (
                                   <div className="flex flex-col gap-3 border-t border-black/10 px-4 py-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
                                     <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -5617,7 +5625,7 @@ return {
       </Tabs >
 
       {/* Pass Task Dialog */}
-      < Dialog
+      <Dialog
         open={isPassDialogOpen}
         onOpenChange={(open) => {
           if (!open) {
@@ -5627,13 +5635,13 @@ return {
           }
         }}
       >
-        <DialogContent className="max-w-xl border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg shrink-0">
                 <Share2 className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Pass Task
                 </DialogTitle>
@@ -5644,14 +5652,14 @@ return {
             </div>
           </DialogHeader>
 
-          <div className="space-y-5 mt-6">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-2">
               <Label className="text-sm font-semibold flex items-center gap-2">
                 <User className="h-4 w-4 text-violet-600" />
                 Select Assignee
               </Label>
               <Select value={passAssignee} onValueChange={setPassAssignee}>
-                <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                   <SelectValue placeholder="Choose team member" />
                 </SelectTrigger>
                 <SelectContent className="border-2 shadow-xl max-h-96 overflow-auto">
@@ -5714,33 +5722,33 @@ return {
                 className="resize-none border-2 focus:ring-2 focus:ring-violet-500 transition-all"
               />
             </div>
+          </div>
 
-            <div className="flex justify-end gap-3 pt-6 border-t mt-6">
-              <Button
-                variant="outline"
-                onClick={closePassDialog}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handlePassTask}
-                disabled={isPassingTask || !passAssignee}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isPassingTask ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Passing...
-                  </>
-                ) : (
-                  "Pass Task"
-                )}
-              </Button>
-            </div>
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              onClick={closePassDialog}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handlePassTask}
+              disabled={isPassingTask || !passAssignee}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isPassingTask ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Passing...
+                </>
+              ) : (
+                "Pass Task"
+              )}
+            </Button>
           </div>
         </DialogContent>
-      </Dialog >
+      </Dialog>
 
       <Dialog
         open={isEditDialogOpen}
@@ -5752,13 +5760,13 @@ return {
           }
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-blue-50 to-slate-50 dark:from-blue-950 dark:to-slate-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-blue-50 to-slate-50 dark:from-blue-950 dark:to-slate-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shrink-0">
                 <Pencil className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Edit Task
                 </DialogTitle>
@@ -5769,7 +5777,7 @@ return {
             </div>
           </DialogHeader>
 
-          <div className="space-y-5 mt-6">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-2">
               <Label
                 htmlFor="edit-title"
@@ -5821,8 +5829,8 @@ return {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div className="min-w-0 space-y-2">
                 <Label
                   htmlFor="edit-assignTo"
                   className="text-sm font-semibold flex items-center gap-2"
@@ -5836,7 +5844,7 @@ return {
                     setEditTaskForm((prev) => ({ ...prev, assignedTo: value }))
                   }
                 >
-                  <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                  <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                     <SelectValue placeholder="Select assignee" />
                   </SelectTrigger>
                   <SelectContent className="border-2 shadow-xl">
@@ -5934,7 +5942,7 @@ return {
               </div>
 
               {canSeeAdminFilters && (
-                <div className="space-y-2">
+                <div className="min-w-0 space-y-2 sm:col-span-2">
                   <Label
                     htmlFor="edit-projectId"
                     className="text-sm font-semibold flex items-center gap-2"
@@ -5951,7 +5959,7 @@ return {
                       }))
                     }
                   >
-                    <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                    <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                       <SelectValue placeholder="Select Project" />
                     </SelectTrigger>
                     <SelectContent className="border-2 shadow-xl" side="bottom">
@@ -5966,23 +5974,23 @@ return {
                 </div>
               )}
             </div>
+          </div>
 
-            <div className="flex justify-end gap-3 pt-6 border-t mt-6">
-              <Button
-                variant="outline"
-                onClick={resetEditState}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleUpdateTask}
-                disabled={isUpdatingTask}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isUpdatingTask ? "Updating..." : "Save Changes"}
-              </Button>
-            </div>
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              onClick={resetEditState}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleUpdateTask}
+              disabled={isUpdatingTask}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isUpdatingTask ? "Updating..." : "Save Changes"}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -5998,28 +6006,28 @@ return {
           }
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950 dark:to-emerald-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950 dark:to-emerald-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg shrink-0">
                 <RefreshCcw className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Reassign Task
                 </DialogTitle>
                 <DialogDescription className="mt-1">
-                  Reassign this completed/cancelled task to someone else
+                  Update task details and reassign ownership to another team member
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
 
-          <div className="space-y-6 p-6 -m-6 mt-0">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-4">
-              <div>
-                <Label htmlFor="reassign-title" className="text-sm font-medium">
-                  Task Title
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="reassign-title" className="text-sm font-semibold">
+                  Task Title <span className="text-red-500">*</span>
                 </Label>
                 <Input
                   id="reassign-title"
@@ -6034,16 +6042,16 @@ return {
                     }))
                   }
                   placeholder="Enter task title"
-                  className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                  className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0 space-y-1.5">
                 <Label
                   htmlFor="reassign-description"
-                  className="text-sm font-medium"
+                  className="text-sm font-semibold"
                 >
-                  Description
+                  Description <span className="text-red-500">*</span>
                 </Label>
                 <Textarea
                   id="reassign-description"
@@ -6058,17 +6066,17 @@ return {
                     }))
                   }
                   placeholder="Describe the task requirements"
-                  className="mt-1.5 min-h-[100px] bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 resize-none"
+                  className="w-full min-h-[100px] bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 resize-none"
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-assignee"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
-                    Assign To
+                    Assign To <span className="text-red-500">*</span>
                   </Label>
                   <Select
                     value={reassignForm.assignedTo}
@@ -6079,7 +6087,10 @@ return {
                       }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-assignee"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue placeholder="Select assignee" />
                     </SelectTrigger>
                     <SelectContent>
@@ -6096,10 +6107,10 @@ return {
                   </Select>
                 </div>
 
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-priority"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Priority
                   </Label>
@@ -6109,7 +6120,10 @@ return {
                       setReassignForm((prev) => ({ ...prev, priority: value }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-priority"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -6122,11 +6136,11 @@ return {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-startDate"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Start Date
                   </Label>
@@ -6140,14 +6154,14 @@ return {
                         startDate: e.target.value,
                       }))
                     }
-                    className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                    className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-deadline"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Deadline
                   </Label>
@@ -6162,16 +6176,16 @@ return {
                         deadline: e.target.value,
                       }))
                     }
-                    className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                    className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                   />
                 </div>
               </div>
 
               {canSeeAdminFilters && (
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-projectId"
-                    className="text-sm font-medium flex items-center gap-2"
+                    className="text-sm font-semibold flex items-center gap-2"
                   >
                     <FileText className="h-4 w-4 text-green-600" />
                     Project (Optional)
@@ -6185,7 +6199,10 @@ return {
                       }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-projectId"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue placeholder="Select Project" />
                     </SelectTrigger>
                     <SelectContent className="border-2 shadow-xl" side="bottom">
@@ -6200,34 +6217,33 @@ return {
                 </div>
               )}
             </div>
+          </div>
 
-            {/* Action Buttons */}
-            <div className="flex justify-end gap-3 pt-6 border-t">
-              <Button
-                variant="outline"
-                onClick={resetReassignState}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleReassignTask}
-                disabled={isReassigning}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isReassigning ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Reassigning...
-                  </>
-                ) : (
-                  <>
-                    <RefreshCcw className="h-4 w-4" />
-                    Reassign Task
-                  </>
-                )}
-              </Button>
-            </div>
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              onClick={resetReassignState}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleReassignTask}
+              disabled={isReassigning}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isReassigning ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Reassigning...
+                </>
+              ) : (
+                <>
+                  <RefreshCcw className="h-4 w-4" />
+                  Reassign Task
+                </>
+              )}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>

@@ -802,12 +802,26 @@ export default function ExpensesPage() {
     });
   };
 
+  const isComponentMountedRef = useRef(true);
+  useEffect(() => {
+    isComponentMountedRef.current = true;
+    return () => {
+      isComponentMountedRef.current = false;
+    };
+  }, []);
+
+  const visiblePendingApprovalIdsKey = paginatedPendingRequests
+    .map((req) => Number(req.id))
+    .filter((id) => id > 0 && id < 1_000_000_000_000)
+    .join(',');
+
   // Hydrate authentic document metadata from backend for visible pending approval requests
   useEffect(() => {
-    if (!isAdmin || activeTab !== 'approval') return;
-    const idsToFetch = paginatedPendingRequests
-      .map((req) => Number(req.id))
-      .filter((id) => id > 0 && id < 1_000_000_000_000 && !fetchedDocExpenseIdsRef.current.has(id));
+    if (!isAdmin || activeTab !== 'approval' || !visiblePendingApprovalIdsKey) return;
+    const idsToFetch = visiblePendingApprovalIdsKey
+      .split(',')
+      .map(Number)
+      .filter((id) => id > 0 && !fetchedDocExpenseIdsRef.current.has(id));
 
     if (idsToFetch.length === 0) return;
 
@@ -820,14 +834,13 @@ export default function ExpensesPage() {
       return next;
     });
 
-    let isMounted = true;
     Promise.allSettled(
       idsToFetch.map(async (id) => {
         const docs = await expensesService.getExpenseDocuments(id, { throwOnError: true });
         return { id, docs };
       })
     ).then((results) => {
-      if (!isMounted) return;
+      if (!isComponentMountedRef.current) return;
       const docsUpdates: Record<number, ExpenseDocumentResponse[]> = {};
       const statusUpdates: Record<number, 'loading' | 'loaded' | 'error'> = {};
 
@@ -846,11 +859,7 @@ export default function ExpensesPage() {
       }
       setDocLoadStatusByExpenseId((prev) => ({ ...prev, ...statusUpdates }));
     });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [isAdmin, activeTab, paginatedPendingRequests]);
+  }, [isAdmin, activeTab, visiblePendingApprovalIdsKey]);
 
   // Action dialog states
   const [viewExpense, setViewExpense] = useState<ExpenseItem | null>(null);
@@ -1821,18 +1830,18 @@ export default function ExpensesPage() {
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <Table>
+              <Table className="w-full min-w-[780px] table-fixed">
                 <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Date</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[125px] whitespace-nowrap">Date</TableHead>
                     {showEmployeeColumn && (
-                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Employee</TableHead>
+                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">Employee</TableHead>
                     )}
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Category</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Description</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Amount</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4">Status</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right">Actions</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[175px] whitespace-nowrap">Category</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">Description</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[125px] whitespace-nowrap">Amount</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">Status</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[110px] whitespace-nowrap">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1845,26 +1854,33 @@ export default function ExpensesPage() {
                   ) : (
                     paginatedExpenses.map((expense) => (
                       <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <TableCell className="font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap">
+                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
                           {expense.date}
                         </TableCell>
                         {showEmployeeColumn && (
-                          <TableCell className="font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap">
-                            {expense.employee}
+                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
+                            <span className="block truncate" title={expense.employee}>
+                              {expense.employee}
+                            </span>
                           </TableCell>
                         )}
-                        <TableCell className="py-4 px-4 whitespace-nowrap">
-                          <span className="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700">
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
+                          <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
                             {getCategoryLabel(expense.category)}
                           </span>
                         </TableCell>
-                        <TableCell className="font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 w-[180px] min-w-[180px] max-w-[180px] whitespace-normal break-words [overflow-wrap:anywhere]">
-                          {expense.description}
+                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
+                          <p
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
+                            title={expense.description}
+                          >
+                            {expense.description}
+                          </p>
                         </TableCell>
-                        <TableCell className="font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap">
+                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
                           ₹{expense.amount.toLocaleString('en-IN')}
                         </TableCell>
-                        <TableCell className="py-4 px-4 whitespace-nowrap">
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
                           {expense.status === 'Approved' && (
                             <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
                               Approved
@@ -1881,8 +1897,8 @@ export default function ExpensesPage() {
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="py-4 px-4 whitespace-nowrap text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                          <div className="flex items-center justify-center gap-1.5 flex-nowrap">
                             <button
                               onClick={() => handleOpenViewExpense(expense)}
                               className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-gray-700 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -1981,10 +1997,10 @@ export default function ExpensesPage() {
                 <div
                   key={request.id}
                   id={`expense-request-${request.id}`}
-                  className="border-2 border-[#000000] rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md bg-white dark:bg-slate-900"
+                  className="border-2 border-[#000000] rounded-xl p-4 sm:p-5 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md bg-white dark:bg-slate-900 overflow-hidden"
                 >
-                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-                    <div className="space-y-3 flex-1 min-w-0">
+                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 lg:gap-6">
+                    <div className="space-y-2.5 flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <User className="h-4 w-4 flex-shrink-0 text-black dark:text-white" />
                         <span className="text-[14px] font-black text-black dark:text-white">
@@ -1992,24 +2008,24 @@ export default function ExpensesPage() {
                         </span>
                         <Badge
                           variant="outline"
-                          className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                          className="text-[11px] uppercase font-bold text-black dark:text-white border-black/20"
                         >
                           {(request as any).role || 'EMPLOYEE'}
                         </Badge>
-                        <span className="text-[12px] font-bold text-black dark:text-white">
+                        <span className="text-[12px] font-bold text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800">
                           {getCategoryLabel(request.category)}
                         </span>
                         <span className="text-[12px] text-black dark:text-white font-bold">
                           ID: {(request as any).employeeId || request.id}
                         </span>
                       </div>
-                      <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap">
-                        <div className="flex items-center gap-1">
-                          <FileText className="h-3 w-3 flex-shrink-0" />
-                          <span>{(request as any).department || 'Engineering, Finance, Sales'}</span>
+                      <div className="flex items-center gap-x-4 gap-y-1.5 text-[12px] text-black dark:text-white font-bold flex-wrap">
+                        <div className="flex items-center gap-1.5">
+                          <FileText className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
+                          <span>{(request as any).department || 'General'}</span>
                         </div>
-                        <div className="flex items-center gap-1">
-                          <Calendar className="h-3 w-3 flex-shrink-0" />
+                        <div className="flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 flex-shrink-0 text-slate-600 dark:text-slate-400" />
                           <span>{request.date}</span>
                         </div>
                         <div className="flex items-center gap-1">
@@ -2103,16 +2119,16 @@ export default function ExpensesPage() {
                           );
                         })()}
                       </div>
-                      <div className="text-sm">
-                        <div className="flex items-start gap-2">
-                          <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap">Reason:</span>
-                          <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2">
+                      <div className="text-sm min-w-0">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <span className="text-[13px] font-bold text-black dark:text-white whitespace-nowrap shrink-0 leading-5">Reason:</span>
+                          <div className="text-slate-800 dark:text-slate-200 text-[13px] font-semibold line-clamp-2 min-w-0 break-words [overflow-wrap:anywhere] leading-5">
                             {request.description}
                           </div>
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
+                    <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap flex-shrink-0">
                       <Button
                         size="sm"
                         disabled={processingId === request.id}
@@ -2170,7 +2186,7 @@ export default function ExpensesPage() {
           <div className="pt-6 border-t mt-6">
             <h3 className="text-[16px] font-black text-black dark:text-white mb-3">Recent Decisions</h3>
 
-            <div className="flex items-center gap-4 mb-6">
+            <div className="flex flex-wrap items-center gap-4 mb-6">
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">DURATION</label>
                 <div className="relative">
@@ -2212,23 +2228,23 @@ export default function ExpensesPage() {
                 </div>
               ) : (
                 filteredHistoryExpenses.map((expense) => (
-                  <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex items-center justify-between bg-white dark:bg-slate-900 transition-all shadow-sm">
-                    <div className="flex flex-col space-y-2">
-                      <div className="flex items-center gap-2">
+                  <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 transition-all shadow-sm min-w-0">
+                    <div className="flex flex-col space-y-2 flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-[17px] text-black dark:text-white tracking-tight">{expense.employee}</span>
                         <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
                           {(expense as any).role || 'EMPLOYEE'}
                         </span>
                         <span className="font-bold text-[15px] text-black dark:text-white">{getCategoryLabel(expense.category)}</span>
                       </div>
-                      <div className="text-[14px] font-bold text-black dark:text-white tracking-tight">
+                      <div className="text-[14px] font-bold text-black dark:text-white tracking-tight line-clamp-2 break-words [overflow-wrap:anywhere]">
                         {expense.date} • {expense.description}
                       </div>
                       <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight mt-1">
                         Amount: ₹{expense.amount.toLocaleString('en-IN')}
                       </div>
                     </div>
-                    <div>
+                    <div className="shrink-0">
                       {expense.status === 'Approved' && (
                         <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
                           <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
@@ -2330,33 +2346,43 @@ export default function ExpensesPage() {
       {/* VIEW EXPENSE DIALOG */}
       {viewExpense && (
         <Dialog open={!!viewExpense} onOpenChange={() => setViewExpense(null)}>
-          <DialogContent className="sm:max-w-[450px] border-2 border-black rounded-[24px]">
-            <DialogHeader>
+          <DialogContent className="w-[95vw] sm:max-w-[480px] max-h-[85vh] flex flex-col border-2 border-black rounded-[24px] p-0 overflow-hidden">
+            <DialogHeader className="flex-shrink-0 !pr-14">
               <DialogTitle className="text-xl font-bold text-black">Expense Details</DialogTitle>
             </DialogHeader>
-            <div className="space-y-3 py-2 text-sm">
-              <div className="flex justify-between border-b pb-2">
-                <span className="font-semibold text-gray-500">Employee</span>
-                <span className="font-bold text-black">{viewExpense.employee}</span>
+            <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden !px-6 !py-4 space-y-3 text-sm">
+              <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Employee</span>
+                <span className="font-bold text-black dark:text-white text-right min-w-0 break-words [overflow-wrap:anywhere]">{viewExpense.employee}</span>
               </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="font-semibold text-gray-500">Date</span>
-                <span className="font-bold text-black">{viewExpense.date}</span>
+              <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Date</span>
+                <span className="font-bold text-black dark:text-white text-right min-w-0">{viewExpense.date}</span>
               </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="font-semibold text-gray-500">Category</span>
-                <span className="font-bold text-black">{getCategoryLabel(viewExpense.category)}</span>
+              <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Category</span>
+                <span className="font-bold text-black dark:text-white text-right min-w-0 break-words [overflow-wrap:anywhere]">{getCategoryLabel(viewExpense.category)}</span>
               </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="font-semibold text-gray-500">Amount</span>
-                <span className="font-bold text-black text-base">₹{viewExpense.amount.toLocaleString('en-IN')}</span>
+              <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Amount</span>
+                <span className="font-bold text-black dark:text-white text-base text-right min-w-0">₹{viewExpense.amount.toLocaleString('en-IN')}</span>
               </div>
-              <div className="flex justify-between border-b pb-2">
-                <span className="font-semibold text-gray-500">Status</span>
-                <span className="font-bold">{viewExpense.status}</span>
+              <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Status</span>
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${
+                    viewExpense.status === 'Approved'
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : viewExpense.status === 'Rejected'
+                        ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                        : 'bg-amber-100 text-amber-800 border border-amber-300'
+                  }`}
+                >
+                  {viewExpense.status}
+                </span>
               </div>
-              <div className="flex justify-between items-center border-b pb-2">
-                <span className="font-semibold text-gray-500">Document / Receipt</span>
+              <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Document / Receipt</span>
                 {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
                 ((viewExpense as any).receiptName &&
                   !isDummyExpenseDocumentName(
@@ -2369,7 +2395,7 @@ export default function ExpensesPage() {
                         handleOpenDocument(viewExpense);
                       }
                     }}
-                    className={`flex items-center gap-1.5 text-[#4545E9] dark:text-[#818cf8] font-bold ${
+                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${
                       isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
                     }`}
                     title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
@@ -2385,18 +2411,20 @@ export default function ExpensesPage() {
                     {isAdmin && <ExternalLink className="h-3 w-3 flex-shrink-0 opacity-70" />}
                   </div>
                 ) : (
-                  <div className="text-right">
+                  <div className="text-right min-w-0">
                     <span className="text-xs font-semibold text-rose-500 block">No Document Uploaded</span>
-                    <span className="text-[11px] text-gray-400 dark:text-gray-500 block">The employee has not uploaded any receipt or invoice.</span>
+                    <span className="text-[11px] text-gray-400 dark:text-gray-500 block break-words">The employee has not uploaded any receipt or invoice.</span>
                   </div>
                 )}
               </div>
-              <div className="space-y-1 pt-1">
-                <span className="font-semibold text-gray-500">Description</span>
-                <p className="font-medium text-black bg-gray-50 p-2.5 rounded-lg border border-gray-200">{viewExpense.description}</p>
+              <div className="space-y-1.5 pt-1 min-w-0">
+                <span className="font-semibold text-gray-500 dark:text-gray-400 block">Description</span>
+                <p className="font-medium text-black dark:text-white bg-gray-50 dark:bg-slate-800/70 p-3 rounded-xl border border-gray-200 dark:border-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-48 overflow-y-auto leading-relaxed">
+                  {viewExpense.description}
+                </p>
               </div>
             </div>
-            <DialogFooter>
+            <DialogFooter className="flex-shrink-0">
               <Button onClick={() => setViewExpense(null)} className="bg-black text-white font-bold rounded-[12px]">
                 Close
               </Button>
