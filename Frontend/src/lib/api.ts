@@ -8,6 +8,7 @@ interface EmployeeData {
   branch?: string;
   designation?: string;
   phone?: string;
+  alternate_phone?: string;
   address?: string;
   role?: string;
   gender?: string;
@@ -41,6 +42,7 @@ interface Employee {
   designation?: string;
   role: string;
   phone?: string;
+  alternate_phone?: string;
   address?: string;
   status: string;
   created_at: string;

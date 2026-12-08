@@ -62,6 +62,7 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
+import LeaveBalanceHistoryTab from "@/components/leaves/LeaveBalanceHistoryTab";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -851,17 +852,28 @@ export default function LeaveManagement() {
   const canExport = ["admin", "hr"].includes(user?.role || "");
   // Admins should not have an option to apply for leave from the admin dashboard
   const canApply = user?.role !== "admin";
+  // Only Admin and HR can access the Leave Balance & History tab
+  const canViewLeaveBalanceHistory = ["admin", "hr"].includes(
+    (user?.role || "").trim().toLowerCase(),
+  );
 
   // determine default tab based on available tabs for the current user
-  const getDefaultTab = () => {
+  const getDefaultTab = useCallback(() => {
     return canApply
       ? "request"
       : canApproveLeaves || canViewTeamLeaves
         ? "approvals"
         : "calendar";
-  };
+  }, [canApply, canApproveLeaves, canViewTeamLeaves]);
 
   const [activeTab, setActiveTab] = useState(getDefaultTab());
+
+  // Prevent unauthorized roles from staying on restricted tabs
+  useEffect(() => {
+    if (activeTab === "balance-history" && !canViewLeaveBalanceHistory) {
+      setActiveTab(getDefaultTab());
+    }
+  }, [activeTab, canViewLeaveBalanceHistory, getDefaultTab]);
 
   // Handle navigation from HR Dashboard or Manager Dashboard with viewMode/tab state
   useEffect(() => {
@@ -871,8 +883,17 @@ export default function LeaveManagement() {
     } | null;
     if (state?.viewMode === "approvals" || state?.tab === "approvals") {
       setActiveTab("approvals");
+    } else if (
+      state?.viewMode === "balance-history" ||
+      state?.tab === "balance-history"
+    ) {
+      if (canViewLeaveBalanceHistory) {
+        setActiveTab("balance-history");
+      } else {
+        setActiveTab(getDefaultTab());
+      }
     }
-  }, [locationState.state]);
+  }, [locationState.state, canViewLeaveBalanceHistory, getDefaultTab]);
 
   // Save leave requests to localStorage whenever they change
   useEffect(() => {
@@ -1075,7 +1096,26 @@ export default function LeaveManagement() {
     const leaveId = searchParams.get("leaveId");
 
     if (tabParam) {
-      setActiveTab(tabParam);
+      if (tabParam === "balance-history" && !canViewLeaveBalanceHistory) {
+        toast({
+          title: "Access Restricted",
+          description: "Leave Balance & History is accessible only to Admin and HR.",
+          variant: "destructive",
+        });
+        setActiveTab(getDefaultTab());
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("tab");
+        setSearchParams(nextParams, { replace: true });
+      } else if (
+        tabParam === "approvals" &&
+        !(canApproveLeaves || canViewTeamLeaves)
+      ) {
+        setActiveTab(getDefaultTab());
+      } else if (tabParam === "request" && !canApply) {
+        setActiveTab(getDefaultTab());
+      } else {
+        setActiveTab(tabParam);
+      }
     }
 
     // If leaveId is provided, highlight the specific request
@@ -1091,7 +1131,15 @@ export default function LeaveManagement() {
         }
       }, 300);
     }
-  }, [searchParams]);
+  }, [
+    searchParams,
+    setSearchParams,
+    canViewLeaveBalanceHistory,
+    canApproveLeaves,
+    canViewTeamLeaves,
+    canApply,
+    getDefaultTab,
+  ]);
   // Tabs and permission logic consolidated below near line 1560
 
   const handleSubmitRequest = async () => {
@@ -1927,6 +1975,7 @@ export default function LeaveManagement() {
     let count = 1; // Start with 'Leave Calendar' which is always visible
     if (canApply) count++;
     if (canApproveLeaves || canViewTeamLeaves) count++;
+    if (canViewLeaveBalanceHistory) count++;
 
     switch (count) {
       case 1:
@@ -1934,11 +1983,20 @@ export default function LeaveManagement() {
       case 2:
         return "grid-cols-2";
       case 3:
-        return "grid-cols-3";
+        return "grid-cols-1 sm:grid-cols-3";
+      case 4:
+        return "grid-cols-2 md:grid-cols-4";
       default:
-        return "grid-cols-3";
+        return "grid-cols-1 sm:grid-cols-3";
     }
-  }, [canApply, canApproveLeaves, canViewTeamLeaves]);
+  }, [canApply, canApproveLeaves, canViewTeamLeaves, canViewLeaveBalanceHistory]);
+
+  const handleTabChange = (nextTab: string) => {
+    if (nextTab === "balance-history" && !canViewLeaveBalanceHistory) {
+      return;
+    }
+    setActiveTab(nextTab);
+  };
 
   return (
     <div className="w-full space-y-6">
@@ -1973,14 +2031,14 @@ export default function LeaveManagement() {
         )}
       </div>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
         <TabsList
-          className={`grid w-full ${colsClass} h-14 bg-white dark:bg-gray-900 border-2 border-[#000000] rounded-2xl p-1 gap-1 shadow-lg`}
+          className={`grid w-full ${colsClass} min-h-14 h-auto bg-white dark:bg-gray-900 border-2 border-[#000000] rounded-2xl p-1 gap-1 shadow-lg`}
         >
           {canApply && (
             <TabsTrigger
               value="request"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
               style={{}}
             >
               Apply Leave
@@ -1989,7 +2047,7 @@ export default function LeaveManagement() {
           {(canApproveLeaves || canViewTeamLeaves) && (
             <TabsTrigger
               value="approvals"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
               style={{}}
             >
               {canApproveLeaves ? "Approvals" : "Team Leaves"}
@@ -1997,11 +2055,20 @@ export default function LeaveManagement() {
           )}
           <TabsTrigger
             value="calendar"
-            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl"
+            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
             style={{}}
           >
             Leave Calendar
           </TabsTrigger>
+          {canViewLeaveBalanceHistory && (
+            <TabsTrigger
+              value="balance-history"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-indigo-600 data-[state=active]:to-violet-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
+              style={{}}
+            >
+              Leave Balance &amp; History
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {canApply && (
@@ -3500,6 +3567,15 @@ export default function LeaveManagement() {
                 </div>
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {canViewLeaveBalanceHistory && (
+          <TabsContent value="balance-history" className="space-y-4">
+            <LeaveBalanceHistoryTab
+              availableDepartments={departmentOptions}
+              allocationConfigFallback={leaveAllocationConfig}
+            />
           </TabsContent>
         )}
       </Tabs>

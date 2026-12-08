@@ -12,7 +12,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Pagination } from '@/components/ui/pagination';
 import { toast } from '@/hooks/use-toast';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Command,
   CommandEmpty,
@@ -63,6 +62,7 @@ interface EmployeeRecord extends User {
   gender?: 'male' | 'female' | 'other';
   employeeType?: 'contract' | 'permanent';
   countryCode?: string;
+  alternatePhone?: string;
   panCard?: string;
   aadharCard?: string;
   shift?: ShiftType;
@@ -71,6 +71,81 @@ interface EmployeeRecord extends User {
   companyId?: number;
   branchId?: number;
 }
+
+const ALTERNATE_PHONE_STORAGE_KEY = 'staffly_employee_alternate_phones';
+
+const getStoredAlternatePhoneMap = (): Record<string, string> => {
+  try {
+    const raw = localStorage.getItem(ALTERNATE_PHONE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveStoredAlternatePhone = (
+  userId?: string | number | null,
+  employeeId?: string | null,
+  alternatePhone?: string | null,
+) => {
+  try {
+    const map = getStoredAlternatePhoneMap();
+    const cleaned = (alternatePhone || '').trim();
+    const keys = [
+      userId !== undefined && userId !== null && String(userId).trim() ? `id:${String(userId).trim()}` : '',
+      employeeId && employeeId.trim() ? `emp:${employeeId.trim().toUpperCase()}` : '',
+    ].filter(Boolean);
+
+    keys.forEach((key) => {
+      if (cleaned) {
+        map[key] = cleaned;
+      } else {
+        delete map[key];
+      }
+    });
+    localStorage.setItem(ALTERNATE_PHONE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const getStoredAlternatePhone = (
+  userId?: string | number | null,
+  employeeId?: string | null,
+): string => {
+  const map = getStoredAlternatePhoneMap();
+  const idKey = userId !== undefined && userId !== null && String(userId).trim() ? `id:${String(userId).trim()}` : '';
+  const empKey = employeeId && employeeId.trim() ? `emp:${employeeId.trim().toUpperCase()}` : '';
+  return (idKey && map[idKey]) || (empKey && map[empKey]) || '';
+};
+
+const dedupeDepartments = (list: string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  list.forEach((raw) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  });
+  return result;
+};
+
+const hasDepartment = (list: string[], target: string): boolean => {
+  const normalizedTarget = (target || '').trim().toLowerCase();
+  if (!normalizedTarget) return false;
+  return list.some((item) => (item || '').trim().toLowerCase() === normalizedTarget);
+};
+
+const removeDepartment = (list: string[], target: string): string[] => {
+  const normalizedTarget = (target || '').trim().toLowerCase();
+  return list.filter((item) => (item || '').trim().toLowerCase() !== normalizedTarget);
+};
 
 const normalizeDateForInput = (raw: unknown): string => {
   if (raw === null || raw === undefined) return '';
@@ -184,6 +259,15 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   mapped.role = normalizeStringField(mapped.role);
   mapped.designation = normalizeStringField(mapped.designation);
   mapped.phone = normalizeStringField(mapped.phone);
+  const rawAlternatePhone = normalizeStringField(
+    mapped.alternatePhone ||
+      emp.alternate_phone ||
+      emp.alternate_phone_number ||
+      emp.alt_phone ||
+      emp.secondary_phone,
+  ).trim();
+  mapped.alternatePhone =
+    rawAlternatePhone || getStoredAlternatePhone(mapped.id, mapped.employeeId);
   mapped.address = normalizeStringField(mapped.address);
 
   // ✅ Fix photo URLs to include backend base URL
@@ -222,14 +306,16 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   if (resignationPassed) {
     finalStatus = 'ex-employee';
   } else if (rawActive !== undefined && rawActive !== null) {
-    const s = String(rawActive).toLowerCase().trim();
-    if (s === 'ex-employee' || s === 'ex_employee' || finalStatus === 'ex-employee' || emp.status === 'ex-employee') {
+    const s = String(rawActive).toLowerCase().trim().replace(/[\s_]+/g, '-');
+    if (s === 'ex-employee' || String(finalStatus).toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee' || String(emp.status || '').toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee') {
       finalStatus = 'ex-employee';
     } else if (s === 'true' || rawActive === true || s === 'active') {
       finalStatus = 'active';
     } else if (s === 'false' || rawActive === false || s === 'inactive') {
       finalStatus = 'inactive';
     }
+  } else if (String(finalStatus).toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee' || String(emp.status || '').toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee') {
+    finalStatus = 'ex-employee';
   }
   mapped.status = finalStatus;
 
@@ -477,6 +563,14 @@ const formatDesignation = (value?: string | null): string | null => {
 };
 
 /**
+ * Returns true when an employee status represents an Ex Employee.
+ */
+const isExEmployeeStatus = (status?: string | null): boolean => {
+  const normalized = String(status || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return normalized === 'ex-employee';
+};
+
+/**
  * Returns true if an active/inactive employee's joiningDate falls within the current calendar month and year.
  */
 const isCurrentMonthNewJoiner = (emp: { status?: string; joiningDate?: string }): boolean => {
@@ -549,6 +643,7 @@ export default function EmployeeManagement() {
     role: 'employee',
     designation: '',
     phone: '',
+    alternatePhone: '',
     address: '',
     joiningDate: new Date().toISOString().split('T')[0],
     status: 'active',
@@ -591,9 +686,11 @@ export default function EmployeeManagement() {
   const [imagePreview, setImagePreview] = useState<string>('');
   const [nameError, setNameError] = useState<string>('');
   const [phoneError, setPhoneError] = useState<string>('');
+  const [alternatePhoneError, setAlternatePhoneError] = useState<string>('');
   const [emailError, setEmailError] = useState<string>('');
   const [joiningDateError, setJoiningDateError] = useState<string>('');
   const [genderError, setGenderError] = useState<string>('');
+  const [designationError, setDesignationError] = useState<string>('');
   const [panCardError, setPanCardError] = useState<string>('');
   const [aadharCardError, setAadharCardError] = useState<string>('');
   const [panCardDuplicateError, setPanCardDuplicateError] = useState<string>('');
@@ -614,6 +711,34 @@ export default function EmployeeManagement() {
   const [isCreatingDepartment, setIsCreatingDepartment] = useState(false);
   const [deptSearchValue, setDeptSearchValue] = useState('');
   const [isDeptPopoverOpen, setIsDeptPopoverOpen] = useState(false);
+  const createDeptDropdownRef = useRef<HTMLDivElement | null>(null);
+  const editDeptDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isDeptPopoverOpen) return;
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      const inCreate = createDeptDropdownRef.current?.contains(target);
+      const inEdit = editDeptDropdownRef.current?.contains(target);
+      if (!inCreate && !inEdit) {
+        setIsDeptPopoverOpen(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDeptPopoverOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isDeptPopoverOpen]);
   const [activeScopeError, setActiveScopeError] = useState(false);
   const [debugBranchId, setDebugBranchId] = useState(localStorage.getItem('branchId') || '');
   const [debugCompanyId, setDebugCompanyId] = useState(localStorage.getItem('companyId') || '');
@@ -658,9 +783,7 @@ export default function EmployeeManagement() {
         );
         setFormData(prev => ({ ...prev, department: cleanDeptName }));
         if (isHROrManager) {
-          setSelectedDepartments(prev =>
-            prev.includes(cleanDeptName) ? prev : [...prev, cleanDeptName]
-          );
+          setSelectedDepartments((prev) => dedupeDepartments([...prev, cleanDeptName]));
         }
         setIsDeptPopoverOpen(false);
         setDeptSearchValue('');
@@ -783,7 +906,10 @@ export default function EmployeeManagement() {
           role: role !== 'all' ? role : undefined,
         });
         const mappedData = Array.isArray(data) ? data.map(mapEmployeeData).filter(Boolean) : [];
-        setEmployees(mappedData);
+        const sanitizedData = status === 'all'
+          ? mappedData.filter(emp => emp && !isExEmployeeStatus(emp.status))
+          : mappedData;
+        setEmployees(sanitizedData);
       }
     } catch (error: any) {
       console.error('Failed to fetch employees:', error);
@@ -881,9 +1007,12 @@ export default function EmployeeManagement() {
       let matchesStatus = false;
       const statusStr = typeof emp.status === 'string' ? emp.status : normalizeStringField(emp.status);
       if (selectedStatus === 'all') {
-        matchesStatus = true;
+        // Ex Employees must only be shown when explicitly filtering by Ex Employee
+        matchesStatus = !isExEmployeeStatus(statusStr);
       } else if (selectedStatus === 'new-joinee') {
         matchesStatus = isCurrentMonthNewJoiner(emp);
+      } else if (selectedStatus === 'ex-employee') {
+        matchesStatus = isExEmployeeStatus(statusStr);
       } else {
         matchesStatus = Boolean(statusStr) && statusStr.toLowerCase() === selectedStatus.toLowerCase();
       }
@@ -1021,6 +1150,46 @@ export default function EmployeeManagement() {
     return '';
   };
 
+  const getDesignationValidationError = (designation: string): string => {
+    const trimmed = (designation || '').trim();
+    if (!trimmed) {
+      return 'Designation is required';
+    }
+    if (trimmed.length < 2) {
+      return 'Designation must be at least 2 characters';
+    }
+    return '';
+  };
+
+  const getAlternatePhoneValidationError = (
+    alternatePhone: string,
+    primaryPhoneDigits: string,
+    countryCode: string,
+  ): string => {
+    const digits = (alternatePhone || '').replace(/[^0-9]/g, '');
+    if (!digits) {
+      return '';
+    }
+
+    if (countryCode === '+91') {
+      if (digits.length !== 10) {
+        return 'Indian phone numbers must be exactly 10 digits';
+      }
+      const phoneRegex = /^[6789]\d{9}$/;
+      if (!phoneRegex.test(digits)) {
+        return 'Indian phone numbers must start with 6, 7, 8, or 9 and be exactly 10 digits';
+      }
+    } else if (digits.length > 15) {
+      return 'Phone number cannot exceed 15 digits';
+    }
+
+    if (primaryPhoneDigits && digits === primaryPhoneDigits) {
+      return 'Alternate Phone Number must be different from Phone';
+    }
+
+    return '';
+  };
+
   const validatePhoneNumber = (phone: string, countryCode: string) => {
     const error = getPhoneValidationError(phone, countryCode);
     setPhoneError(error);
@@ -1114,13 +1283,17 @@ export default function EmployeeManagement() {
     }
   };
 
-  const handlePhoneInput = (value: string, countryCode: string) => {
+  const handlePhoneInput = (
+    value: string,
+    countryCode: string,
+    setError: React.Dispatch<React.SetStateAction<string>> = setPhoneError,
+  ) => {
     const digits = value.replace(/[^0-9]/g, '');
     if (countryCode === '+91' && digits.length > 10) {
-      setPhoneError('Indian phone numbers must be exactly 10 digits');
+      setError('Indian phone numbers must be exactly 10 digits');
       return formatPhoneNumber(digits.slice(0, 10), countryCode);
     } else if (digits.length > 15) {
-      setPhoneError('Phone number cannot exceed 15 digits');
+      setError('Phone number cannot exceed 15 digits');
       return formatPhoneNumber(digits.slice(0, 15), countryCode);
     }
     return formatPhoneNumber(digits, countryCode);
@@ -1195,8 +1368,17 @@ export default function EmployeeManagement() {
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
     setPhoneError(phoneValidationError);
+    const alternatePhoneDigits = formData.alternatePhone?.replace(/[^0-9]/g, '') || '';
+    const alternatePhoneValidationError = getAlternatePhoneValidationError(
+      alternatePhoneDigits,
+      phoneDigits,
+      formData.countryCode || '+91',
+    );
+    setAlternatePhoneError(alternatePhoneValidationError);
     const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
     setJoiningDateError(joiningDateValidationError);
+    const designationValidationError = getDesignationValidationError(formData.designation || '');
+    setDesignationError(designationValidationError);
     const isPanValid = validatePanCard(formData.panCard || '');
     const isAadharValid = validateAadharCard(formData.aadharCard || '');
     if (!formData.gender) {
@@ -1208,7 +1390,7 @@ export default function EmployeeManagement() {
     // For HR, department is now optional (SR requirement)
     const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
+    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.designation?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
       toast({
         title: 'Error',
         description: formData.role === 'manager'
@@ -1268,6 +1450,28 @@ export default function EmployeeManagement() {
       return;
     }
 
+    if (alternatePhoneValidationError) {
+      document.getElementById('create-alternatePhone')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('create-alternatePhone')?.focus();
+      toast({
+        title: 'Error',
+        description: alternatePhoneValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    if (designationValidationError) {
+      document.getElementById('create-designation')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('create-designation')?.focus();
+      toast({
+        title: 'Validation Error',
+        description: designationValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
     if (!isPanValid) {
       toast({
         title: 'Error',
@@ -1290,7 +1494,9 @@ export default function EmployeeManagement() {
     try {
       // Handle department assignment based on role
       const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-      const departmentValue = isHROrManager ? selectedDepartments.join(',') : formData.department;
+      const departmentValue = isHROrManager
+        ? dedupeDepartments(selectedDepartments).join(',')
+        : formData.department;
 
       // Combine address fields
       const fullAddress = [
@@ -1302,13 +1508,18 @@ export default function EmployeeManagement() {
         addressFields.state
       ].filter(Boolean).join(', ');
 
+      const trimmedDesignation = (formData.designation || '').trim();
+      const formattedAlternatePhone = alternatePhoneDigits
+        ? (formData.countryCode === '+91' ? alternatePhoneDigits : `${formData.countryCode}-${alternatePhoneDigits}`)
+        : '';
       const employeeData: EmployeeData = {
         name: formData.name,
         email: formData.email,
         employee_id: formData.employeeId,
         department: departmentValue,
-        designation: formData.designation,
+        designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
+        alternate_phone: formattedAlternatePhone || undefined,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
@@ -1327,6 +1538,10 @@ export default function EmployeeManagement() {
 
       const newEmployee = await apiService.createEmployee(employeeData);
       const mappedNewEmployee = mapEmployeeData(newEmployee);
+      saveStoredAlternatePhone(mappedNewEmployee.id, formData.employeeId, formattedAlternatePhone);
+      if (formattedAlternatePhone && !mappedNewEmployee.alternatePhone) {
+        mappedNewEmployee.alternatePhone = formattedAlternatePhone;
+      }
       setEmployees([...employees, mappedNewEmployee]);
       setIsCreateDialogOpen(false);
       resetForm();
@@ -1381,8 +1596,17 @@ export default function EmployeeManagement() {
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
     setPhoneError(phoneValidationError);
+    const alternatePhoneDigits = formData.alternatePhone?.replace(/[^0-9]/g, '') || '';
+    const alternatePhoneValidationError = getAlternatePhoneValidationError(
+      alternatePhoneDigits,
+      phoneDigits,
+      formData.countryCode || '+91',
+    );
+    setAlternatePhoneError(alternatePhoneValidationError);
     const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
     setJoiningDateError(joiningDateValidationError);
+    const designationValidationError = getDesignationValidationError(formData.designation || '');
+    setDesignationError(designationValidationError);
     const isPanValid = validatePanCard(formData.panCard || '');
     const isAadharValid = validateAadharCard(formData.aadharCard || '');
 
@@ -1391,7 +1615,7 @@ export default function EmployeeManagement() {
     // For HR, department is now optional
     const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
+    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.designation?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
       toast({
         title: 'Error',
         description: formData.role === 'manager'
@@ -1451,6 +1675,28 @@ export default function EmployeeManagement() {
       return;
     }
 
+    if (alternatePhoneValidationError) {
+      document.getElementById('edit-alternatePhone')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('edit-alternatePhone')?.focus();
+      toast({
+        title: 'Error',
+        description: alternatePhoneValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    if (designationValidationError) {
+      document.getElementById('edit-designation')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('edit-designation')?.focus();
+      toast({
+        title: 'Validation Error',
+        description: designationValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
     if (!isPanValid) {
       toast({
         title: 'Error',
@@ -1493,7 +1739,9 @@ export default function EmployeeManagement() {
 
       // Handle department assignment based on role
       const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-      const departmentValue = isHROrManager ? selectedDepartments.join(',') : formData.department;
+      const departmentValue = isHROrManager
+        ? dedupeDepartments(selectedDepartments).join(',')
+        : formData.department;
 
       // Combine address fields
       const fullAddress = [
@@ -1505,13 +1753,18 @@ export default function EmployeeManagement() {
         addressFields.state
       ].filter(Boolean).join(', ');
 
+      const trimmedDesignation = (formData.designation || '').trim();
+      const formattedAlternatePhone = alternatePhoneDigits
+        ? (formData.countryCode === '+91' ? alternatePhoneDigits : `${formData.countryCode}-${alternatePhoneDigits}`)
+        : '';
       const employeeData: EmployeeData = {
         name: formData.name,
         email: formData.email,
         employee_id: formData.employeeId,
         department: departmentValue,
-        designation: formData.designation,
+        designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
+        alternate_phone: formattedAlternatePhone || undefined,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
@@ -1534,10 +1787,12 @@ export default function EmployeeManagement() {
 
       // Call API with user_id instead of employee_id
       const updatedEmployee = await apiService.updateEmployee(userIdToUpdate, employeeData);
+      saveStoredAlternatePhone(userIdToUpdate, formData.employeeId, formattedAlternatePhone);
       const mappedUpdatedBase = mapEmployeeData(updatedEmployee);
       const mappedUpdated: EmployeeRecord = {
         ...mappedUpdatedBase,
         joiningDate: mappedUpdatedBase.joiningDate || normalizeDateForInput(formData.joiningDate),
+        alternatePhone: formattedAlternatePhone || mappedUpdatedBase.alternatePhone || '',
       };
 
       // Update the employee in the list using the id field
@@ -2052,9 +2307,11 @@ export default function EmployeeManagement() {
   const clearValidationErrors = () => {
     setNameError('');
     setPhoneError('');
+    setAlternatePhoneError('');
     setEmailError('');
     setJoiningDateError('');
     setGenderError('');
+    setDesignationError('');
     setPanCardError('');
     setAadharCardError('');
     setPanCardDuplicateError('');
@@ -2093,6 +2350,7 @@ export default function EmployeeManagement() {
       role: 'employee',
       designation: '',
       phone: '',
+      alternatePhone: '',
       address: '',
       joiningDate: getLocalTodayString(),
       status: 'active',
@@ -2200,10 +2458,33 @@ export default function EmployeeManagement() {
         phone = rawPhone;
       }
 
+      const rawAlternatePhone = String(
+        data['alternatePhone'] ??
+          data['alternate_phone'] ??
+          data['alternate_phone_number'] ??
+          data['alt_phone'] ??
+          data['secondary_phone'] ??
+          getStoredAlternatePhone(id, employeeId),
+      );
+      const alternatePhone = rawAlternatePhone
+        ? formatPhoneNumber(rawAlternatePhone.replace(/^\+\d{1,3}[-\s]?/, '').replace(/[^0-9]/g, ''), countryCode)
+        : '';
+
       const isTargetActuallyHR = role.toLowerCase() === 'hr';
       const isHROrManager = role.toLowerCase() === 'hr' || role.toLowerCase() === 'manager';
       const departmentList = isHROrManager && department
-        ? department.split(',').map(d => d.trim()).filter(d => isTargetActuallyHR || d.toLowerCase() !== 'hr')
+        ? dedupeDepartments(
+            department
+              .split(',')
+              .map((d) => {
+                const trimmed = d.trim();
+                return (
+                  departments.find((existing) => existing.toLowerCase() === trimmed.toLowerCase()) ||
+                  trimmed
+                );
+              })
+              .filter((d) => isTargetActuallyHR || d.toLowerCase() !== 'hr'),
+          )
         : [];
       const addressParts = address.split(',').map(part => part.trim());
       const parsedAddress = {
@@ -2236,6 +2517,7 @@ export default function EmployeeManagement() {
         branches,
         countryCode,
         phone: formatPhoneNumber(phone.replace(/[^0-9]/g, ''), countryCode),
+        alternatePhone,
         photoUrl
       });
 
@@ -2637,7 +2919,16 @@ export default function EmployeeManagement() {
                   </Button>
                 </>
               )}
-              <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+              <Dialog
+                open={isCreateDialogOpen}
+                onOpenChange={(open) => {
+                  setIsCreateDialogOpen(open);
+                  if (!open) {
+                    setIsDeptPopoverOpen(false);
+                    setDeptSearchValue('');
+                  }
+                }}
+              >
                 <DialogTrigger asChild>
                   <Button onClick={openCreateDialog} className="gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md">
                     <Plus className="h-4 w-4" />
@@ -2800,7 +3091,7 @@ export default function EmployeeManagement() {
                           }
 
                           // Update states
-                          setSelectedDepartments(currentSelectedDepts);
+                          setSelectedDepartments(dedupeDepartments(currentSelectedDepts));
                           setFormData(prev => ({
                             ...prev,
                             role: roleValue,
@@ -2841,95 +3132,88 @@ export default function EmployeeManagement() {
                       <Label htmlFor="create-department" className="block">
                         {isHROrManager ? "Primary Department (Optional)" : "Department *"}
                       </Label>
-                      <Popover open={isDeptPopoverOpen} onOpenChange={setIsDeptPopoverOpen}>
-                        <PopoverTrigger asChild>
-                          <Button
-                            id="create-department"
-                            variant="outline"
-                            role="combobox"
-                            aria-expanded={isDeptPopoverOpen}
-                            className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
-                            disabled={isCreatingDepartment}
-                          >
-                            <span
-                              className="truncate flex-1 min-w-0 text-left"
-                              title={
-                                formData.department
-                                  ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
-                                  : undefined
-                              }
-                            >
-                              {formData.department
-                                ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
-                                : "Select or type department"}
-                            </span>
-                            {isCreatingDepartment ? (
-                              <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
-                            ) : (
-                              <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                            )}
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-[min(400px,85vw)] p-0" align="start">
-                          <Command>
-                            <CommandInput
-                              placeholder="Search department..."
-                              value={deptSearchValue}
-                              onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                            />
-                            <CommandList className="max-h-[300px]">
-                              {deptSearchValue.trim().length > 0 &&
-                                !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
-                                (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
-                                  <CommandGroup heading="New Department">
+                      <div ref={createDeptDropdownRef} className="relative w-full min-w-0">
+                        <Button
+                          id="create-department"
+                          type="button"
+                          variant="outline"
+                          role="combobox"
+                          aria-expanded={isDeptPopoverOpen}
+                          onClick={() => setIsDeptPopoverOpen((prev) => !prev)}
+                          className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
+                          disabled={isCreatingDepartment}
+                        >
+                          <span className="truncate flex-1 min-w-0 text-left">
+                            {formData.department
+                              ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
+                              : "Select or type department"}
+                          </span>
+                          {isCreatingDepartment ? (
+                            <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
+                          ) : (
+                            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                          )}
+                        </Button>
+                        {isDeptPopoverOpen && (
+                          <div className="absolute left-0 right-0 top-full mt-1 z-30 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-popover text-popover-foreground shadow-lg overflow-hidden">
+                            <Command className="w-full min-w-0">
+                              <CommandInput
+                                placeholder="Search department..."
+                                value={deptSearchValue}
+                                onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
+                              />
+                              <CommandList className="max-h-[220px] overflow-y-auto overflow-x-hidden">
+                                {deptSearchValue.trim().length > 0 &&
+                                  !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
+                                  (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
+                                    <CommandGroup heading="New Department">
+                                      <CommandItem
+                                        value={deptSearchValue}
+                                        onSelect={() => handleCreateDepartment(deptSearchValue)}
+                                        className="cursor-pointer text-blue-600 font-medium w-full min-w-0"
+                                      >
+                                        <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                        <span className="truncate flex-1 min-w-0 block">
+                                          Create "{deptSearchValue}"
+                                        </span>
+                                      </CommandItem>
+                                    </CommandGroup>
+                                  )}
+                                <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
+                                  {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
+                                </CommandEmpty>
+                                <CommandGroup heading="Existing Departments">
+                                  {visibleDepartments.map((dept) => (
                                     <CommandItem
-                                      value={deptSearchValue}
-                                      onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                      className="cursor-pointer text-blue-600 font-medium min-w-0"
+                                      key={dept}
+                                      value={dept}
+                                      onSelect={() => {
+                                        setFormData((prev) => ({ ...prev, department: dept }));
+                                        if (isHROrManager) {
+                                          setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                        }
+                                        setIsDeptPopoverOpen(false);
+                                        setDeptSearchValue('');
+                                      }}
+                                      className="cursor-pointer w-full min-w-0"
                                     >
-                                      <Plus className="mr-2 h-4 w-4 shrink-0" />
-                                      <span className="truncate flex-1 min-w-0" title={deptSearchValue}>
-                                        Create "{deptSearchValue}"
+                                      <Check
+                                        className={cn(
+                                          "mr-2 h-4 w-4 shrink-0",
+                                          formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
+                                        )}
+                                      />
+                                      <span className="truncate flex-1 min-w-0 block">
+                                        {dept}
                                       </span>
                                     </CommandItem>
-                                  </CommandGroup>
-                                )}
-                              <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
-                                {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
-                              </CommandEmpty>
-                              <CommandGroup heading="Existing Departments">
-                                {visibleDepartments.map((dept) => (
-                                  <CommandItem
-                                    key={dept}
-                                    value={dept}
-                                    onSelect={(currentValue) => {
-                                      setFormData((prev) => ({ ...prev, department: currentValue }));
-                                      if (isHROrManager) {
-                                        setSelectedDepartments((prev) =>
-                                          prev.includes(currentValue) ? prev : [...prev, currentValue]
-                                        );
-                                      }
-                                      setIsDeptPopoverOpen(false);
-                                      setDeptSearchValue('');
-                                    }}
-                                    className="cursor-pointer min-w-0"
-                                  >
-                                    <Check
-                                      className={cn(
-                                        "mr-2 h-4 w-4 shrink-0",
-                                        formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
-                                      )}
-                                    />
-                                    <span className="truncate flex-1 min-w-0" title={dept}>
-                                      {dept}
-                                    </span>
-                                  </CommandItem>
-                                ))}
-                              </CommandGroup>
-                            </CommandList>
-                          </Command>
-                        </PopoverContent>
-                      </Popover>
+                                  ))}
+                                </CommandGroup>
+                              </CommandList>
+                            </Command>
+                          </div>
+                        )}
+                      </div>
                       {departments.length === 0 && (
                         <p className="text-sm text-amber-600 mt-1">
                           ⚠️ No departments available. Please go to Department Management to create departments first.
@@ -2942,42 +3226,47 @@ export default function EmployeeManagement() {
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <Label>Assigned Departments {isManager && '*'}</Label>
-                          {departments.length > 0 && (
+                          {visibleDepartments.length > 0 && (
                             <button
                               type="button"
                               onClick={() => {
-                                if (selectedDepartments.length === departments.length) {
+                                const allSelected = visibleDepartments.every((d) =>
+                                  hasDepartment(selectedDepartments, d),
+                                );
+                                if (allSelected) {
                                   setSelectedDepartments([]);
                                 } else {
-                                  setSelectedDepartments([...departments]);
+                                  setSelectedDepartments(dedupeDepartments(visibleDepartments));
                                 }
                               }}
                               className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
                             >
-                              {selectedDepartments.length === departments.length ? 'Deselect All' : 'Select All'}
+                              {visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                                ? 'Deselect All'
+                                : 'Select All'}
                             </button>
                           )}
                         </div>
-                        <div className="mt-2 space-y-2 max-h-32 overflow-y-auto border rounded-md p-2.5 bg-white dark:bg-slate-950">
+                        <div className="mt-2 space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950">
                           {visibleDepartments.length === 0 ? (
                             <p className="text-sm text-muted-foreground">No departments available</p>
                           ) : (
                             visibleDepartments.map((dept) => (
-                              <div key={dept} className="flex items-center space-x-2 min-w-0">
+                              <div key={dept} className="flex items-start space-x-2 w-full min-w-0">
                                 <input
                                   type="checkbox"
                                   id={`dept-${dept}`}
-                                  checked={selectedDepartments.includes(dept)}
+                                  checked={hasDepartment(selectedDepartments, dept)}
                                   onChange={(e) => {
                                     if (e.target.checked) {
-                                      setSelectedDepartments([...selectedDepartments, dept]);
+                                      setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
                                     } else {
-                                      setSelectedDepartments(selectedDepartments.filter(d => d !== dept));
+                                      setSelectedDepartments((prev) => removeDepartment(prev, dept));
                                     }
                                   }}
-                                  className="rounded border-gray-300 shrink-0"
+                                  className="mt-1 rounded border-gray-300 shrink-0"
                                 />
-                                <Label htmlFor={`dept-${dept}`} className="text-sm font-normal break-words [overflow-wrap:anywhere] min-w-0 cursor-pointer">
+                                <Label htmlFor={`dept-${dept}`} className="flex-1 min-w-0 text-sm font-normal leading-snug break-words [overflow-wrap:anywhere] cursor-pointer">
                                   {dept}
                                 </Label>
                               </div>
@@ -2986,22 +3275,38 @@ export default function EmployeeManagement() {
                         </div>
                         {selectedDepartments.length > 0 && (
                           <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
-                            Selected: {selectedDepartments.length === departments.length ? 'All Departments' : selectedDepartments.join(', ')}
+                            Selected:{' '}
+                            {visibleDepartments.length > 0 &&
+                            visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                              ? 'All Departments'
+                              : dedupeDepartments(selectedDepartments).join(', ')}
                           </p>
                         )}
                       </div>
                     )}
 
-                    {/* Designation Field - Always show now */}
+                    {/* Designation Field - Mandatory */}
                     <div>
-                      <Label htmlFor="create-designation">Designation</Label>
+                      <Label htmlFor="create-designation">
+                        Designation <span className="text-red-500">*</span>
+                      </Label>
                       <Input
                         id="create-designation"
                         value={formData.designation || ''}
-                        onChange={(e) => setFormData((prev) => ({ ...prev, designation: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                        className="mt-1"
-                        placeholder='e.g.,Software Engineer'
+                        onChange={(e) => {
+                          const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                          setFormData((prev) => ({ ...prev, designation: value }));
+                          setDesignationError(getDesignationValidationError(value));
+                        }}
+                        onBlur={() => setDesignationError(getDesignationValidationError(formData.designation || ''))}
+                        required
+                        aria-invalid={Boolean(designationError)}
+                        className={`mt-1 ${designationError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                        placeholder="e.g., Software Engineer"
                       />
+                      {designationError && (
+                        <p className="text-red-500 text-sm mt-1">{designationError}</p>
+                      )}
                     </div>
 
 
@@ -3044,6 +3349,41 @@ export default function EmployeeManagement() {
                       />
                       {phoneError && (
                         <p className="text-red-500 text-sm mt-1">{phoneError}</p>
+                      )}
+                    </div>
+                    <div>
+                      <Label htmlFor="create-alternatePhone">Alternate Phone Number</Label>
+                      <Input
+                        id="create-alternatePhone"
+                        value={formData.alternatePhone || ''}
+                        onChange={(e) => {
+                          const altPhone = handlePhoneInput(e.target.value, formData.countryCode || '+91', setAlternatePhoneError);
+                          setFormData((prev) => ({ ...prev, alternatePhone: altPhone }));
+                          const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                          setAlternatePhoneError(
+                            getAlternatePhoneValidationError(
+                              altPhone.replace(/[^0-9]/g, ''),
+                              primaryDigits,
+                              formData.countryCode || '+91',
+                            ),
+                          );
+                        }}
+                        onBlur={() => {
+                          const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                          setAlternatePhoneError(
+                            getAlternatePhoneValidationError(
+                              (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
+                              primaryDigits,
+                              formData.countryCode || '+91',
+                            ),
+                          );
+                        }}
+                        aria-invalid={Boolean(alternatePhoneError)}
+                        className={`mt-1 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                        placeholder="e.g., 9876543211"
+                      />
+                      {alternatePhoneError && (
+                        <p className="text-red-500 text-sm mt-1">{alternatePhoneError}</p>
                       )}
                     </div>
                     <div className="space-y-2 min-w-0">
@@ -3366,6 +3706,9 @@ export default function EmployeeManagement() {
                   <SelectItem value="inactive" className="cursor-pointer hover:bg-red-50 dark:hover:bg-red-950 transition-colors">
                     Inactive
                   </SelectItem>
+                  <SelectItem value="ex-employee" className="cursor-pointer hover:bg-orange-50 dark:hover:bg-orange-950 transition-colors">
+                    Ex Employee
+                  </SelectItem>
                   <SelectItem value="new-joinee" className="cursor-pointer hover:bg-pink-50 dark:hover:bg-pink-950 transition-colors">
                     New Joinee
                   </SelectItem>
@@ -3605,6 +3948,8 @@ export default function EmployeeManagement() {
         onOpenChange={(open) => {
           setIsEditDialogOpen(open);
           if (!open) {
+            setIsDeptPopoverOpen(false);
+            setDeptSearchValue('');
             clearValidationErrors();
           }
         }}
@@ -3753,7 +4098,7 @@ export default function EmployeeManagement() {
                     }
 
                     // Update states
-                    setSelectedDepartments(currentSelectedDepts);
+                    setSelectedDepartments(dedupeDepartments(currentSelectedDepts));
                     setFormData(prev => ({
                       ...prev,
                       role: roleValue,
@@ -3819,88 +4164,88 @@ export default function EmployeeManagement() {
                 <Label htmlFor="edit-department" className="block">
                   {isHROrManager ? "Primary Department (Optional)" : "Department *"}
                 </Label>
-                <Popover open={isDeptPopoverOpen} onOpenChange={setIsDeptPopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      id="edit-department"
-                      variant="outline"
-                      role="combobox"
-                      aria-expanded={isDeptPopoverOpen}
-                      className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
-                      disabled={isCreatingDepartment}
-                    >
-                      <span className="truncate flex-1 text-left">
-                        {formData.department
-                          ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
-                          : "Select or type department"}
-                      </span>
-                      {isCreatingDepartment ? (
-                        <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
-                      ) : (
-                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                      )}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[min(400px,85vw)] p-0" align="start">
-                    <Command>
-                      <CommandInput
-                        placeholder="Search department..."
-                        value={deptSearchValue}
-                        onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                      />
-                      <CommandList className="max-h-[300px]">
-                        {deptSearchValue.trim().length > 0 &&
-                          !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
-                          (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
-                            <CommandGroup heading="New Department">
-                                    <CommandItem
-                                      value={deptSearchValue}
-                                      onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                      className="cursor-pointer text-blue-600 font-medium min-w-0"
-                                    >
-                                      <Plus className="mr-2 h-4 w-4 shrink-0" />
-                                      <span className="truncate flex-1 min-w-0" title={deptSearchValue}>
-                                        Create "{deptSearchValue}"
-                                      </span>
-                                    </CommandItem>
-                            </CommandGroup>
-                          )}
-                        <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
-                          {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
-                        </CommandEmpty>
-                        <CommandGroup heading="Existing Departments">
-                          {visibleDepartments.map((dept) => (
-                            <CommandItem
-                              key={dept}
-                              value={dept}
-                              onSelect={(currentValue) => {
-                                setFormData(prev => ({ ...prev, department: currentValue }));
-                                if (isHROrManager) {
-                                  setSelectedDepartments((prev) =>
-                                    prev.includes(currentValue) ? prev : [...prev, currentValue]
-                                  );
-                                }
-                                setIsDeptPopoverOpen(false);
-                                setDeptSearchValue('');
-                              }}
-                              className="cursor-pointer min-w-0"
-                            >
-                              <Check
-                                className={cn(
-                                  "mr-2 h-4 w-4 shrink-0",
-                                  formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
-                                )}
-                              />
-                              <span className="truncate flex-1 min-w-0" title={dept}>
-                                {dept}
-                              </span>
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
+                <div ref={editDeptDropdownRef} className="relative w-full min-w-0">
+                  <Button
+                    id="edit-department"
+                    type="button"
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={isDeptPopoverOpen}
+                    onClick={() => setIsDeptPopoverOpen((prev) => !prev)}
+                    className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
+                    disabled={isCreatingDepartment}
+                  >
+                    <span className="truncate flex-1 min-w-0 text-left">
+                      {formData.department
+                        ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
+                        : "Select or type department"}
+                    </span>
+                    {isCreatingDepartment ? (
+                      <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
+                    ) : (
+                      <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                    )}
+                  </Button>
+                  {isDeptPopoverOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-popover text-popover-foreground shadow-lg overflow-hidden">
+                      <Command className="w-full min-w-0">
+                        <CommandInput
+                          placeholder="Search department..."
+                          value={deptSearchValue}
+                          onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
+                        />
+                        <CommandList className="max-h-[220px] overflow-y-auto overflow-x-hidden">
+                          {deptSearchValue.trim().length > 0 &&
+                            !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
+                            (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
+                              <CommandGroup heading="New Department">
+                                <CommandItem
+                                  value={deptSearchValue}
+                                  onSelect={() => handleCreateDepartment(deptSearchValue)}
+                                  className="cursor-pointer text-blue-600 font-medium w-full min-w-0"
+                                >
+                                  <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                  <span className="truncate flex-1 min-w-0 block">
+                                    Create "{deptSearchValue}"
+                                  </span>
+                                </CommandItem>
+                              </CommandGroup>
+                            )}
+                          <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
+                            {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
+                          </CommandEmpty>
+                          <CommandGroup heading="Existing Departments">
+                            {visibleDepartments.map((dept) => (
+                              <CommandItem
+                                key={dept}
+                                value={dept}
+                                onSelect={() => {
+                                  setFormData(prev => ({ ...prev, department: dept }));
+                                  if (isHROrManager) {
+                                    setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                  }
+                                  setIsDeptPopoverOpen(false);
+                                  setDeptSearchValue('');
+                                }}
+                                className="cursor-pointer w-full min-w-0"
+                              >
+                                <Check
+                                  className={cn(
+                                    "mr-2 h-4 w-4 shrink-0",
+                                    formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
+                                  )}
+                                />
+                                <span className="truncate flex-1 min-w-0 block">
+                                  {dept}
+                                </span>
+                              </CommandItem>
+                            ))}
+                          </CommandGroup>
+                        </CommandList>
+                      </Command>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Multiple Department Selection for Manager or HR in Edit */}
@@ -3908,42 +4253,47 @@ export default function EmployeeManagement() {
                 <div className="sm:col-span-2 min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <Label>Assigned Departments {isManager && '*'}</Label>
-                    {departments.length > 0 && (
+                    {visibleDepartments.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (selectedDepartments.length === departments.length) {
+                          const allSelected = visibleDepartments.every((d) =>
+                            hasDepartment(selectedDepartments, d),
+                          );
+                          if (allSelected) {
                             setSelectedDepartments([]);
                           } else {
-                            setSelectedDepartments([...departments]);
+                            setSelectedDepartments(dedupeDepartments(visibleDepartments));
                           }
                         }}
                         className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
                       >
-                        {selectedDepartments.length === departments.length ? 'Deselect All' : 'Select All'}
+                        {visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                          ? 'Deselect All'
+                          : 'Select All'}
                       </button>
                     )}
                   </div>
-                  <div className="space-y-2 max-h-32 overflow-y-auto border rounded-md p-2.5 bg-white dark:bg-slate-950">
+                  <div className="space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950">
                     {visibleDepartments.length === 0 ? (
                       <p className="text-sm text-muted-foreground">No departments available</p>
                     ) : (
                       visibleDepartments.map((dept) => (
-                        <div key={dept} className="flex items-center space-x-2 min-w-0">
+                        <div key={dept} className="flex items-start space-x-2 w-full min-w-0">
                           <input
                             type="checkbox"
                             id={`edit-dept-${dept}`}
-                            checked={selectedDepartments.includes(dept)}
+                            checked={hasDepartment(selectedDepartments, dept)}
                             onChange={(e) => {
                               if (e.target.checked) {
-                                setSelectedDepartments([...selectedDepartments, dept]);
+                                setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
                               } else {
-                                setSelectedDepartments(selectedDepartments.filter(d => d !== dept));
+                                setSelectedDepartments((prev) => removeDepartment(prev, dept));
                               }
                             }}
-                            className="rounded border-gray-300 shrink-0"
+                            className="mt-1 rounded border-gray-300 shrink-0"
                           />
-                          <Label htmlFor={`edit-dept-${dept}`} className="text-sm font-normal break-words min-w-0 cursor-pointer">
+                          <Label htmlFor={`edit-dept-${dept}`} className="flex-1 min-w-0 text-sm font-normal leading-snug break-words [overflow-wrap:anywhere] cursor-pointer">
                             {dept}
                           </Label>
                         </div>
@@ -3952,7 +4302,11 @@ export default function EmployeeManagement() {
                   </div>
                   {selectedDepartments.length > 0 && (
                     <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
-                      Selected: {selectedDepartments.length === departments.length ? 'All Departments' : selectedDepartments.join(', ')}
+                      Selected:{' '}
+                      {visibleDepartments.length > 0 &&
+                      visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                        ? 'All Departments'
+                        : dedupeDepartments(selectedDepartments).join(', ')}
                     </p>
                   )}
                 </div>
@@ -3960,14 +4314,26 @@ export default function EmployeeManagement() {
 
               {/* Designation & Phone */}
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="edit-designation" className="block">Designation</Label>
+                <Label htmlFor="edit-designation" className="block">
+                  Designation <span className="text-red-500">*</span>
+                </Label>
                 <Input
                   id="edit-designation"
                   value={formData.designation || ''}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, designation: e.target.value }))}
-                  className="w-full h-10"
+                  onChange={(e) => {
+                    const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                    setFormData((prev) => ({ ...prev, designation: value }));
+                    setDesignationError(getDesignationValidationError(value));
+                  }}
+                  onBlur={() => setDesignationError(getDesignationValidationError(formData.designation || ''))}
+                  required
+                  aria-invalid={Boolean(designationError)}
+                  className={`w-full h-10 ${designationError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                   placeholder="e.g., Software Engineer"
                 />
+                {designationError && (
+                  <p className="text-red-500 text-xs mt-1">{designationError}</p>
+                )}
               </div>
 
               <div className="min-w-0 space-y-1.5">
@@ -3989,6 +4355,44 @@ export default function EmployeeManagement() {
                 />
                 {phoneError && (
                   <p className="text-red-500 text-xs mt-1">{phoneError}</p>
+                )}
+              </div>
+
+              <div className="sm:col-span-2 min-w-0 space-y-1.5">
+                <Label htmlFor="edit-alternatePhone" className="block">
+                  Alternate Phone Number
+                </Label>
+                <Input
+                  id="edit-alternatePhone"
+                  value={formData.alternatePhone || ''}
+                  onChange={(e) => {
+                    const altPhone = handlePhoneInput(e.target.value, formData.countryCode || '+91', setAlternatePhoneError);
+                    setFormData((prev) => ({ ...prev, alternatePhone: altPhone }));
+                    const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                    setAlternatePhoneError(
+                      getAlternatePhoneValidationError(
+                        altPhone.replace(/[^0-9]/g, ''),
+                        primaryDigits,
+                        formData.countryCode || '+91',
+                      ),
+                    );
+                  }}
+                  onBlur={() => {
+                    const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                    setAlternatePhoneError(
+                      getAlternatePhoneValidationError(
+                        (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
+                        primaryDigits,
+                        formData.countryCode || '+91',
+                      ),
+                    );
+                  }}
+                  aria-invalid={Boolean(alternatePhoneError)}
+                  className={`w-full h-10 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                  placeholder="e.g., 9876543211"
+                />
+                {alternatePhoneError && (
+                  <p className="text-red-500 text-xs mt-1">{alternatePhoneError}</p>
                 )}
               </div>
 
@@ -4290,6 +4694,7 @@ export default function EmployeeManagement() {
                     { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
                     { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
                     { label: 'Phone', value: viewEmployee.phone || '-' },
+                    { label: 'Alternate Phone Number', value: viewEmployee.alternatePhone || '-' },
                     { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
                     { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
                     { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
