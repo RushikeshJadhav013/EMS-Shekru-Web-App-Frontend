@@ -538,6 +538,32 @@ const isDuplicateErrorMessage = (message?: string) => {
   );
 };
 
+const normalizeAadharNumber = (value?: string | null): string =>
+  String(value || '').replace(/\D/g, '');
+
+const normalizePanNumber = (value?: string | null): string =>
+  String(value || '').trim().replace(/\s+/g, '').toUpperCase();
+
+const sanitizeSensitiveErrorText = (text: string): string =>
+  text
+    .replace(/\b\d{4}[-\s]?\d{4}[-\s]?\d{4}\b/g, 'XXXX-XXXX-XXXX')
+    .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/gi, 'XXXXX0000X');
+
+const focusFormField = (focusId: string, scrollId: string = focusId) => {
+  window.requestAnimationFrame(() => {
+    const scrollTarget = document.getElementById(scrollId) || document.getElementById(focusId);
+    const focusTarget = document.getElementById(focusId) || scrollTarget;
+    scrollTarget?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusTarget && typeof focusTarget.focus === 'function') {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch {
+        focusTarget.focus();
+      }
+    }
+  });
+};
+
 const formatDuplicateErrorMessage = (message: string, employeeId?: string, email?: string) => {
   if (isDuplicateErrorMessage(message)) {
     const identifiers = [
@@ -547,7 +573,7 @@ const formatDuplicateErrorMessage = (message: string, employeeId?: string, email
     const tag = identifiers.length ? ` (${identifiers.join(' / ')})` : '';
     return `Employee already exists${tag}.`;
   }
-  return message || 'Failed to create employee';
+  return sanitizeSensitiveErrorText(message || 'Failed to create employee');
 };
 
 /**
@@ -615,6 +641,7 @@ export default function EmployeeManagement() {
   const navigate = useNavigate();
   const { createChat } = useChat();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [allEmployees, setAllEmployees] = useState<EmployeeRecord[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState('all');
@@ -685,12 +712,25 @@ export default function EmployeeManagement() {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
   const [nameError, setNameError] = useState<string>('');
+  const [employeeIdError, setEmployeeIdError] = useState<string>('');
+  const [roleError, setRoleError] = useState<string>('');
+  const [departmentError, setDepartmentError] = useState<string>('');
   const [phoneError, setPhoneError] = useState<string>('');
   const [alternatePhoneError, setAlternatePhoneError] = useState<string>('');
   const [emailError, setEmailError] = useState<string>('');
   const [joiningDateError, setJoiningDateError] = useState<string>('');
   const [genderError, setGenderError] = useState<string>('');
   const [designationError, setDesignationError] = useState<string>('');
+  const [shiftError, setShiftError] = useState<string>('');
+  const [employeeTypeError, setEmployeeTypeError] = useState<string>('');
+  const [addressErrors, setAddressErrors] = useState({
+    houseNo: '',
+    street: '',
+    area: '',
+    city: '',
+    pincode: '',
+    state: '',
+  });
   const [panCardError, setPanCardError] = useState<string>('');
   const [aadharCardError, setAadharCardError] = useState<string>('');
   const [panCardDuplicateError, setPanCardDuplicateError] = useState<string>('');
@@ -751,6 +791,7 @@ export default function EmployeeManagement() {
     if (exists) {
       const existingName = departments.find(d => d.toLowerCase() === deptName.trim().toLowerCase());
       setFormData(prev => ({ ...prev, department: existingName }));
+      setDepartmentError('');
       setIsDeptPopoverOpen(false);
       setDeptSearchValue('');
       return existingName;
@@ -782,6 +823,7 @@ export default function EmployeeManagement() {
           ).sort()
         );
         setFormData(prev => ({ ...prev, department: cleanDeptName }));
+        setDepartmentError('');
         if (isHROrManager) {
           setSelectedDepartments((prev) => dedupeDepartments([...prev, cleanDeptName]));
         }
@@ -846,6 +888,38 @@ export default function EmployeeManagement() {
     };
   }, [searchQuery]);
 
+  const mergeUniqueEmployees = (lists: EmployeeRecord[][]): EmployeeRecord[] => {
+    const byKey = new Map<string, EmployeeRecord>();
+    lists.flat().forEach((emp) => {
+      if (!emp) return;
+      const key = emp.id ? `id:${String(emp.id)}` : `emp:${String(emp.employeeId || '').toUpperCase()}`;
+      if (!key || key === 'emp:') return;
+      byKey.set(key, emp);
+    });
+    return Array.from(byKey.values());
+  };
+
+  const knownEmployees = useMemo(
+    () => mergeUniqueEmployees([allEmployees, employees]),
+    [allEmployees, employees]
+  );
+
+  const loadAllEmployeesForValidation = async (): Promise<EmployeeRecord[]> => {
+    try {
+      const [allData, exData] = await Promise.all([
+        apiService.getEmployees({ is_active: 'all' }),
+        apiService.getEmployees({ is_active: 'ex-employee' }),
+      ]);
+      const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
+      const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData).filter(Boolean) : [];
+      const merged = mergeUniqueEmployees([mappedAll, mappedEx]);
+      setAllEmployees(merged);
+      return merged;
+    } catch {
+      return knownEmployees;
+    }
+  };
+
   const fetchStats = async () => {
     try {
       // Fetch 'all' status employees to calculate active and inactive
@@ -855,6 +929,7 @@ export default function EmployeeManagement() {
 
       const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
       const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData).filter(Boolean) : [];
+      setAllEmployees(mergeUniqueEmployees([mappedAll, mappedEx]));
 
       // Exclude Admin users from the stats to align with the list view logic
       const filteredAll = mappedAll.filter((e: any) => e && e.role !== 'admin');
@@ -1089,7 +1164,11 @@ export default function EmployeeManagement() {
     return !error;
   };
 
-  const validateEmployeeId = (employeeId: string, isEdit: boolean = false) => {
+  const validateEmployeeId = (
+    employeeId: string,
+    isEdit: boolean = false,
+    employeeList: EmployeeRecord[] = knownEmployees
+  ) => {
     if (!employeeId) {
       return { valid: false, message: 'Employee ID is required' };
     }
@@ -1097,8 +1176,8 @@ export default function EmployeeManagement() {
     // Force uppercase check
     const upperId = employeeId.toUpperCase();
 
-    // Check for duplicates in local state
-    const isDuplicate = employees.some(emp => {
+    // Check for duplicates across all known employees
+    const isDuplicate = employeeList.some(emp => {
       // If we are editing, ignore the employee being edited
       // Compare as strings to handle number/string type mismatches
       if (isEdit && selectedEmployee) {
@@ -1197,17 +1276,78 @@ export default function EmployeeManagement() {
   };
 
   const validatePanCard = (panCard: string) => {
-    if (!panCard) {
+    const normalized = normalizePanNumber(panCard);
+    if (!normalized) {
       setPanCardError('PAN Card is required');
       return false;
     }
     const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    if (!panRegex.test(panCard)) {
+    if (!panRegex.test(normalized)) {
       setPanCardError('Please enter a valid PAN Card number (e.g., ABCDE1234F)');
       return false;
     }
     setPanCardError('');
     return true;
+  };
+
+  const getPanDuplicateValidationError = (
+    panCard: string,
+    employeeList: EmployeeRecord[] = knownEmployees,
+    excludeUserId?: string | number | null
+  ): string => {
+    const normalized = normalizePanNumber(panCard);
+    if (!normalized || !/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(normalized)) {
+      return '';
+    }
+    const hasDuplicate = employeeList.some((emp) => {
+      if (excludeUserId !== undefined && excludeUserId !== null && String(emp.id) === String(excludeUserId)) {
+        return false;
+      }
+      const existingPan = normalizePanNumber(emp.panCard);
+      return Boolean(existingPan) && existingPan === normalized;
+    });
+    return hasDuplicate ? 'This PAN number is already registered with another employee.' : '';
+  };
+
+  const getAadharDuplicateValidationError = (
+    aadharCard: string,
+    employeeList: EmployeeRecord[] = knownEmployees,
+    excludeUserId?: string | number | null
+  ): string => {
+    const normalized = normalizeAadharNumber(aadharCard);
+    if (normalized.length !== 12) {
+      return '';
+    }
+    const hasDuplicate = employeeList.some((emp) => {
+      if (excludeUserId !== undefined && excludeUserId !== null && String(emp.id) === String(excludeUserId)) {
+        return false;
+      }
+      const existingAadhar = normalizeAadharNumber(emp.aadharCard);
+      return existingAadhar.length === 12 && existingAadhar === normalized;
+    });
+    return hasDuplicate ? 'This Aadhaar number is already registered with another employee.' : '';
+  };
+
+  const getAddressFieldValidationError = (
+    field: 'houseNo' | 'street' | 'area' | 'city' | 'pincode' | 'state',
+    value: string
+  ): string => {
+    const trimmed = (value || '').trim();
+    const labels: Record<'houseNo' | 'street' | 'area' | 'city' | 'pincode' | 'state', string> = {
+      houseNo: 'House No. / Flat No.',
+      street: 'House Name / Building Name',
+      area: 'Area',
+      city: 'City',
+      pincode: 'Pincode',
+      state: 'State',
+    };
+    if (!trimmed) {
+      return `${labels[field]} is required`;
+    }
+    if (field === 'pincode' && !/^\d{6}$/.test(trimmed)) {
+      return 'Pincode must be 6 digits';
+    }
+    return '';
   };
 
   const MIN_JOINING_DATE = '1950-01-01';
@@ -1261,12 +1401,12 @@ export default function EmployeeManagement() {
   };
 
   const validateAadharCard = (aadharCard: string) => {
-    if (!aadharCard) {
+    const digits = normalizeAadharNumber(aadharCard);
+    if (!digits) {
       setAadharCardError('Aadhar Card is required');
       return false;
     }
-    const aadharRegex = /^\d{4}-\d{4}-\d{4}$/;
-    if (!aadharRegex.test(aadharCard)) {
+    if (digits.length !== 12) {
       setAadharCardError('Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)');
       return false;
     }
@@ -1359,15 +1499,44 @@ export default function EmployeeManagement() {
     // Clear any previous duplicate errors
     setPanCardDuplicateError('');
     setAadharCardDuplicateError('');
-    setGenderError('');
+
+    const employeeDirectory =
+      allEmployees.length > 0 ? knownEmployees : await loadAllEmployeesForValidation();
 
     // Run field validations so inline required messages display together on submit
+    const employeeIdValidation = validateEmployeeId(formData.employeeId || '', false, employeeDirectory);
+    const employeeIdValidationError = employeeIdValidation.valid ? '' : employeeIdValidation.message;
+    setEmployeeIdError(employeeIdValidationError);
+
     const isNameValid = validateName(formData.name || '');
+    const nameValidationError = isNameValid ? '' : 'Name is required';
+
     const emailValidationError = getEmailValidationError(formData.email || '');
     setEmailError(emailValidationError);
+
+    const roleValidationError = formData.role ? '' : 'Role is required';
+    setRoleError(roleValidationError);
+
+    // Validate required department based on role
+    const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
+    const departmentValidationError =
+      formData.role === 'hr'
+        ? ''
+        : formData.role === 'manager'
+          ? (selectedDepartments.length > 0 ? '' : 'Please select at least one department')
+          : (formData.department?.trim() ? '' : 'Department is required');
+    setDepartmentError(departmentValidationError);
+
+    const designationValidationError = getDesignationValidationError(formData.designation || '');
+    setDesignationError(designationValidationError);
+
+    const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
+    setJoiningDateError(joiningDateValidationError);
+
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
     setPhoneError(phoneValidationError);
+
     const alternatePhoneDigits = formData.alternatePhone?.replace(/[^0-9]/g, '') || '';
     const alternatePhoneValidationError = getAlternatePhoneValidationError(
       alternatePhoneDigits,
@@ -1375,117 +1544,83 @@ export default function EmployeeManagement() {
       formData.countryCode || '+91',
     );
     setAlternatePhoneError(alternatePhoneValidationError);
-    const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
-    setJoiningDateError(joiningDateValidationError);
-    const designationValidationError = getDesignationValidationError(formData.designation || '');
-    setDesignationError(designationValidationError);
-    const isPanValid = validatePanCard(formData.panCard || '');
-    const isAadharValid = validateAadharCard(formData.aadharCard || '');
-    if (!formData.gender) {
-      setGenderError('Gender is required');
-    }
 
-    // Validate required fields based on role
-    const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-    // For HR, department is now optional (SR requirement)
-    const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
+    const nextAddressErrors = {
+      houseNo: getAddressFieldValidationError('houseNo', addressFields.houseNo),
+      street: getAddressFieldValidationError('street', addressFields.street),
+      area: getAddressFieldValidationError('area', addressFields.area),
+      city: getAddressFieldValidationError('city', addressFields.city),
+      pincode: getAddressFieldValidationError('pincode', addressFields.pincode),
+      state: getAddressFieldValidationError('state', addressFields.state),
+    };
+    setAddressErrors(nextAddressErrors);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.designation?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
-      toast({
-        title: 'Error',
-        description: formData.role === 'manager'
-          ? 'Please fill in all required fields and select at least one department'
-          : 'Please fill in all required fields',
-        variant: 'destructive'
-      });
-      return;
-    }
+    const normalizedPan = normalizePanNumber(formData.panCard);
+    const isPanValid = validatePanCard(normalizedPan);
+    const panFormatError = !normalizedPan
+      ? 'PAN Card is required'
+      : !isPanValid
+        ? 'Please enter a valid PAN Card number (e.g., ABCDE1234F)'
+        : '';
+    const panDupError = panFormatError
+      ? ''
+      : getPanDuplicateValidationError(normalizedPan, employeeDirectory);
+    setPanCardDuplicateError(panDupError);
 
-    if (joiningDateValidationError) {
-      document.getElementById('create-joiningDate')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      document.getElementById('create-joiningDate')?.focus();
-      toast({
-        title: 'Validation Error',
-        description: joiningDateValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
+    const formattedAadhar = formatAadharInput(formData.aadharCard || '');
+    const isAadharValid = validateAadharCard(formattedAadhar);
+    const aadharFormatError = !normalizeAadharNumber(formattedAadhar)
+      ? 'Aadhar Card is required'
+      : !isAadharValid
+        ? 'Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)'
+        : '';
+    const aadharDupError = aadharFormatError
+      ? ''
+      : getAadharDuplicateValidationError(formattedAadhar, employeeDirectory);
+    setAadharCardDuplicateError(aadharDupError);
 
-    // Validate Employee ID format
-    const employeeIdValidation = validateEmployeeId(formData.employeeId);
-    if (!employeeIdValidation.valid) {
-      toast({
-        title: 'Error',
-        description: employeeIdValidation.message,
-        variant: 'destructive'
-      });
-      return;
-    }
+    const shiftValidationError = formData.shift ? '' : 'Shift is required';
+    setShiftError(shiftValidationError);
 
-    if (emailValidationError) {
-      toast({
-        title: 'Error',
-        description: emailValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
+    const genderValidationError = formData.gender ? '' : 'Gender is required';
+    setGenderError(genderValidationError);
 
-    if (joiningDateValidationError) {
-      toast({
-        title: 'Error',
-        description: joiningDateValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
+    const employeeTypeValidationError = formData.employeeType ? '' : 'Employee Type is required';
+    setEmployeeTypeError(employeeTypeValidationError);
 
-    if (phoneValidationError) {
-      toast({
-        title: 'Error',
-        description: phoneValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
+    const orderedValidationErrors: Array<{ focusId: string; scrollId?: string; message: string }> = [
+      { focusId: 'create-employeeId', message: employeeIdValidationError },
+      { focusId: 'create-name', message: nameValidationError },
+      { focusId: 'create-email', message: emailValidationError },
+      { focusId: 'create-role', message: roleValidationError },
+      {
+        focusId: formData.role === 'manager' ? 'create-assigned-departments' : 'create-department',
+        message: departmentValidationError,
+      },
+      { focusId: 'create-designation', message: designationValidationError },
+      { focusId: 'create-joiningDate', message: joiningDateValidationError },
+      { focusId: 'create-phone', message: phoneValidationError },
+      { focusId: 'create-alternatePhone', message: alternatePhoneValidationError },
+      { focusId: 'create-houseNo', message: nextAddressErrors.houseNo },
+      { focusId: 'create-street', message: nextAddressErrors.street },
+      { focusId: 'create-area', message: nextAddressErrors.area },
+      { focusId: 'create-city', message: nextAddressErrors.city },
+      { focusId: 'create-pincode', message: nextAddressErrors.pincode },
+      { focusId: 'create-state', message: nextAddressErrors.state },
+      { focusId: 'create-panCard', message: panFormatError || panDupError },
+      { focusId: 'create-aadharCard', message: aadharFormatError || aadharDupError },
+      { focusId: 'create-shift', message: shiftValidationError },
+      { focusId: 'create-male', scrollId: 'create-gender', message: genderValidationError },
+      { focusId: 'create-employeeType', message: employeeTypeValidationError },
+    ];
 
-    if (alternatePhoneValidationError) {
-      document.getElementById('create-alternatePhone')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      document.getElementById('create-alternatePhone')?.focus();
-      toast({
-        title: 'Error',
-        description: alternatePhoneValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (designationValidationError) {
-      document.getElementById('create-designation')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      document.getElementById('create-designation')?.focus();
+    const firstInvalidField = orderedValidationErrors.find((entry) => Boolean(entry.message));
+    if (firstInvalidField) {
+      focusFormField(firstInvalidField.focusId, firstInvalidField.scrollId);
       toast({
         title: 'Validation Error',
-        description: designationValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (!isPanValid) {
-      toast({
-        title: 'Error',
-        description: panCardError || 'Please enter a valid PAN Card number (e.g., ABCDE1234F)',
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (!isAadharValid) {
-      toast({
-        title: 'Error',
-        description: aadharCardError || 'Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)',
-        variant: 'destructive'
+        description: firstInvalidField.message,
+        variant: 'destructive',
       });
       return;
     }
@@ -1493,19 +1628,18 @@ export default function EmployeeManagement() {
     setIsCreating(true);
     try {
       // Handle department assignment based on role
-      const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
       const departmentValue = isHROrManager
         ? dedupeDepartments(selectedDepartments).join(',')
         : formData.department;
 
       // Combine address fields
       const fullAddress = [
-        addressFields.houseNo,
-        addressFields.street,
-        addressFields.area,
-        addressFields.city,
-        addressFields.pincode,
-        addressFields.state
+        addressFields.houseNo.trim(),
+        addressFields.street.trim(),
+        addressFields.area.trim(),
+        addressFields.city.trim(),
+        addressFields.pincode.trim(),
+        addressFields.state.trim()
       ].filter(Boolean).join(', ');
 
       const trimmedDesignation = (formData.designation || '').trim();
@@ -1524,8 +1658,8 @@ export default function EmployeeManagement() {
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
         resignation_date: formData.resignationDate || null,
-        pan_card: formData.panCard,
-        aadhar_card: formData.aadharCard,
+        pan_card: normalizedPan,
+        aadhar_card: formattedAadhar,
         shift_type: formData.shift,
         employee_type: formData.employeeType,
         company: formData.company,
@@ -1543,6 +1677,7 @@ export default function EmployeeManagement() {
         mappedNewEmployee.alternatePhone = formattedAlternatePhone;
       }
       setEmployees([...employees, mappedNewEmployee]);
+      setAllEmployees((prev) => mergeUniqueEmployees([prev, [mappedNewEmployee]]));
       setIsCreateDialogOpen(false);
       resetForm();
       fetchEmployees();
@@ -1552,17 +1687,17 @@ export default function EmployeeManagement() {
         description: 'Employee created successfully'
       });
     } catch (error) {
-      console.error('Failed to create employee:', error);
       const rawMessage = error instanceof Error ? error.message : 'Failed to create employee. Please try again.';
-      const detail = typeof rawMessage === 'object' ? JSON.stringify(rawMessage) : String(rawMessage);
+      const detail = sanitizeSensitiveErrorText(typeof rawMessage === 'object' ? JSON.stringify(rawMessage) : String(rawMessage));
+      console.error('Failed to create employee:', detail);
 
       // Try to handle specific validation errors first
-      const isSpecificError = handleApiValidationError(detail);
+      const isSpecificError = handleApiValidationError(detail, 'create');
 
       if (isSpecificError) {
         toast({
           title: 'Validation Error',
-          description: 'Please check the form for errors and correct them.',
+          description: 'Please check the highlighted field for errors and correct it.',
           variant: 'destructive'
         });
       } else {
@@ -2305,36 +2440,71 @@ export default function EmployeeManagement() {
   };
 
   const clearValidationErrors = () => {
+    setEmployeeIdError('');
     setNameError('');
+    setRoleError('');
+    setDepartmentError('');
     setPhoneError('');
     setAlternatePhoneError('');
     setEmailError('');
     setJoiningDateError('');
     setGenderError('');
     setDesignationError('');
+    setShiftError('');
+    setEmployeeTypeError('');
+    setAddressErrors({
+      houseNo: '',
+      street: '',
+      area: '',
+      city: '',
+      pincode: '',
+      state: '',
+    });
     setPanCardError('');
     setAadharCardError('');
     setPanCardDuplicateError('');
     setAadharCardDuplicateError('');
   };
 
-  const handleApiValidationError = (errorMessage: string) => {
+  const handleApiValidationError = (errorMessage: string, mode: 'create' | 'edit' = 'edit') => {
     // Clear previous errors
     clearValidationErrors();
+    const lower = errorMessage.toLowerCase();
+    const idPrefix = mode === 'create' ? 'create' : 'edit';
+    const hasDuplicateCue =
+      lower.includes('already') ||
+      lower.includes('duplicate') ||
+      lower.includes('exist') ||
+      lower.includes('registered') ||
+      lower.includes('unique');
 
-    // Check for specific validation errors and set them under the appropriate fields
-    if (errorMessage.toLowerCase().includes('phone number already exists')) {
+    if (hasDuplicateCue && (lower.includes('aadhar') || lower.includes('aadhaar'))) {
+      setAadharCardDuplicateError('This Aadhaar number is already registered with another employee.');
+      if (mode === 'create') focusFormField(`${idPrefix}-aadharCard`);
+      return true;
+    }
+
+    if (hasDuplicateCue && (/\bpan\b/.test(lower) || lower.includes('pan_card') || lower.includes('pan card'))) {
+      setPanCardDuplicateError('This PAN number is already registered with another employee.');
+      if (mode === 'create') focusFormField(`${idPrefix}-panCard`);
+      return true;
+    }
+
+    if (hasDuplicateCue && lower.includes('phone')) {
       setPhoneError('Phone number already exists. Please enter a unique phone number.');
+      if (mode === 'create') focusFormField(`${idPrefix}-phone`);
       return true;
     }
 
-    if (errorMessage.toLowerCase().includes('pan card already exists')) {
-      setPanCardDuplicateError('PAN Card already exists. Please use a different PAN Card.');
+    if (hasDuplicateCue && lower.includes('email')) {
+      setEmailError('Email already exists. Please enter a unique email address.');
+      if (mode === 'create') focusFormField(`${idPrefix}-email`);
       return true;
     }
 
-    if (errorMessage.toLowerCase().includes('aadhar card already exists')) {
-      setAadharCardDuplicateError('Aadhar Card already exists. Please use a different Aadhar Card.');
+    if (hasDuplicateCue && (lower.includes('employee_id') || lower.includes('employee id'))) {
+      setEmployeeIdError('Employee ID already exists. Please choose a unique ID.');
+      if (mode === 'create') focusFormField(`${idPrefix}-employeeId`);
       return true;
     }
 
@@ -2384,6 +2554,7 @@ export default function EmployeeManagement() {
   const openCreateDialog = () => {
     resetForm();
     setIsCreateDialogOpen(true);
+    void loadAllEmployeesForValidation();
   };
 
   const openEditDialog = async (employee: EmployeeRecord) => {
@@ -2993,7 +3164,7 @@ export default function EmployeeManagement() {
                       </p>
                     </div>
                     <div>
-                      <Label htmlFor="create-employeeId">Employee ID * <span className="text-xs text-gray-500">(Uppercase & Numbers only)</span></Label>
+                      <Label htmlFor="create-employeeId">Employee ID <span className="text-red-500">*</span> <span className="text-xs text-gray-500">(Uppercase & Numbers only)</span></Label>
                       <Input
                         id="create-employeeId"
                         value={formData.employeeId || ''}
@@ -3001,20 +3172,24 @@ export default function EmployeeManagement() {
                           // Convert to uppercase and remove all non-alphanumeric characters
                           const value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
                           setFormData((prev) => ({ ...prev, employeeId: value }));
+                          const result = validateEmployeeId(value, false);
+                          setEmployeeIdError(result.valid ? '' : result.message);
+                        }}
+                        onBlur={() => {
+                          const result = validateEmployeeId(formData.employeeId || '', false);
+                          setEmployeeIdError(result.valid ? '' : result.message);
                         }}
                         required
-                        className="mt-1"
+                        aria-invalid={Boolean(employeeIdError)}
+                        className={`mt-1 ${employeeIdError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., EMP001"
                       />
-                      {formData.employeeId && !/[A-Z]/.test(formData.employeeId) && (
-                        <p className="text-red-500 text-sm mt-1">Employee ID must contain at least one letter</p>
-                      )}
-                      {formData.employeeId && !/[0-9]/.test(formData.employeeId) && (
-                        <p className="text-red-500 text-sm mt-1">Employee ID must contain at least one number</p>
+                      {employeeIdError && (
+                        <p className="text-red-500 text-sm mt-1">{employeeIdError}</p>
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-name">Name *</Label>
+                      <Label htmlFor="create-name">Name <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-name"
                         value={formData.name || ''}
@@ -3026,7 +3201,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateName(formData.name || '')}
                         required
-                        className={`mt-1 ${nameError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(nameError)}
+                        className={`mt-1 ${nameError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., John Doe"
                       />
                       {nameError && (
@@ -3034,7 +3210,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-email">Email *</Label>
+                      <Label htmlFor="create-email">Email <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-email"
                         type="email"
@@ -3046,7 +3222,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateEmail(formData.email || '')}
                         required
-                        className={`mt-1 ${emailError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(emailError)}
+                        className={`mt-1 ${emailError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder='e.g., xyz@gmail.com'
                       />
                       {emailError && (
@@ -3054,7 +3231,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-role">Role *</Label>
+                      <Label htmlFor="create-role">Role <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.role || 'employee'}
                         onValueChange={(value) => {
@@ -3090,17 +3267,32 @@ export default function EmployeeManagement() {
                             currentDept = currentSelectedDepts[0];
                           }
 
+                          const dedupedDepts = dedupeDepartments(currentSelectedDepts);
                           // Update states
-                          setSelectedDepartments(dedupeDepartments(currentSelectedDepts));
+                          setSelectedDepartments(dedupedDepts);
                           setFormData(prev => ({
                             ...prev,
                             role: roleValue,
                             designation: newDesignation,
                             department: currentDept
                           }));
+                          setRoleError('');
+                          if (designationError && newDesignation) {
+                            setDesignationError(getDesignationValidationError(newDesignation));
+                          }
+                          if (roleValue === 'hr' || (roleValue === 'manager' ? dedupedDepts.length > 0 : Boolean(currentDept.trim()))) {
+                            setDepartmentError('');
+                          }
                         }}
                       >
-                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
+                        <SelectTrigger
+                          id="create-role"
+                          aria-invalid={Boolean(roleError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            roleError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           {formData.role ? (
                             <span>
                               {formData.role === 'admin' && 'Admin'}
@@ -3125,12 +3317,15 @@ export default function EmployeeManagement() {
                           <SelectItem value="employee">Employee</SelectItem>
                         </SelectContent>
                       </Select>
+                      {roleError && (
+                        <p className="text-red-500 text-sm mt-1">{roleError}</p>
+                      )}
                     </div>
 
                     {/* Single Department Selection / Create Department */}
                     <div className="min-w-0 space-y-1.5">
                       <Label htmlFor="create-department" className="block">
-                        {isHROrManager ? "Primary Department (Optional)" : "Department *"}
+                        {isHROrManager ? "Primary Department (Optional)" : <>Department <span className="text-red-500">*</span></>}
                       </Label>
                       <div ref={createDeptDropdownRef} className="relative w-full min-w-0">
                         <Button
@@ -3139,8 +3334,12 @@ export default function EmployeeManagement() {
                           variant="outline"
                           role="combobox"
                           aria-expanded={isDeptPopoverOpen}
+                          aria-invalid={!isHROrManager && Boolean(departmentError)}
                           onClick={() => setIsDeptPopoverOpen((prev) => !prev)}
-                          className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
+                          className={cn(
+                            "w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden",
+                            !isHROrManager && departmentError && "border-red-500 focus-visible:ring-red-500"
+                          )}
                           disabled={isCreatingDepartment}
                         >
                           <span className="truncate flex-1 min-w-0 text-left">
@@ -3189,6 +3388,7 @@ export default function EmployeeManagement() {
                                       value={dept}
                                       onSelect={() => {
                                         setFormData((prev) => ({ ...prev, department: dept }));
+                                        setDepartmentError('');
                                         if (isHROrManager) {
                                           setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
                                         }
@@ -3214,6 +3414,9 @@ export default function EmployeeManagement() {
                           </div>
                         )}
                       </div>
+                      {!isHROrManager && departmentError && (
+                        <p className="text-red-500 text-sm mt-1">{departmentError}</p>
+                      )}
                       {departments.length === 0 && (
                         <p className="text-sm text-amber-600 mt-1">
                           ⚠️ No departments available. Please go to Department Management to create departments first.
@@ -3225,7 +3428,7 @@ export default function EmployeeManagement() {
                     {isHROrManager && (
                       <div className="min-w-0 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <Label>Assigned Departments {isManager && '*'}</Label>
+                          <Label>Assigned Departments {isManager && <span className="text-red-500">*</span>}</Label>
                           {visibleDepartments.length > 0 && (
                             <button
                               type="button"
@@ -3235,8 +3438,12 @@ export default function EmployeeManagement() {
                                 );
                                 if (allSelected) {
                                   setSelectedDepartments([]);
+                                  if (isManager) {
+                                    setDepartmentError('Please select at least one department');
+                                  }
                                 } else {
                                   setSelectedDepartments(dedupeDepartments(visibleDepartments));
+                                  setDepartmentError('');
                                 }
                               }}
                               className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
@@ -3247,7 +3454,14 @@ export default function EmployeeManagement() {
                             </button>
                           )}
                         </div>
-                        <div className="mt-2 space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950">
+                        <div
+                          id="create-assigned-departments"
+                          tabIndex={-1}
+                          className={cn(
+                            "mt-2 space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950",
+                            isManager && departmentError && "border-red-500"
+                          )}
+                        >
                           {visibleDepartments.length === 0 ? (
                             <p className="text-sm text-muted-foreground">No departments available</p>
                           ) : (
@@ -3260,8 +3474,15 @@ export default function EmployeeManagement() {
                                   onChange={(e) => {
                                     if (e.target.checked) {
                                       setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                      setDepartmentError('');
                                     } else {
-                                      setSelectedDepartments((prev) => removeDepartment(prev, dept));
+                                      setSelectedDepartments((prev) => {
+                                        const next = removeDepartment(prev, dept);
+                                        if (isManager && next.length === 0) {
+                                          setDepartmentError('Please select at least one department');
+                                        }
+                                        return next;
+                                      });
                                     }
                                   }}
                                   className="mt-1 rounded border-gray-300 shrink-0"
@@ -3273,6 +3494,9 @@ export default function EmployeeManagement() {
                             ))
                           )}
                         </div>
+                        {isManager && departmentError && (
+                          <p className="text-red-500 text-sm mt-1">{departmentError}</p>
+                        )}
                         {selectedDepartments.length > 0 && (
                           <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
                             Selected:{' '}
@@ -3325,7 +3549,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateJoiningDate(formData.joiningDate || '')}
                         required
-                        className={`mt-1 ${joiningDateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(joiningDateError)}
+                        className={`mt-1 ${joiningDateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                       />
                       {joiningDateError && (
                         <p className="text-red-500 text-sm mt-1">{joiningDateError}</p>
@@ -3340,11 +3565,22 @@ export default function EmployeeManagement() {
                         onChange={(e) => {
                           const phone = handlePhoneInput(e.target.value, formData.countryCode || '+91');
                           setFormData((prev) => ({ ...prev, phone }));
-                          validatePhoneNumber(phone.replace(/[^0-9]/g, ''), formData.countryCode || '+91');
+                          const primaryDigits = phone.replace(/[^0-9]/g, '');
+                          validatePhoneNumber(primaryDigits, formData.countryCode || '+91');
+                          if (formData.alternatePhone) {
+                            setAlternatePhoneError(
+                              getAlternatePhoneValidationError(
+                                formData.alternatePhone.replace(/[^0-9]/g, ''),
+                                primaryDigits,
+                                formData.countryCode || '+91',
+                              ),
+                            );
+                          }
                         }}
                         onBlur={() => validatePhoneNumber((formData.phone || '').replace(/[^0-9]/g, ''), formData.countryCode || '+91')}
                         required
-                        className={`mt-1 ${phoneError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(phoneError)}
+                        className={`mt-1 ${phoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder='e.g., 9876543210'
                       />
                       {phoneError && (
@@ -3388,91 +3624,151 @@ export default function EmployeeManagement() {
                     </div>
                     <div className="space-y-2 min-w-0">
                       <Label>Address <span className="text-red-500">*</span></Label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
                         <div className="min-w-0">
-                          <Label htmlFor="create-houseNo" className="text-xs block">House No. / Flat No.</Label>
+                          <Label htmlFor="create-houseNo" className="text-xs block">House No. / Flat No. <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-houseNo"
                             value={addressFields.houseNo || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, houseNo: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm w-full"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, houseNo: value }));
+                              setAddressErrors((prev) => ({ ...prev, houseNo: getAddressFieldValidationError('houseNo', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, houseNo: getAddressFieldValidationError('houseNo', addressFields.houseNo) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.houseNo)}
+                            className={`mt-1 text-sm w-full ${addressErrors.houseNo ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., 123"
                           />
+                          {addressErrors.houseNo && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.houseNo}</p>
+                          )}
                         </div>
                         <div className="min-w-0">
-                          <Label htmlFor="create-street" className="text-xs block">House Name / Building Name</Label>
+                          <Label htmlFor="create-street" className="text-xs block">House Name / Building Name <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-street"
                             value={addressFields.street || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, street: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm w-full"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, street: value }));
+                              setAddressErrors((prev) => ({ ...prev, street: getAddressFieldValidationError('street', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, street: getAddressFieldValidationError('street', addressFields.street) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.street)}
+                            className={`mt-1 text-sm w-full ${addressErrors.street ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Galaxy Tower"
                           />
+                          {addressErrors.street && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.street}</p>
+                          )}
                         </div>
                         <div className="min-w-0">
-                          <Label htmlFor="create-area" className="text-xs block">Area</Label>
+                          <Label htmlFor="create-area" className="text-xs block">Area <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-area"
                             value={addressFields.area || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, area: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm w-full"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, area: value }));
+                              setAddressErrors((prev) => ({ ...prev, area: getAddressFieldValidationError('area', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, area: getAddressFieldValidationError('area', addressFields.area) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.area)}
+                            className={`mt-1 text-sm w-full ${addressErrors.area ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Downtown"
                           />
+                          {addressErrors.area && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.area}</p>
+                          )}
                         </div>
                         <div className="min-w-0">
-                          <Label htmlFor="create-city" className="text-xs block">City</Label>
+                          <Label htmlFor="create-city" className="text-xs block">City <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-city"
                             value={addressFields.city || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, city: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm w-full"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, city: value }));
+                              setAddressErrors((prev) => ({ ...prev, city: getAddressFieldValidationError('city', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, city: getAddressFieldValidationError('city', addressFields.city) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.city)}
+                            className={`mt-1 text-sm w-full ${addressErrors.city ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Mumbai"
                           />
+                          {addressErrors.city && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.city}</p>
+                          )}
                         </div>
                         <div className="min-w-0">
-                          <Label htmlFor="create-pincode" className="text-xs block">Pincode</Label>
+                          <Label htmlFor="create-pincode" className="text-xs block">Pincode <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-pincode"
                             value={addressFields.pincode || ''}
                             onChange={(e) => {
                               const value = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
                               setAddressFields((prev) => ({ ...prev, pincode: value }));
+                              setAddressErrors((prev) => ({ ...prev, pincode: getAddressFieldValidationError('pincode', value) }));
                             }}
-                            className="mt-1 text-sm w-full"
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, pincode: getAddressFieldValidationError('pincode', addressFields.pincode) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.pincode)}
+                            className={`mt-1 text-sm w-full ${addressErrors.pincode ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., 400001"
                             maxLength={6}
                           />
+                          {addressErrors.pincode && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.pincode}</p>
+                          )}
                         </div>
                         <div className="min-w-0">
-                          <Label htmlFor="create-state" className="text-xs block">State</Label>
+                          <Label htmlFor="create-state" className="text-xs block">State <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-state"
                             value={addressFields.state || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, state: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm w-full"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, state: value }));
+                              setAddressErrors((prev) => ({ ...prev, state: getAddressFieldValidationError('state', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, state: getAddressFieldValidationError('state', addressFields.state) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.state)}
+                            className={`mt-1 text-sm w-full ${addressErrors.state ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Maharashtra"
                           />
+                          {addressErrors.state && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.state}</p>
+                          )}
                         </div>
                       </div>
                     </div>
                     <div>
-                      <Label htmlFor="create-panCard">PAN Card *</Label>
+                      <Label htmlFor="create-panCard">PAN Card <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-panCard"
                         value={formData.panCard || ''}
                         onChange={(e) => {
-                          // Limit to maximum 10 characters
-                          const panCard = e.target.value.toUpperCase().slice(0, 10);
+                          // Strip spaces, force uppercase, and limit to 10 characters
+                          const panCard = e.target.value.replace(/\s+/g, '').toUpperCase().slice(0, 10);
                           setFormData((prev) => ({ ...prev, panCard }));
-                          validatePanCard(panCard);
-                          // Clear duplicate error when user starts typing
-                          if (panCardDuplicateError) {
-                            setPanCardDuplicateError('');
-                          }
+                          const isFormatValid = validatePanCard(panCard);
+                          setPanCardDuplicateError(isFormatValid ? getPanDuplicateValidationError(panCard) : '');
+                        }}
+                        onBlur={() => {
+                          const normalized = normalizePanNumber(formData.panCard);
+                          const isFormatValid = validatePanCard(normalized);
+                          setPanCardDuplicateError(isFormatValid ? getPanDuplicateValidationError(normalized) : '');
                         }}
                         required
                         maxLength={10}
-                        className={`mt-1 ${panCardError || panCardDuplicateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(panCardError || panCardDuplicateError)}
+                        className={`mt-1 ${panCardError || panCardDuplicateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., ABCDE1234F"
                       />
                       {panCardError && (
@@ -3483,21 +3779,24 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-aadharCard">Aadhar Card *</Label>
+                      <Label htmlFor="create-aadharCard">Aadhar Card <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-aadharCard"
                         value={formData.aadharCard || ''}
                         onChange={(e) => {
                           const formatted = formatAadharInput(e.target.value);
                           setFormData((prev) => ({ ...prev, aadharCard: formatted }));
-                          validateAadharCard(formatted);
-                          // Clear duplicate error when user starts typing
-                          if (aadharCardDuplicateError) {
-                            setAadharCardDuplicateError('');
-                          }
+                          const isFormatValid = validateAadharCard(formatted);
+                          setAadharCardDuplicateError(isFormatValid ? getAadharDuplicateValidationError(formatted) : '');
+                        }}
+                        onBlur={() => {
+                          const formatted = formatAadharInput(formData.aadharCard || '');
+                          const isFormatValid = validateAadharCard(formatted);
+                          setAadharCardDuplicateError(isFormatValid ? getAadharDuplicateValidationError(formatted) : '');
                         }}
                         required
-                        className={`mt-1 ${aadharCardError || aadharCardDuplicateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(aadharCardError || aadharCardDuplicateError)}
+                        className={`mt-1 ${aadharCardError || aadharCardDuplicateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., 1234-5678-9012"
                       />
                       {aadharCardError && (
@@ -3509,14 +3808,22 @@ export default function EmployeeManagement() {
                     </div>
 
                     <div>
-                      <Label htmlFor="create-shift">Shift *</Label>
+                      <Label htmlFor="create-shift">Shift <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.shift || ''}
-                        onValueChange={(value) =>
-                          setFormData((prev) => ({ ...prev, shift: value as ShiftType }))
-                        }
+                        onValueChange={(value) => {
+                          setFormData((prev) => ({ ...prev, shift: value as ShiftType }));
+                          setShiftError('');
+                        }}
                       >
-                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
+                        <SelectTrigger
+                          id="create-shift"
+                          aria-invalid={Boolean(shiftError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            shiftError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           <SelectValue placeholder="Select Shift" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3527,8 +3834,11 @@ export default function EmployeeManagement() {
                           ))}
                         </SelectContent>
                       </Select>
+                      {shiftError && (
+                        <p className="text-red-500 text-sm mt-1">{shiftError}</p>
+                      )}
                     </div>
-                    <div>
+                    <div id="create-gender" tabIndex={-1}>
                       <Label>Gender <span className="text-red-500">*</span></Label>
                       <RadioGroup
                         value={formData.gender || ''}
@@ -3559,9 +3869,19 @@ export default function EmployeeManagement() {
                       <Label htmlFor="create-employeeType">Employee Type <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.employeeType || ''}
-                        onValueChange={(value) => setFormData((prev) => ({ ...prev, employeeType: value as 'contract' | 'permanent' }))}
+                        onValueChange={(value) => {
+                          setFormData((prev) => ({ ...prev, employeeType: value as 'contract' | 'permanent' }));
+                          setEmployeeTypeError('');
+                        }}
                       >
-                        <SelectTrigger className="mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
+                        <SelectTrigger
+                          id="create-employeeType"
+                          aria-invalid={Boolean(employeeTypeError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            employeeTypeError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           <SelectValue placeholder="Select Employee Type" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3572,6 +3892,9 @@ export default function EmployeeManagement() {
                           )}
                         </SelectContent>
                       </Select>
+                      {employeeTypeError && (
+                        <p className="text-red-500 text-sm mt-1">{employeeTypeError}</p>
+                      )}
                     </div>
                   </div>
                   <DialogFooter className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-3 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 !px-6 !pt-3 !pb-5">
