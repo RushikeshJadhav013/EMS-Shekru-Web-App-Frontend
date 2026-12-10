@@ -261,10 +261,10 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   mapped.phone = normalizeStringField(mapped.phone);
   const rawAlternatePhone = normalizeStringField(
     mapped.alternatePhone ||
-      emp.alternate_phone ||
-      emp.alternate_phone_number ||
-      emp.alt_phone ||
-      emp.secondary_phone,
+    emp.alternate_phone ||
+    emp.alternate_phone_number ||
+    emp.alt_phone ||
+    emp.secondary_phone,
   ).trim();
   mapped.alternatePhone =
     rawAlternatePhone || getStoredAlternatePhone(mapped.id, mapped.employeeId);
@@ -2631,11 +2631,11 @@ export default function EmployeeManagement() {
 
       const rawAlternatePhone = String(
         data['alternatePhone'] ??
-          data['alternate_phone'] ??
-          data['alternate_phone_number'] ??
-          data['alt_phone'] ??
-          data['secondary_phone'] ??
-          getStoredAlternatePhone(id, employeeId),
+        data['alternate_phone'] ??
+        data['alternate_phone_number'] ??
+        data['alt_phone'] ??
+        data['secondary_phone'] ??
+        getStoredAlternatePhone(id, employeeId),
       );
       const alternatePhone = rawAlternatePhone
         ? formatPhoneNumber(rawAlternatePhone.replace(/^\+\d{1,3}[-\s]?/, '').replace(/[^0-9]/g, ''), countryCode)
@@ -2645,17 +2645,17 @@ export default function EmployeeManagement() {
       const isHROrManager = role.toLowerCase() === 'hr' || role.toLowerCase() === 'manager';
       const departmentList = isHROrManager && department
         ? dedupeDepartments(
-            department
-              .split(',')
-              .map((d) => {
-                const trimmed = d.trim();
-                return (
-                  departments.find((existing) => existing.toLowerCase() === trimmed.toLowerCase()) ||
-                  trimmed
-                );
-              })
-              .filter((d) => isTargetActuallyHR || d.toLowerCase() !== 'hr'),
-          )
+          department
+            .split(',')
+            .map((d) => {
+              const trimmed = d.trim();
+              return (
+                departments.find((existing) => existing.toLowerCase() === trimmed.toLowerCase()) ||
+                trimmed
+              );
+            })
+            .filter((d) => isTargetActuallyHR || d.toLowerCase() !== 'hr'),
+        )
         : [];
       const addressParts = address.split(',').map(part => part.trim());
       const parsedAddress = {
@@ -3501,7 +3501,7 @@ export default function EmployeeManagement() {
                           <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
                             Selected:{' '}
                             {visibleDepartments.length > 0 &&
-                            visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                              visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
                               ? 'All Departments'
                               : dedupeDepartments(selectedDepartments).join(', ')}
                           </p>
@@ -3955,15 +3955,15 @@ export default function EmployeeManagement() {
                   {departments
                     .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
                     .map((dept) => {
-                    const cleanDept = dept.trim();
-                    return (
-                      <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
-                        <div className="flex items-center gap-2">
-                          {cleanDept}
-                        </div>
-                      </SelectItem>
-                    );
-                  })}
+                      const cleanDept = dept.trim();
+                      return (
+                        <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
+                          <div className="flex items-center gap-2">
+                            {cleanDept}
+                          </div>
+                        </SelectItem>
+                      );
+                    })}
                 </SelectContent>
               </Select>
             </div>
@@ -4116,134 +4116,134 @@ export default function EmployeeManagement() {
                         : deptStr;
 
                     return (
-                    <TableRow key={rowKey} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
-                      <TableCell className="w-[44px] min-w-[44px] px-2 text-center align-middle">
-                        <div className="flex items-center justify-center">
-                          <input
-                            type="checkbox"
-                            className="rounded border-gray-400 cursor-pointer h-4 w-4"
-                            checked={selectedEmployeeIds.includes(employee.employeeId)}
-                            onChange={(ev) => {
-                              if (ev.target.checked) {
-                                setSelectedEmployeeIds(prev => [...prev, employee.employeeId]);
-                              } else {
-                                setSelectedEmployeeIds(prev => prev.filter(id => id !== employee.employeeId));
-                              }
-                            }}
-                          />
-                        </div>
-                      </TableCell>
-                      <TableCell className="w-[64px] min-w-[64px] px-2 text-center align-middle">
-                        <Avatar className="h-9 w-9 sm:h-10 sm:w-10 mx-auto border-2 border-blue-200 dark:border-blue-800">
-                          <AvatarImage src={employee.photoUrl} alt={nameStr} />
-                          <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{getEmployeeInitials(nameStr) || '-'}</AvatarFallback>
-                        </Avatar>
-                      </TableCell>
-                      <TableCell className="min-w-[96px] max-w-[125px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="max-w-[110px] mx-auto truncate text-center text-black dark:text-white" title={employee.employeeId}>
-                          {employee.employeeId || '-'}
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[125px] max-w-[165px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="flex items-center justify-center min-w-0">
-                          <button
-                            onClick={() => openViewDialog(employee)}
-                            className="inline-flex items-center justify-center gap-1.5 max-w-[150px] min-w-0 mx-auto hover:text-blue-600 dark:hover:text-blue-400 hover:underline text-center font-medium group text-black dark:text-white"
-                            title={`${nameStr || 'Employee'} — Click to view employee details`}
+                      <TableRow key={rowKey} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
+                        <TableCell className="w-[44px] min-w-[44px] px-2 text-center align-middle">
+                          <div className="flex items-center justify-center">
+                            <input
+                              type="checkbox"
+                              className="rounded border-gray-400 cursor-pointer h-4 w-4"
+                              checked={selectedEmployeeIds.includes(employee.employeeId)}
+                              onChange={(ev) => {
+                                if (ev.target.checked) {
+                                  setSelectedEmployeeIds(prev => [...prev, employee.employeeId]);
+                                } else {
+                                  setSelectedEmployeeIds(prev => prev.filter(id => id !== employee.employeeId));
+                                }
+                              }}
+                            />
+                          </div>
+                        </TableCell>
+                        <TableCell className="w-[64px] min-w-[64px] px-2 text-center align-middle">
+                          <Avatar className="h-9 w-9 sm:h-10 sm:w-10 mx-auto border-2 border-blue-200 dark:border-blue-800">
+                            <AvatarImage src={employee.photoUrl} alt={nameStr} />
+                            <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{getEmployeeInitials(nameStr) || '-'}</AvatarFallback>
+                          </Avatar>
+                        </TableCell>
+                        <TableCell className="min-w-[96px] max-w-[125px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="max-w-[110px] mx-auto truncate text-center text-black dark:text-white" title={employee.employeeId}>
+                            {employee.employeeId || '-'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[125px] max-w-[165px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="flex items-center justify-center min-w-0">
+                            <button
+                              onClick={() => openViewDialog(employee)}
+                              className="inline-flex items-center justify-center gap-1.5 max-w-[150px] min-w-0 mx-auto hover:text-blue-600 dark:hover:text-blue-400 hover:underline text-center font-medium group text-black dark:text-white"
+                              title={`${nameStr || 'Employee'} — Click to view employee details`}
+                            >
+                              <span className="break-words line-clamp-2 min-w-0">{nameStr || '-'}</span>
+                              <Eye className="h-3.5 w-3.5 shrink-0 text-gray-400 hidden group-hover:inline-block" />
+                            </button>
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[145px] max-w-[195px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="max-w-[180px] mx-auto truncate text-center text-black dark:text-white" title={employee.email}>
+                            {employee.email || '-'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[110px] max-w-[155px] px-2.5 text-center align-middle">
+                          <span
+                            className="block max-w-[140px] mx-auto text-center [overflow-wrap:anywhere] text-[13px] text-black dark:text-white"
+                            style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
+                            title={departmentDisplay}
                           >
-                            <span className="break-words line-clamp-2 min-w-0">{nameStr || '-'}</span>
-                            <Eye className="h-3.5 w-3.5 shrink-0 text-gray-400 hidden group-hover:inline-block" />
-                          </button>
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[145px] max-w-[195px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="max-w-[180px] mx-auto truncate text-center text-black dark:text-white" title={employee.email}>
-                          {employee.email || '-'}
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[110px] max-w-[155px] px-2.5 text-center align-middle">
-                        <span
-                          className="block max-w-[140px] mx-auto text-center [overflow-wrap:anywhere] text-[13px] text-black dark:text-white"
-                          style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
-                          title={departmentDisplay}
-                        >
-                          {departmentDisplay}
-                        </span>
-                      </TableCell>
-                      <TableCell className="min-w-[145px] max-w-[185px] px-2.5 text-center align-middle">
-                        {(() => {
-                          const normalizedRole = getInternalRole(roleStr);
-                          const color = ROLE_COLOR_MAP[normalizedRole] || ROLE_COLOR_MAP.employee;
-                          const roleDisplay = roleStr
-                            ? roleStr.charAt(0).toUpperCase() + roleStr.slice(1).replace('_', ' ')
-                            : '-';
-                          const designationDisplay = formatDesignation(employee.designation);
+                            {departmentDisplay}
+                          </span>
+                        </TableCell>
+                        <TableCell className="min-w-[145px] max-w-[185px] px-2.5 text-center align-middle">
+                          {(() => {
+                            const normalizedRole = getInternalRole(roleStr);
+                            const color = ROLE_COLOR_MAP[normalizedRole] || ROLE_COLOR_MAP.employee;
+                            const roleDisplay = roleStr
+                              ? roleStr.charAt(0).toUpperCase() + roleStr.slice(1).replace('_', ' ')
+                              : '-';
+                            const designationDisplay = formatDesignation(employee.designation);
 
-                          return (
-                            <div className="flex flex-col items-center justify-center text-center gap-0.5 max-w-[170px] mx-auto min-w-0">
-                              <span
-                                className="truncate max-w-full leading-tight"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color, fontSize: "12px", fontWeight: "bold" }}
-                                title={roleDisplay}
-                              >
-                                {roleDisplay}
-                              </span>
-                              {designationDisplay && (
+                            return (
+                              <div className="flex flex-col items-center justify-center text-center gap-0.5 max-w-[170px] mx-auto min-w-0">
                                 <span
-                                  className="text-[12px] font-medium text-slate-600 dark:text-slate-400 leading-snug break-words text-center max-w-full"
-                                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
-                                  title={designationDisplay}
+                                  className="truncate max-w-full leading-tight"
+                                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color, fontSize: "12px", fontWeight: "bold" }}
+                                  title={roleDisplay}
                                 >
-                                  {designationDisplay}
+                                  {roleDisplay}
                                 </span>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </TableCell>
-                      <TableCell className="min-w-[82px] px-2.5 text-center align-middle whitespace-nowrap">
-                        <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: statusStr === 'active' ? "#10B981" : statusStr === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
-                          {statusStr ? (statusStr === 'ex-employee' ? 'Ex-Employee' : statusStr.charAt(0).toUpperCase() + statusStr.slice(1)) : '-'}
-                        </span>
-                      </TableCell>
-                      <TableCell className="w-[116px] min-w-[116px] px-2.5 text-center align-middle whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openViewDialog(employee)}
-                            disabled={isDeleting === employee.employeeId}
-                            className="h-8 w-8 p-0 hover:bg-blue-100 hover:text-blue-600 dark:hover:bg-blue-900 transition-all hover:scale-110 rounded-lg"
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openEditDialog(employee)}
-                            disabled={isDeleting === employee.employeeId}
-                            className="h-8 w-8 p-0 hover:bg-amber-100 hover:text-amber-600 dark:hover:bg-amber-900 transition-all hover:scale-110 rounded-lg"
-                          >
-                            <Edit className="h-4 w-4" />
-                          </Button>
+                                {designationDisplay && (
+                                  <span
+                                    className="text-[12px] font-medium text-slate-600 dark:text-slate-400 leading-snug break-words text-center max-w-full"
+                                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
+                                    title={designationDisplay}
+                                  >
+                                    {designationDisplay}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </TableCell>
+                        <TableCell className="min-w-[82px] px-2.5 text-center align-middle whitespace-nowrap">
+                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: statusStr === 'active' ? "#10B981" : statusStr === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
+                            {statusStr ? (statusStr === 'ex-employee' ? 'Ex-Employee' : statusStr.charAt(0).toUpperCase() + statusStr.slice(1)) : '-'}
+                          </span>
+                        </TableCell>
+                        <TableCell className="w-[116px] min-w-[116px] px-2.5 text-center align-middle whitespace-nowrap">
+                          <div className="flex items-center justify-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openViewDialog(employee)}
+                              disabled={isDeleting === employee.employeeId}
+                              className="h-8 w-8 p-0 hover:bg-blue-100 hover:text-blue-600 dark:hover:bg-blue-900 transition-all hover:scale-110 rounded-lg"
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openEditDialog(employee)}
+                              disabled={isDeleting === employee.employeeId}
+                              className="h-8 w-8 p-0 hover:bg-amber-100 hover:text-amber-600 dark:hover:bg-amber-900 transition-all hover:scale-110 rounded-lg"
+                            >
+                              <Edit className="h-4 w-4" />
+                            </Button>
 
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => handleToggleStatus(employee.employeeId)}
-                            disabled={isDeleting === employee.employeeId}
-                            className={`h-8 w-8 p-0 transition-all hover:scale-110 rounded-lg ${employee.status === 'active' ? 'hover:bg-green-100 dark:hover:bg-green-900/40' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                            title={employee.status === 'active' ? 'Deactivate' : 'Activate'}
-                          >
-                            {employee.status === 'active' ? (
-                              <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
-                            ) : (
-                              <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
-                            )}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleToggleStatus(employee.employeeId)}
+                              disabled={isDeleting === employee.employeeId}
+                              className={`h-8 w-8 p-0 transition-all hover:scale-110 rounded-lg ${employee.status === 'active' ? 'hover:bg-green-100 dark:hover:bg-green-900/40' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                              title={employee.status === 'active' ? 'Deactivate' : 'Activate'}
+                            >
+                              {employee.status === 'active' ? (
+                                <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
+                              ) : (
+                                <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
+                              )}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     );
                   })
                 )}
@@ -4627,7 +4627,7 @@ export default function EmployeeManagement() {
                     <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
                       Selected:{' '}
                       {visibleDepartments.length > 0 &&
-                      visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                        visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
                         ? 'All Departments'
                         : dedupeDepartments(selectedDepartments).join(', ')}
                     </p>
@@ -4965,80 +4965,80 @@ export default function EmployeeManagement() {
             const viewType = normalizeStringField(viewEmployee.employeeType);
             const viewShift = normalizeStringField(viewEmployee.shift).trim();
             return (
-            <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
-              <div className="flex flex-col items-center space-y-4 min-w-0">
-                <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
-                  <AvatarImage
-                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
-                    alt={viewName || viewEmployee.name || 'Employee'}
-                    className="object-cover"
-                  />
-                  <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
-                    {getEmployeeInitials(viewEmployee.name)}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="text-center w-full min-w-0 px-1">
-                  <h3 className="text-lg font-semibold break-words">{viewName || '-'}</h3>
-                  <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
-                  <div className="mt-2 flex flex-col items-center gap-2">
-                    <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all">
-                      {viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1).replace('_', ' ') : '-'}
-                    </Badge>
-                    <Badge className={`${viewStatus === 'active'
-                      ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                      : 'bg-gray-400 hover:bg-gray-500 text-white'
-                      } border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all`}>
-                      {viewStatus ? viewStatus.charAt(0).toUpperCase() + viewStatus.slice(1) : '-'}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="w-full min-w-0 space-y-2.5 text-sm bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 p-4 rounded-lg">
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Employee ID</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId || '-'}</span>
-                  </div>
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Email</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email || '-'}</span>
-                  </div>
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Department</span>
-                    <div className="font-medium min-w-0 text-right break-words">
-                      {viewRole.toLowerCase() === 'hr' || (viewDept && viewDept.includes(',')) || !viewDept ? (
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300 text-sm font-semibold border border-blue-200 dark:border-blue-800">
-                          No Dept
-                        </span>
-                      ) : (
-                        <span>{viewDept}</span>
-                      )}
+              <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
+                <div className="flex flex-col items-center space-y-4 min-w-0">
+                  <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
+                    <AvatarImage
+                      src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
+                      alt={viewName || viewEmployee.name || 'Employee'}
+                      className="object-cover"
+                    />
+                    <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
+                      {getEmployeeInitials(viewEmployee.name)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="text-center w-full min-w-0 px-1">
+                    <h3 className="text-lg font-semibold break-words">{viewName || '-'}</h3>
+                    <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
+                    <div className="mt-2 flex flex-col items-center gap-2">
+                      <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all">
+                        {viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1).replace('_', ' ') : '-'}
+                      </Badge>
+                      <Badge className={`${viewStatus === 'active'
+                        ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                        : 'bg-gray-400 hover:bg-gray-500 text-white'
+                        } border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all`}>
+                        {viewStatus ? viewStatus.charAt(0).toUpperCase() + viewStatus.slice(1) : '-'}
+                      </Badge>
                     </div>
                   </div>
-                  {[
-                    { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
-                    { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
-                    { label: 'Phone', value: viewEmployee.phone || '-' },
-                    { label: 'Alternate Phone Number', value: viewEmployee.alternatePhone || '-' },
-                    { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
-                    { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
-                    { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
-                    { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
-                    { label: 'PAN Card', value: viewEmployee.panCard || '-' },
-                    { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
-                    {
-                      label: 'Shift',
-                      value: viewShift
-                        ? viewShift.charAt(0).toUpperCase() + viewShift.slice(1).toLowerCase()
-                        : '-'
-                    },
-                  ].map((field) => (
-                    <div key={field.label} className="flex items-start justify-between gap-4 min-w-0">
-                      <span className="text-muted-foreground shrink-0">{field.label}</span>
-                      <span className="font-medium min-w-0 text-right break-words">{field.value}</span>
+                  <div className="w-full min-w-0 space-y-2.5 text-sm bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 p-4 rounded-lg">
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Employee ID</span>
+                      <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId || '-'}</span>
                     </div>
-                  ))}
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Email</span>
+                      <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email || '-'}</span>
+                    </div>
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Department</span>
+                      <div className="font-medium min-w-0 text-right break-words">
+                        {viewRole.toLowerCase() === 'hr' || (viewDept && viewDept.includes(',')) || !viewDept ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300 text-sm font-semibold border border-blue-200 dark:border-blue-800">
+                            No Dept
+                          </span>
+                        ) : (
+                          <span>{viewDept}</span>
+                        )}
+                      </div>
+                    </div>
+                    {[
+                      { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
+                      { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
+                      { label: 'Phone', value: viewEmployee.phone || '-' },
+                      { label: 'Alternate Phone Number', value: viewEmployee.alternatePhone || '-' },
+                      { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
+                      { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
+                      { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
+                      { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
+                      { label: 'PAN Card', value: viewEmployee.panCard || '-' },
+                      { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
+                      {
+                        label: 'Shift',
+                        value: viewShift
+                          ? viewShift.charAt(0).toUpperCase() + viewShift.slice(1).toLowerCase()
+                          : '-'
+                      },
+                    ].map((field) => (
+                      <div key={field.label} className="flex items-start justify-between gap-4 min-w-0">
+                        <span className="text-muted-foreground shrink-0">{field.label}</span>
+                        <span className="font-medium min-w-0 text-right break-words">{field.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
             );
           })()}
         </DialogContent>
@@ -5115,13 +5115,13 @@ export default function EmployeeManagement() {
                     {departments
                       .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
                       .map((dept) => {
-                      const cleanDept = dept.trim();
-                      return (
-                        <SelectItem key={cleanDept} value={cleanDept}>
-                          {cleanDept}
-                        </SelectItem>
-                      );
-                    })}
+                        const cleanDept = dept.trim();
+                        return (
+                          <SelectItem key={cleanDept} value={cleanDept}>
+                            {cleanDept}
+                          </SelectItem>
+                        );
+                      })}
                   </SelectContent>
                 </Select>
               </div>

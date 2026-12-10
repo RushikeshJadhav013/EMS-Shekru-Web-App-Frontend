@@ -1805,30 +1805,30 @@ export default function EmployeeExpensesPage() {
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <Table className="w-full min-w-[760px] table-fixed">
+              <Table className="w-full min-w-[760px] lg:min-w-0 table-fixed">
                 <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[130px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[125px] whitespace-nowrap">
                       Date
                     </TableHead>
                     {showEmployeeColumn && (
-                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">
+                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[150px] whitespace-nowrap">
                         Employee
                       </TableHead>
                     )}
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[170px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[165px] whitespace-nowrap">
                       Category
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center">
                       Description
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[160px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[125px] whitespace-nowrap">
                       Amount
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">
                       Status
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[110px] whitespace-nowrap">
                       Actions
                     </TableHead>
                   </TableRow>
@@ -1843,50 +1843,52 @@ export default function EmployeeExpensesPage() {
                   ) : (
                     paginatedUserExpenses.map((expense) => (
                       <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
+                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-3 whitespace-nowrap text-center">
                           {expense.date}
                         </TableCell>
                         {showEmployeeColumn && (
-                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
-                            <span className="block truncate" title={expense.employee}>
+                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 text-center">
+                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center" title={expense.employee}>
                               {expense.employee}
                             </span>
                           </TableCell>
                         )}
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
-                          <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
-                            {getCategoryLabel(expense.category)}
-                          </span>
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
+                          <div className="flex justify-center">
+                            <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
+                              {getCategoryLabel(expense.category)}
+                            </span>
+                          </div>
                         </TableCell>
-                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
+                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-3 text-center">
                           <p
-                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed text-center mx-auto"
                             title={expense.description}
                           >
                             {expense.description}
                           </p>
                         </TableCell>
-                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
+                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 whitespace-nowrap text-center">
                           ₹{expense.amount.toLocaleString('en-IN')}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           {expense.status === 'Approved' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
                               Approved
                             </span>
                           )}
                           {expense.status === 'Pending' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
                               Pending
                             </span>
                           )}
                           {expense.status === 'Rejected' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
                               Rejected
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           <div className="flex items-center justify-center gap-1.5 flex-nowrap">
                             <button
                               onClick={() => handleOpenViewExpense(expense)}
