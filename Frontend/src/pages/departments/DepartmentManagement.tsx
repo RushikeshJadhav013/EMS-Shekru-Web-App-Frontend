@@ -708,7 +708,7 @@ export default function BranchManagement() {
       </div>
 
       {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
         <SummaryCard
           title="Total Departments"
           value={departments.length}
@@ -768,7 +768,7 @@ export default function BranchManagement() {
                 Search, filter, and manage departments across your organization.
               </p>
             </div>
-            <div className="flex flex-wrap gap-4 w-full xl:w-auto">
+            <div className="flex flex-wrap items-end gap-4 w-full xl:w-auto">
               <div className="flex flex-col gap-2 flex-1 min-w-[200px]">
                 <Label
                   style={{
@@ -838,12 +838,12 @@ export default function BranchManagement() {
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <Table>
+          <div className="w-full overflow-x-auto">
+            <Table className="w-full min-w-[740px] lg:min-w-0 table-fixed">
               <TableHeader className="bg-slate-50 dark:bg-slate-800">
                 <TableRow>
                   <TableHead
-                    className="w-[100px] px-6 py-3 uppercase"
+                    className="w-[12%] px-3 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -854,7 +854,7 @@ export default function BranchManagement() {
                     CODE
                   </TableHead>
                   <TableHead
-                    className="px-6 py-3 uppercase"
+                    className="w-[28%] px-3 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -865,7 +865,7 @@ export default function BranchManagement() {
                     DEPARTMENT
                   </TableHead>
                   <TableHead
-                    className="px-6 py-3 uppercase"
+                    className="w-[12%] px-2 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -876,7 +876,7 @@ export default function BranchManagement() {
                     EMPLOYEES
                   </TableHead>
                   <TableHead
-                    className="px-6 py-3 uppercase"
+                    className="w-[20%] px-3 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -887,7 +887,7 @@ export default function BranchManagement() {
                     LOCATION
                   </TableHead>
                   <TableHead
-                    className="px-6 py-3 uppercase"
+                    className="w-[12%] px-2 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -898,7 +898,7 @@ export default function BranchManagement() {
                     STATUS
                   </TableHead>
                   <TableHead
-                    className="px-6 py-3 text-center uppercase"
+                    className="w-[16%] px-2 py-3 text-center uppercase leading-tight"
                     style={{
                       fontFamily: "Inter, system-ui, -apple-system, sans-serif",
                       color: "#000000",
@@ -913,7 +913,7 @@ export default function BranchManagement() {
               <TableBody>
                 {isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-16 text-center">
+                    <TableCell colSpan={6} className="py-16 text-center">
                       <div className="flex flex-col items-center gap-3">
                         <Loader2 className="h-8 w-8 animate-spin text-blue-500" />
                         <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -924,7 +924,7 @@ export default function BranchManagement() {
                   </TableRow>
                 ) : filteredBranchs.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} className="py-16 text-center">
+                    <TableCell colSpan={6} className="py-16 text-center">
                       <div className="flex flex-col items-center gap-3">
                         <Building2 className="h-12 w-12 text-slate-300 dark:text-slate-600" />
                         <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -954,8 +954,9 @@ export default function BranchManagement() {
                         key={department.id}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/50"
                       >
-                        <TableCell className="px-6 py-4">
+                        <TableCell className="w-[12%] px-3 py-4 text-center">
                           <span
+                            className="block w-full min-w-0 break-words [overflow-wrap:anywhere]"
                             style={{
                               fontFamily:
                                 "Inter, system-ui, -apple-system, sans-serif",
@@ -966,9 +967,10 @@ export default function BranchManagement() {
                             {department.code}
                           </span>
                         </TableCell>
-                        <TableCell className="px-6 py-4">
-                          <div className="space-y-1">
+                        <TableCell className="w-[28%] px-3 py-4 text-center">
+                          <div className="flex flex-col items-center justify-center space-y-1 w-full min-w-0 text-center">
                             <p
+                              className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center"
                               style={{
                                 fontFamily:
                                   "Inter, system-ui, -apple-system, sans-serif",
@@ -986,14 +988,14 @@ export default function BranchManagement() {
                                   color: "#000000",
                                   fontSize: "12px",
                                 }}
-                                className="line-clamp-2 max-w-xs"
+                                className="w-full min-w-0 line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
                               >
                                 {department.description}
                               </p>
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="px-6 py-4">
+                        <TableCell className="w-[12%] px-2 py-4 text-center whitespace-nowrap">
                           <span
                             style={{
                               fontFamily:
@@ -1005,8 +1007,9 @@ export default function BranchManagement() {
                             {getEmployeeCountForDept(department.name)}
                           </span>
                         </TableCell>
-                        <TableCell className="px-6 py-4">
+                        <TableCell className="w-[20%] px-3 py-4 text-center">
                           <span
+                            className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center"
                             style={{
                               fontFamily:
                                 "Inter, system-ui, -apple-system, sans-serif",
@@ -1017,7 +1020,7 @@ export default function BranchManagement() {
                             {department.location || "Not specified"}
                           </span>
                         </TableCell>
-                        <TableCell className="px-6 py-4">
+                        <TableCell className="w-[12%] px-2 py-4 text-center whitespace-nowrap">
                           <span
                             style={{
                               fontFamily:
@@ -1031,8 +1034,8 @@ export default function BranchManagement() {
                               department.status.slice(1)}
                           </span>
                         </TableCell>
-                        <TableCell className="px-6 py-4">
-                          <div className="flex justify-center gap-2">
+                        <TableCell className="w-[16%] px-2 py-4 text-center">
+                          <div className="flex items-center justify-center gap-1 sm:gap-1.5">
                             <Button
                               size="sm"
                               variant="ghost"
@@ -1159,13 +1162,13 @@ export default function BranchManagement() {
 
       {/* View Dialog */}
       <Dialog open={isViewDialogOpen} onOpenChange={setIsViewDialogOpen}>
-        <DialogContent className="w-[95vw] max-w-2xl border-2 border-[#000000]">
+        <DialogContent className="!flex flex-col w-[95vw] max-w-2xl max-h-[85vh] overflow-hidden p-0 border-2 border-[#000000]">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center">
+              <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center shrink-0">
                 <Building2 className="h-5 w-5 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <span>Department Details</span>
                 <p className="text-sm text-slate-500 dark:text-slate-400 font-normal mt-1">
                   Complete information about this department
@@ -1174,23 +1177,23 @@ export default function BranchManagement() {
             </DialogTitle>
           </DialogHeader>
           {viewBranch && (
-            <div className="space-y-6 py-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-4">
-                  <div>
+            <div className="space-y-6 px-6 py-4 overflow-y-auto overflow-x-hidden flex-1 min-w-0 w-full">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
+                <div className="space-y-4 min-w-0">
+                  <div className="min-w-0">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Name
                     </Label>
-                    <p className="text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 break-words [overflow-wrap:anywhere]">
                       {viewBranch.name}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Code
                     </Label>
                     <div className="mt-1">
-                      <Badge variant="outline" className="font-mono font-bold">
+                      <Badge variant="outline" className="font-mono font-bold break-all">
                         {viewBranch.code}
                       </Badge>
                     </div>
@@ -1213,7 +1216,7 @@ export default function BranchManagement() {
                     </div>
                   </div>
                 </div>
-                <div className="space-y-4">
+                <div className="space-y-4 min-w-0">
                   <div>
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Employee Count
@@ -1225,22 +1228,22 @@ export default function BranchManagement() {
                       </span>
                     </div>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Location
                     </Label>
-                    <p className="text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 break-words [overflow-wrap:anywhere]">
                       {viewBranch.location || "Not specified"}
                     </p>
                   </div>
                 </div>
               </div>
               {viewBranch.description && (
-                <div>
+                <div className="min-w-0">
                   <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                     Description
                   </Label>
-                  <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1">
+                  <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1 break-words [overflow-wrap:anywhere]">
                     {viewBranch.description}
                   </div>
                 </div>

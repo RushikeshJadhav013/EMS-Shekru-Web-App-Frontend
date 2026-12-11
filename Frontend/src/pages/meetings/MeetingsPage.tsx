@@ -603,8 +603,8 @@ const MeetingsPage: React.FC = () => {
                 </Button>
 
                 <Dialog open={isCreateDialogOpen} onOpenChange={(open) => { setIsCreateDialogOpen(open); if (!open) resetForm(); }}>
-                    <DialogContent className="sm:max-w-[650px] rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden">
-                        <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-5 text-white">
+                    <DialogContent className="w-[95vw] sm:max-w-[650px] max-h-[90vh] flex flex-col rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden [&>button]:text-white [&>button:hover]:bg-white/20">
+                        <div className="dialog-header shrink-0 bg-gradient-to-br from-blue-600 to-indigo-700 px-6 py-5 pr-14 text-white">
                             <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-white">
                                 {selectedMeeting ? 'Edit Meeting' : 'Schedule Meeting'}
                             </DialogTitle>
@@ -613,9 +613,9 @@ const MeetingsPage: React.FC = () => {
                             </DialogDescription>
                         </div>
 
-                        <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="grid gap-2">
+                        <div className="!p-6 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                <div className="grid gap-2 min-w-0">
                                     <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Type</Label>
                                     <Select
                                         value={formData.type || "one-to-one"}
@@ -656,20 +656,20 @@ const MeetingsPage: React.FC = () => {
                                         </SelectContent>
                                     </Select>
                                 </div>
-                                <div className="grid gap-2">
+                                <div className="grid gap-2 min-w-0">
                                     <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Title</Label>
-                                    <Input placeholder="Meeting title" className="rounded-xl h-11" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
+                                    <Input placeholder="Meeting title" className="rounded-xl h-11 w-full" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
                                 </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="grid gap-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                <div className="grid gap-2 min-w-0">
                                     <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Start Time</Label>
-                                    <Input type="datetime-local" className="rounded-xl h-11" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
+                                    <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
                                 </div>
-                                <div className="grid gap-2">
+                                <div className="grid gap-2 min-w-0">
                                     <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">End Time</Label>
-                                    <Input type="datetime-local" className="rounded-xl h-11" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
+                                    <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
                                 </div>
                             </div>
 
@@ -728,30 +728,32 @@ const MeetingsPage: React.FC = () => {
                                 <Textarea placeholder="Agenda..." className="rounded-xl" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
                             </div>
 
-                            <div className="space-y-4">
-                                <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest flex items-center justify-between">
-                                    Participants
+                            <div className="space-y-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                        Participants
+                                    </Label>
                                     <div className="flex items-center gap-3">
-                                        <span className="text-blue-600 font-black">{formData.participant_ids.length} selected</span>
+                                        <span className="text-xs uppercase text-blue-600 font-bold tracking-wide">{formData.participant_ids.length} selected</span>
                                         {formData.type !== 'one-to-one' && (
                                             <div className="flex gap-2">
-                                                <button type="button" onClick={selectAllParticipants} className="text-[9px] uppercase font-black text-blue-600">Select All</button>
-                                                <button type="button" onClick={deselectAll} className="text-[9px] uppercase font-black text-rose-600">Clear</button>
+                                                <button type="button" onClick={selectAllParticipants} className="text-xs uppercase font-bold text-blue-600 hover:underline">Select All</button>
+                                                <button type="button" onClick={deselectAll} className="text-xs uppercase font-bold text-rose-600 hover:underline">Clear</button>
                                             </div>
                                         )}
                                     </div>
-                                </Label>
+                                </div>
                                 <div className="relative">
-                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400" />
+                                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                                     <Input
                                         placeholder="Filter by name or department..."
-                                        className="pl-9 h-9 rounded-xl text-[10px]"
+                                        className="pl-10 h-11 rounded-xl text-sm"
                                         value={participantSearchQuery}
                                         onChange={(e) => setParticipantSearchQuery(e.target.value)}
                                     />
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-3 max-h-[200px] overflow-y-auto custom-scrollbar">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[200px] overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
                                     {employees.filter(emp => {
                                         const query = participantSearchQuery.toLowerCase().trim();
                                         const name = (emp.name || "").toLowerCase();
@@ -788,11 +790,11 @@ const MeetingsPage: React.FC = () => {
                                         const empId = Number(emp.user_id || emp.id);
                                         const isSelected = formData.participant_ids.includes(empId);
                                         return (
-                                            <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
-                                                <Checkbox checked={isSelected} className="pointer-events-none" />
-                                                <div className="flex flex-col truncate">
-                                                    <span className="text-[10px] font-bold truncate">{emp.name}</span>
-                                                    {emp.role && <span className="text-[8px] text-slate-400 uppercase font-medium">{emp.role.replace(/_/g, ' ')}</span>}
+                                            <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border min-w-0 transition-colors ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
+                                                <Checkbox checked={isSelected} className="pointer-events-none shrink-0" />
+                                                <div className="flex flex-col min-w-0 flex-1">
+                                                    <span className="text-sm font-semibold text-slate-900 truncate">{emp.name}</span>
+                                                    {emp.role && <span className="text-xs text-slate-500 uppercase font-medium truncate">{emp.role.replace(/_/g, ' ')}</span>}
                                                 </div>
                                             </div>
 
@@ -802,9 +804,9 @@ const MeetingsPage: React.FC = () => {
                             </div>
                         </div>
 
-                        <DialogFooter className="p-5 bg-slate-50 flex justify-center gap-3 border-t">
-                            <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-xs">Cancel</Button>
-                            <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-black text-xs px-10">
+                        <DialogFooter className="shrink-0 !px-6 !py-4 bg-slate-50 dark:bg-slate-900/50 flex justify-end gap-3 border-t">
+                            <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-sm">Cancel</Button>
+                            <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-bold text-sm px-8">
                                 {isSubmitting ? "Saving..." : selectedMeeting ? "Update Meeting" : "Schedule Meeting"}
                             </Button>
                         </DialogFooter>
@@ -863,20 +865,20 @@ const MeetingsPage: React.FC = () => {
                     </div>
 
                     <Tabs value={typeFilter} onValueChange={handleTypeFilterChange} className="w-full">
-                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
-                            <TabsList className="h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto">
-                                <TabsTrigger value="all" className="rounded-2xl px-6 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
-                                <TabsTrigger value="one-to-one" className="rounded-2xl px-6 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
-                                <TabsTrigger value="company" className="rounded-2xl px-6 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
-                                <TabsTrigger value="project" className="rounded-2xl px-6 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
-                                <TabsTrigger value="team" className="rounded-2xl px-6 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
+                        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-8">
+                            <TabsList className="h-auto min-h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto xl:mx-0 flex-wrap justify-center">
+                                <TabsTrigger value="all" className="rounded-2xl px-5 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
+                                <TabsTrigger value="one-to-one" className="rounded-2xl px-5 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
+                                <TabsTrigger value="company" className="rounded-2xl px-5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
+                                <TabsTrigger value="project" className="rounded-2xl px-5 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
+                                <TabsTrigger value="team" className="rounded-2xl px-5 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
                             </TabsList>
-                            <div className="flex items-center gap-3">
+                            <div className="flex flex-wrap items-center justify-center xl:justify-end gap-3 shrink-0">
                                 <div className="relative">
                                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                                    <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+                                    <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm w-[200px] sm:w-[220px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
                                 </div>
-                                <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[150px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+                                <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
                             </div>
                         </div>
 

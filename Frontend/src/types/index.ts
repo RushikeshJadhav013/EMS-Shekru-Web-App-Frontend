@@ -10,6 +10,7 @@ export interface User {
   joiningDate: string;
   profilePhoto?: string;
   phone?: string;
+  alternatePhone?: string;
   address?: string;
   department?: string;
   aboutMe?: string;

@@ -1267,14 +1267,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                 <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {date.toLocaleDateString()}</div>
                                                             </TableCell>
                                                             <TableCell className="py-4">
-                                                                <div className="flex gap-4">
+                                                                <div className="flex flex-wrap gap-6">
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>GROSS EARNINGS</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary != null ? Math.round(slip.gross_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>NET SELECTION</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary != null ? Math.round(slip.net_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                 </div>
                                                             </TableCell>
@@ -1345,26 +1345,23 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 {canViewAll && (
                     <div className="flex justify-center mb-6">
-                        <TabsList className="h-14 p-1.5 bg-slate-100/50 dark:bg-slate-800/50 backdrop-blur-lg border-2 border-[#000000] rounded-2xl shadow-inner w-fit">
+                        <TabsList className="inline-flex flex-wrap sm:flex-nowrap items-center justify-center h-auto sm:h-[52px] p-1.5 bg-white dark:bg-slate-900 border-2 border-[#000000] rounded-full shadow-sm gap-1.5 max-w-full">
                             <TabsTrigger
                                 value="breakdown"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Breakdown
                             </TabsTrigger>
                             <TabsTrigger
                                 value="documents"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Documents
                             </TabsTrigger>
                             {isAdminOrHr && (
                                 <TabsTrigger
                                     value="history"
-                                    className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                    className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                                 >
                                     Increment
                                 </TabsTrigger>
@@ -1375,16 +1372,16 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
 
                 {canViewAll && (
                     <TabsContent value="breakdown" className="space-y-6 pt-4">
-                        <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-12">
+                        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-12 items-stretch">
                             {/* Monthly Earnings & Deductions Comparison */}
-                            <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="md:col-span-2 lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
                                 {/* Earnings Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-emerald-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6" />
                                             </div>
                                             <div>
@@ -1394,7 +1391,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1451,12 +1448,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
 
                                 {/* Deductions Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-rose-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6 rotate-180" />
                                             </div>
                                             <div>
@@ -1466,7 +1463,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1518,8 +1515,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             {/* Net Take Home & High-level Summary */}
-                            <div className="lg:col-span-4 space-y-6">
-                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group h-[320px] flex flex-col justify-between border-2 border-[#000000]">
+                            <div className="md:col-span-2 lg:col-span-4 flex flex-col justify-between gap-6 h-full">
+                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group flex-1 min-h-[280px] flex flex-col justify-between border-2 border-[#000000]">
                                     <div className="absolute top-0 right-0 -mr-20 -mt-20 h-80 w-80 bg-white/10 rounded-full blur-3xl group-hover:scale-110 transition-transform duration-700" />
 
                                     <div className="relative">
@@ -1580,18 +1577,18 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 <div className="relative overflow-hidden rounded-[2.5rem] bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-2xl">
                                     <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
 
-                                    <div className="p-8 pb-6 flex items-center justify-between">
-                                        <div className="flex items-center gap-4">
-                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300">
+                                    <div className="p-6 sm:p-8 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                        <div className="flex items-center gap-4 min-w-0">
+                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300 shrink-0">
                                                 <CreditCard className="h-7 w-7 text-indigo-600 dark:text-indigo-400" />
                                             </div>
-                                            <div>
+                                            <div className="min-w-0">
                                                 <h3 className="tracking-tight font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px" }}>Bank & Statutory Details</h3>
                                                 <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "500" }}>Payment endpoints & identification numbers</p>
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center gap-3">
+                                        <div className="flex flex-wrap items-center gap-3 shrink-0">
                                             <Button
                                                 variant="outline"
                                                 onClick={toggleSensitive}
@@ -1614,8 +1611,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="px-8 pb-8 pt-4">
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+                                    <div className="px-6 sm:px-8 pb-8 pt-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5 items-stretch">
                                             {[
                                                 { label: 'Primary Bank', value: displaySalaryData.bankName, icon: '🏦', color: 'blue' },
                                                 { label: 'Account Number', value: displaySalaryData.accountNumber, mask: 4, icon: '💳', color: 'indigo' },
@@ -1623,13 +1620,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                 { label: 'UAN Identity', value: displaySalaryData.uanNumber, icon: '🔖', color: 'slate' },
                                                 { label: 'PF Identity', value: displaySalaryData.pfNumber, icon: '🆔', color: 'emerald' }
                                             ].map((item, idx) => (
-                                                <div key={idx} className="group relative">
-                                                    <div className="relative z-10 p-5 rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <span className="uppercase tracking-[0.15em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.label}</span>
-                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all">{item.icon}</span>
+                                                <div key={idx} className="group relative h-full">
+                                                    <div className="relative z-10 p-5 h-full flex flex-col justify-between rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
+                                                        <div className="flex items-center justify-between gap-2 mb-3">
+                                                            <span className="uppercase tracking-[0.12em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{item.label}</span>
+                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all shrink-0">{item.icon}</span>
                                                         </div>
-                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-all">
+                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-words [overflow-wrap:anywhere]">
                                                             {maskData(item.value, item.mask)}
                                                         </p>
                                                     </div>
@@ -1947,14 +1944,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             <div className="overflow-x-auto">
-                                <Table>
+                                <Table className="w-full min-w-[780px] lg:min-w-0">
                                     <TableHeader className="bg-slate-50/50 dark:bg-slate-800/50">
                                         <TableRow className="border-b border-slate-100 dark:border-slate-800 hover:bg-transparent">
                                             <TableHead className="pl-8 py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Date & Impact</TableHead>
                                             <TableHead className="py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>CTC Transformation</TableHead>
                                             <TableHead className="py-5 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Growth Factor</TableHead>
                                             <TableHead className="py-5 min-w-[180px] max-w-[260px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Reasoning</TableHead>
-                                            <TableHead className="text-right pr-8 py-5 w-[140px] min-w-[140px] shrink-0 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
+                                            <TableHead className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -2016,8 +2013,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                     <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-1">Record UUID: {inc.id.toString().slice(0, 8)}...</p>
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="text-right pr-8 py-5 w-[140px] min-w-[140px] shrink-0 whitespace-nowrap">
-                                                                <div className="flex justify-end gap-2 items-center">
+                                                            <TableCell className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap">
+                                                                <div className="flex justify-center gap-2 items-center">
                                                                     <Button
                                                                         variant="ghost"
                                                                         size="sm"
@@ -2390,9 +2387,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             {/* Increment Detail Dialog */}
             <Dialog open={isViewingIncrement} onOpenChange={setIsViewingIncrement}>
                 <DialogContent className="sm:max-w-[520px] w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden !border-2 !border-[#000000] !rounded-3xl shadow-2xl bg-white dark:bg-slate-900">
-                    <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !border-b-2 !border-[#000000] !w-full relative shrink-0">
+                    <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !pr-14 !border-b-2 !border-[#000000] !w-full relative shrink-0">
                         <DialogTitle className="text-xl font-bold tracking-tight flex items-center gap-2.5 !text-slate-900">
-                            <History className="h-5 w-5 text-indigo-600" />
+                            <History className="h-5 w-5 text-indigo-600 shrink-0" />
                             Growth Details
                         </DialogTitle>
                         <DialogDescription className="text-slate-600 font-bold uppercase tracking-wider text-[11px] mt-0.5">
@@ -2400,33 +2397,33 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
+                    <div className="p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 bg-white dark:bg-slate-900">
                         {isLoadingIncrementDetail ? (
                             <div className="py-12 flex flex-col items-center justify-center space-y-4">
                                 <Loader2 className="h-10 w-10 animate-spin text-indigo-600" />
                                 <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Retrieving Secure Data...</p>
                             </div>
                         ) : selectedIncrementDetail ? (
-                            <div className="space-y-5 min-w-0">
-                                <div className="grid grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full">
-                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000] min-w-0 overflow-hidden">
+                            <div className="space-y-4 min-w-0">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full items-stretch">
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
                                         <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 truncate">Previous CTC</p>
-                                        <p className="text-base sm:text-lg font-black text-slate-700 dark:text-slate-300 truncate" title={formatCurrency(selectedIncrementDetail.previous_salary)}>
+                                        <p className="text-base sm:text-lg font-black text-slate-700 dark:text-slate-300 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.previous_salary)}>
                                             {formatCurrency(selectedIncrementDetail.previous_salary)}
                                         </p>
                                     </div>
-                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000] min-w-0 overflow-hidden">
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
                                         <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mb-1 truncate">New CTC</p>
-                                        <p className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-400 truncate" title={formatCurrency(selectedIncrementDetail.new_salary)}>
+                                        <p className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-400 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.new_salary)}>
                                             {formatCurrency(selectedIncrementDetail.new_salary)}
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="space-y-3 min-w-0 w-full rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 p-4">
+                                <div className="space-y-3 min-w-0 w-full rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 p-4">
                                     <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
                                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Hike Amount</span>
-                                        <span className="text-sm font-black text-indigo-600 truncate">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
+                                        <span className="text-sm font-black text-indigo-600 truncate tabular-nums">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
                                     </div>
                                     <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
                                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Growth %</span>
@@ -2440,17 +2437,17 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     </div>
                                 </div>
 
-                                <div className="p-4 rounded-2xl bg-slate-900 text-white shadow-md border-2 border-[#000000] min-w-0 overflow-hidden">
-                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Revision Reason</p>
+                                <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 shadow-sm border-2 border-[#000000] min-w-0 overflow-hidden">
+                                    <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider mb-1.5">Revision Reason</p>
                                     <p 
-                                        className="text-sm font-medium leading-relaxed italic break-words whitespace-pre-wrap min-w-0 max-w-full"
+                                        className="text-sm font-medium text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap min-w-0 max-w-full"
                                         style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
                                     >
-                                        "{selectedIncrementDetail.reason}"
+                                        {selectedIncrementDetail.reason}
                                     </p>
                                 </div>
 
-                                <div className="pt-1 text-[10px] text-center text-slate-400 font-bold uppercase tracking-widest break-all">
+                                <div className="pt-1 text-[10px] text-center text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest break-all">
                                     System ID: {selectedIncrementDetail.id}
                                 </div>
                             </div>
@@ -2459,11 +2456,11 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                         )}
                     </div>
 
-                    <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex justify-center bg-slate-50/50 dark:bg-slate-900/50 shrink-0">
+                    <div className="dialog-footer !px-6 !py-4 border-t border-slate-200 dark:border-slate-800 flex justify-center bg-slate-50/80 dark:bg-slate-900/50 shrink-0">
                         <Button
                             type="button"
                             onClick={() => setIsViewingIncrement(false)}
-                            className="w-full sm:w-auto min-w-[140px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold h-10 transition-all border-none"
+                            className="w-full sm:w-auto min-w-[140px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold h-10 shadow-md transition-all border-none"
                         >
                             Close
                         </Button>

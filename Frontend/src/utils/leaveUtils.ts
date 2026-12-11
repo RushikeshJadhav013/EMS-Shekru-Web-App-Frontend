@@ -94,17 +94,37 @@ export const validateLeaveRequest = (
   leaveBalance: LeaveBalance,
   reason: string
 ): { valid: boolean; error?: string } => {
-  // Unpaid and Sick leaves can be applicable any time and without restrictions as per user request
+  if (!leaveType || !leaveType.trim()) {
+    return { valid: false, error: 'Leave Type is required' };
+  }
+  if (!startDate || !endDate || isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+    return { valid: false, error: 'Duration is required' };
+  }
+
+  const normalizedStart = new Date(startDate);
+  normalizedStart.setHours(0, 0, 0, 0);
+  const normalizedEnd = new Date(endDate);
+  normalizedEnd.setHours(0, 0, 0, 0);
+  if (normalizedEnd < normalizedStart) {
+    return { valid: false, error: 'End date cannot be earlier than start date' };
+  }
+
+  const trimmedReason = (reason || '').trim();
+  if (!trimmedReason) {
+    return { valid: false, error: 'Reason is required' };
+  }
+  if (trimmedReason.length > 200) {
+    return { valid: false, error: 'Leave reason cannot exceed 200 characters' };
+  }
+
+  // Unpaid and Sick leaves can be applicable any time without 24h advance notice or casual balance restrictions
   if (['sick', 'unpaid'].includes(leaveType)) {
     return { valid: true };
   }
 
-  // Check reason length for other leaves
-  if (!reason.trim() || reason.trim().length < 10) {
+  // Check reason minimum length for other leaves
+  if (trimmedReason.length < 10) {
     return { valid: false, error: 'Leave reason must be at least 10 characters long' };
-  }
-  if (reason.length > 200) {
-    return { valid: false, error: 'Leave reason cannot exceed 200 characters' };
   }
 
   const leaveDays = calculateLeaveDays(startDate, endDate);

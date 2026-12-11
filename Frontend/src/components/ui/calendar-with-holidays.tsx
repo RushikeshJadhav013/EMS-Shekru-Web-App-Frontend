@@ -2,7 +2,6 @@ import * as React from "react";
 import { Calendar } from "@/components/ui/calendar";
 import { useHolidays } from "@/contexts/HolidayContext";
 import { isSameDay } from "date-fns";
-import { cn } from "@/lib/utils";
 import type { CalendarProps } from "@/components/ui/calendar";
 
 export type CalendarWithHolidaysProps = CalendarProps & {
@@ -15,15 +14,6 @@ export function CalendarWithHolidays({
   ...props
 }: CalendarWithHolidaysProps) {
   const { holidays } = useHolidays();
-
-  // Create a custom classNames object that includes holiday styling
-  const enhancedClassNames = {
-    ...classNames,
-    day: cn(
-      classNames?.day,
-      "relative"
-    ),
-  };
 
   // Custom day renderer to show holiday indicator
   const modifiers = React.useMemo(() => {
@@ -47,7 +37,7 @@ export function CalendarWithHolidays({
   return (
     <div className="relative">
       <Calendar
-        classNames={enhancedClassNames}
+        classNames={classNames}
         modifiers={modifiers}
         modifiersClassNames={modifiersClassNames}
         {...props}

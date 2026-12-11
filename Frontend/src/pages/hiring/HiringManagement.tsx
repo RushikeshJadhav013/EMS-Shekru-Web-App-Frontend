@@ -1741,42 +1741,57 @@ export default function HiringManagement() {
                 </div>
               ) : (
                 <div className="w-full overflow-x-auto">
-                  <Table>
+                  <Table className="w-full min-w-[760px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="px-3 w-[24%] min-w-[160px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TITLE</TableHead>
-                        <TableHead className="px-3 min-w-[110px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
-                        <TableHead className="px-3 min-w-[110px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>LOCATION</TableHead>
-                        <TableHead className="px-3 min-w-[95px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TYPE</TableHead>
-                        <TableHead className="px-3 text-center min-w-[100px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATES</TableHead>
-                        <TableHead className="px-3 min-w-[90px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="px-3 text-center w-[124px] min-w-[124px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead className="w-[22%] px-2.5 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TITLE</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
+                        <TableHead className="w-[17%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>LOCATION</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TYPE</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATES</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {paginatedVacancies.map((vacancy) => {
+                        const locationText = (vacancy.location || "").trim();
                         return (
                           <TableRow key={vacancy.vacancy_id}>
-                            <TableCell className="px-3 max-w-[240px] min-w-[160px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                              <div className="min-w-0">
-                                <p className="line-clamp-2 break-words [overflow-wrap:anywhere] [word-break:break-word] font-semibold text-slate-800 dark:text-slate-200" title={vacancy.title}>
+                            <TableCell className="w-[22%] px-2.5 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                              <div className="min-w-0 w-full flex justify-center">
+                                <p className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200" title={vacancy.title}>
                                   {vacancy.title}
                                 </p>
                               </div>
                             </TableCell>
-                            <TableCell className="px-3 whitespace-nowrap truncate max-w-[140px]" title={vacancy.department} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{vacancy.department}</TableCell>
-                            <TableCell className="px-3 max-w-[150px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                              <div className="flex items-center gap-1 truncate" title={vacancy.location}>
-                                <MapPin className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate">{vacancy.location}</span>
+                            <TableCell className="w-[14%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]" title={vacancy.department} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                              {vacancy.department || "-"}
+                            </TableCell>
+                            <TableCell className="w-[17%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                              {locationText ? (
+                                <div className="inline-flex items-center justify-center gap-1 max-w-full min-w-0" title={locationText}>
+                                  <MapPin className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                  <span className="min-w-0 break-words [overflow-wrap:anywhere] line-clamp-2 text-center">
+                                    {locationText}
+                                  </span>
+                                </div>
+                              ) : (
+                                <span className="text-muted-foreground">-</span>
+                              )}
+                            </TableCell>
+                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[11%] px-2 py-3 text-center capitalize whitespace-nowrap">
+                              {(vacancy.employment_type || "").replace("-", " ") || "-"}
+                            </TableCell>
+                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[11%] px-2 py-3 text-center whitespace-nowrap font-medium">
+                              {vacancy.candidates_count}
+                            </TableCell>
+                            <TableCell className="w-[11%] px-2 py-3 text-center whitespace-nowrap">
+                              <div className="flex justify-center">
+                                {getStatusBadge(vacancy.status)}
                               </div>
                             </TableCell>
-                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="px-3 capitalize whitespace-nowrap">
-                              {(vacancy.employment_type || "").replace("-", " ")}
-                            </TableCell>
-                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="px-3 text-center whitespace-nowrap font-medium">{vacancy.candidates_count}</TableCell>
-                            <TableCell className="px-3 whitespace-nowrap">{getStatusBadge(vacancy.status)}</TableCell>
-                            <TableCell className="px-3 text-center w-[124px] min-w-[124px] whitespace-nowrap">
+                            <TableCell className="w-[14%] px-2 py-3 text-center whitespace-nowrap">
                               <div className="flex items-center justify-center gap-1">
                                 <Button
                                   variant="ghost"
@@ -1898,62 +1913,64 @@ export default function HiringManagement() {
                 </div>
               ) : (
                 <div className="w-full overflow-x-auto">
-                  <Table>
+                  <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="px-2.5 min-w-[110px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>NAME</TableHead>
-                        <TableHead className="px-2.5 min-w-[140px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>EMAIL</TableHead>
-                        <TableHead className="px-2.5 min-w-[95px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>PHONE</TableHead>
-                        <TableHead className="px-2.5 min-w-[115px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>POSITION</TableHead>
-                        <TableHead className="px-2.5 min-w-[95px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
-                        <TableHead className="px-2.5 min-w-[95px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>APPLIED DATE</TableHead>
-                        <TableHead className="px-2.5 min-w-[115px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="px-2 text-center w-[132px] min-w-[132px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>NAME</TableHead>
+                        <TableHead className="w-[17%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>EMAIL</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>PHONE</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>POSITION</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
+                        <TableHead className="w-[10%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>APPLIED DATE</TableHead>
+                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
+                        <TableHead className="w-[12%] px-1.5 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {paginatedCandidates.map((candidate) => (
                         <TableRow key={candidate.candidate_id}>
-                          <TableCell className="px-2.5 max-w-[150px] min-w-[110px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            <div className="min-w-0">
-                              <p className="line-clamp-2 break-words [overflow-wrap:anywhere] [word-break:break-word] font-semibold text-slate-800 dark:text-slate-200" title={candidate.name}>
+                          <TableCell className="w-[14%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                            <div className="min-w-0 w-full flex justify-center">
+                              <p className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200" title={candidate.name}>
                                 {candidate.name}
                               </p>
                             </div>
                           </TableCell>
-                          <TableCell className="px-2.5 max-w-[180px] min-w-[140px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            <span className="truncate block" title={candidate.email}>{candidate.email}</span>
+                          <TableCell className="w-[17%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={candidate.email}>{candidate.email}</span>
                           </TableCell>
-                          <TableCell className="px-2.5 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.phone || "-"}</TableCell>
-                          <TableCell className="px-2.5 max-w-[150px] min-w-[115px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            <span className="truncate block" title={candidate.vacancy_title || "-"}>{candidate.vacancy_title || "-"}</span>
+                          <TableCell className="w-[11%] px-2 py-3 text-center whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.phone || "-"}</TableCell>
+                          <TableCell className="w-[14%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={candidate.vacancy_title || "-"}>{candidate.vacancy_title || "-"}</span>
                           </TableCell>
-                          <TableCell className="px-2.5 whitespace-nowrap truncate max-w-[110px]" title={candidate.vacancy_department || "-"} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.vacancy_department || "-"}</TableCell>
-                          <TableCell className="px-2.5 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <TableCell className="w-[11%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]" title={candidate.vacancy_department || "-"} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.vacancy_department || "-"}</TableCell>
+                          <TableCell className="w-[10%] px-2 py-3 text-center whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
                             {candidate.applied_at ? formatDateIST(candidate.applied_at, "MMM dd, yyyy") : "N/A"}
                           </TableCell>
-                          <TableCell className="px-2.5 whitespace-nowrap">
-                            <Select
-                              value={candidate.status}
-                              onValueChange={(value) =>
-                                handleUpdateCandidateStatus(candidate.candidate_id, value)
-                              }
-                            >
-                              <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }} className="w-[115px] h-8 border-2 border-[#000000]">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="applied">Applied</SelectItem>
-                                <SelectItem value="screening">Screening</SelectItem>
-                                <SelectItem value="interview">Interview</SelectItem>
-                                <SelectItem value="offered">Offered</SelectItem>
-                                <SelectItem value="rejected">Rejected</SelectItem>
-                                <SelectItem value="hired">Hired</SelectItem>
-                                <SelectItem value="withdrawn">Withdrawn</SelectItem>
-                              </SelectContent>
-                            </Select>
+                          <TableCell className="w-[11%] px-1.5 py-3 text-center">
+                            <div className="flex justify-center w-full min-w-0">
+                              <Select
+                                value={candidate.status}
+                                onValueChange={(value) =>
+                                  handleUpdateCandidateStatus(candidate.candidate_id, value)
+                                }
+                              >
+                                <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }} className="w-full max-w-[115px] h-8 border-2 border-[#000000]">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="applied">Applied</SelectItem>
+                                  <SelectItem value="screening">Screening</SelectItem>
+                                  <SelectItem value="interview">Interview</SelectItem>
+                                  <SelectItem value="offered">Offered</SelectItem>
+                                  <SelectItem value="rejected">Rejected</SelectItem>
+                                  <SelectItem value="hired">Hired</SelectItem>
+                                  <SelectItem value="withdrawn">Withdrawn</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
                           </TableCell>
-                          <TableCell className="px-2 text-center w-[132px] min-w-[132px] whitespace-nowrap">
+                          <TableCell className="w-[12%] px-1.5 py-3 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-0.5">
                               <Button
                                 variant="ghost"
@@ -2117,44 +2134,45 @@ export default function HiringManagement() {
                 </div>
               ) : (
                 <div className="w-full overflow-x-auto">
-                  <Table>
+                  <Table className="w-full min-w-[780px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATE</TableHead>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>VACANCY</TableHead>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DATE & TIME</TableHead>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>MODE & LOCATION</TableHead>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>INTERVIEWER</TableHead>
-                        <TableHead className="px-3 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="px-3 text-center w-[124px] min-w-[124px] whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATE</TableHead>
+                        <TableHead className="w-[15%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>VACANCY</TableHead>
+                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DATE & TIME</TableHead>
+                        <TableHead className="w-[15%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>MODE & LOCATION</TableHead>
+                        <TableHead className="w-[16%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>INTERVIEWER</TableHead>
+                        <TableHead className="w-[13%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
+                        <TableHead className="w-[13%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {paginatedInterviews.map((interview) => (
                         <TableRow key={interview.interview_id}>
-                          <TableCell className="px-3 font-medium max-w-[150px]"><p className="truncate" title={interview.candidate_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.candidate_name}</p>
+                          <TableCell className="w-[14%] px-2 py-3 text-center font-medium">
+                            <p className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.candidate_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.candidate_name}</p>
                           </TableCell>
-                          <TableCell className="px-3 max-w-[170px]">
-                            <p className="truncate" title={interview.vacancy_title} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.vacancy_title}</p>
+                          <TableCell className="w-[15%] px-2 py-3 text-center">
+                            <p className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.vacancy_title} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.vacancy_title}</p>
                           </TableCell>
-                          <TableCell className="px-3 whitespace-nowrap">
-                            <div className="flex flex-col">
+                          <TableCell className="w-[14%] px-2 py-3 text-center whitespace-nowrap">
+                            <div className="flex flex-col items-center justify-center text-center">
                               <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.start_time ? formatDateIST(interview.start_time, "MMM dd, yyyy") : "N/A"}</span>
                               <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.start_time ? formatDateIST(interview.start_time, "hh:mm a") : ""}{interview.end_time ? ` - ${formatDateIST(interview.end_time, "hh:mm a")}` : ""}</span>
                             </div>
                           </TableCell>
-                          <TableCell className="px-3">
-                            <div className="flex flex-col max-w-[140px]">
+                          <TableCell className="w-[15%] px-2 py-3 text-center">
+                            <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
                               <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="mb-0.5 capitalize">{interview.mode}</span>
-                              <span className="truncate" title={interview.location} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.location}</span>
+                              <span className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.location} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.location || "-"}</span>
                             </div>
                           </TableCell>
-                          <TableCell className="px-3 max-w-[180px]">
-                            <div className="flex flex-col">
+                          <TableCell className="w-[16%] px-2 py-3 text-center">
+                            <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
                               {interview.interviewer_name ? (
-                                <span className="truncate" title={interview.interviewer_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.interviewer_name}</span>
+                                <span className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.interviewer_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.interviewer_name}</span>
                               ) : interview.panel_members && interview.panel_members.length > 0 ? (
-                                <span className="text-sm font-medium truncate" title={interview.panel_members.map(id => {
+                                <span className="text-sm font-medium w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.panel_members.map(id => {
                                   const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
                                   return emp ? emp.name : `ID: ${id}`;
                                 }).join(', ')}>
@@ -2166,37 +2184,39 @@ export default function HiringManagement() {
                               ) : (
                                 <span className="text-xs text-muted-foreground italic">Not assigned</span>
                               )}
-                              <span className="truncate" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.round_type}</span>
+                              <span className="truncate max-w-full" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.round_type}</span>
                             </div>
                           </TableCell>
-                          <TableCell className="px-3 whitespace-nowrap">
-                            <Select
-                              value={interview.status}
-                              onValueChange={(value) =>
-                                handleUpdateInterviewStatus(interview.interview_id, value)
-                              }
-                            >
-                              <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "13px", fontWeight: "bold" }} className={cn("w-[120px] h-8 capitalize border-2 border-[#000000]",
-                                interview.status === 'scheduled' && "text-blue-600 bg-blue-50 border-blue-200",
-                                interview.status === 'completed' && "text-emerald-600 bg-emerald-50 border-emerald-200",
-                                interview.status === 'cancelled' && "text-red-600 bg-red-50 border-red-200",
-                                interview.status === 'rescheduled' && "text-amber-600 bg-amber-50 border-amber-200",
-                                interview.status === 'no_show' && "text-slate-600 bg-slate-50 border-slate-200"
-                              )}>
-                                <SelectValue>
-                                  {interview.status === 'no_show' ? 'No Show' : interview.status}
-                                </SelectValue>
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="scheduled">Scheduled</SelectItem>
-                                <SelectItem value="completed">Completed</SelectItem>
-                                <SelectItem value="cancelled">Cancelled</SelectItem>
-                                <SelectItem value="rescheduled">Rescheduled</SelectItem>
-                                <SelectItem value="no_show">No Show</SelectItem>
-                              </SelectContent>
-                            </Select>
+                          <TableCell className="w-[13%] px-2 py-3 text-center">
+                            <div className="flex justify-center w-full min-w-0">
+                              <Select
+                                value={interview.status}
+                                onValueChange={(value) =>
+                                  handleUpdateInterviewStatus(interview.interview_id, value)
+                                }
+                              >
+                                <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "13px", fontWeight: "bold" }} className={cn("w-full max-w-[120px] h-8 capitalize border-2 border-[#000000]",
+                                  interview.status === 'scheduled' && "text-blue-600 bg-blue-50 border-blue-200",
+                                  interview.status === 'completed' && "text-emerald-600 bg-emerald-50 border-emerald-200",
+                                  interview.status === 'cancelled' && "text-red-600 bg-red-50 border-red-200",
+                                  interview.status === 'rescheduled' && "text-amber-600 bg-amber-50 border-amber-200",
+                                  interview.status === 'no_show' && "text-slate-600 bg-slate-50 border-slate-200"
+                                )}>
+                                  <SelectValue>
+                                    {interview.status === 'no_show' ? 'No Show' : interview.status}
+                                  </SelectValue>
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="scheduled">Scheduled</SelectItem>
+                                  <SelectItem value="completed">Completed</SelectItem>
+                                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                                  <SelectItem value="rescheduled">Rescheduled</SelectItem>
+                                  <SelectItem value="no_show">No Show</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
                           </TableCell>
-                          <TableCell className="px-3 text-center w-[124px] min-w-[124px] whitespace-nowrap">
+                          <TableCell className="w-[13%] px-2 py-3 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1">
                               <Button
                                 variant="ghost"

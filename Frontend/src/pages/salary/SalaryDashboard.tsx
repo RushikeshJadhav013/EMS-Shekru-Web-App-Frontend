@@ -25,7 +25,7 @@ import {
     SelectValue,
 } from "@/components/ui/select";
 import { Label } from '@/components/ui/label';
-import { Search, Plus, Eye, Edit, FileText, TrendingUp, Download, AlertCircle, DollarSign, RefreshCw, Users, Building2, Ban, CheckCircle2, IndianRupee, Award } from 'lucide-react';
+import { Search, Plus, Eye, Edit, FileText, TrendingUp, Download, AlertCircle, RefreshCw, Users, Building2, Ban, CheckCircle2, IndianRupee, Award } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { UserRole, SalaryStructure } from '@/types';
 import SalaryDetails from '@/pages/salary/SalaryDetails';
@@ -298,7 +298,7 @@ const SalaryDashboard = () => {
                     </div>
                 </div>
 
-                <div className="relative flex gap-3">
+                <div className="relative flex flex-wrap items-center gap-3">
                     {userRole === 'hr' && (
                         <Button
                             variant="outline"
@@ -307,7 +307,7 @@ const SalaryDashboard = () => {
                             className="rounded-xl px-6 h-12 transition-all active:scale-95"
                             style={{ color: '#FFFFFF', backgroundColor: '#2563EB', fontSize: '14px' }}
                         >
-                            <DollarSign className="h-4 w-4 mr-2" />
+                            <IndianRupee className="h-4 w-4 mr-2" />
                             My Salary
                         </Button>
                     )}
@@ -326,25 +326,25 @@ const SalaryDashboard = () => {
             </div>
 
             {/* Analytics Section */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
                 {[
                     {
                         title: t.salary?.totalSalary || 'Total Salary',
-                        value: `₹${stats.totalSalary.toLocaleString()}`,
+                        value: `₹${Math.round(stats.totalSalary).toLocaleString('en-IN')}`,
                         icon: IndianRupee,
                         iconColor: 'text-indigo-600',
                         iconBg: 'bg-indigo-100',
                     },
                     {
                         title: t.salary?.averageSalary || 'Average Salary',
-                        value: `₹${stats.averageSalary.toLocaleString()}`,
+                        value: `₹${Math.round(stats.averageSalary).toLocaleString('en-IN')}`,
                         icon: TrendingUp,
                         iconColor: 'text-emerald-600',
                         iconBg: 'bg-emerald-100',
                     },
                     {
                         title: t.salary?.highestSalary || 'Highest Salary',
-                        value: `₹${stats.highestSalary.toLocaleString()}`,
+                        value: `₹${Math.round(stats.highestSalary).toLocaleString('en-IN')}`,
                         icon: Award,
                         iconColor: 'text-amber-600',
                         iconBg: 'bg-amber-100',
@@ -369,18 +369,18 @@ const SalaryDashboard = () => {
             </div>
 
             <Card className="border-2 border-[#000000] shadow-md bg-white/50 backdrop-blur-sm dark:bg-gray-900/50">
-                <CardHeader className="pb-3">
-                    <div className="flex justify-between items-center">
-                        <div>
-                            <CardTitle className="font-bold mb-2" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Employee Salaries</CardTitle>
+                <CardHeader className="pb-4">
+                    <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+                        <div className="min-w-0">
+                            <CardTitle className="font-bold mb-1.5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Employee Salaries</CardTitle>
                             <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>View and manage salary structures for all employees</CardDescription>
                         </div>
-                        <div className="flex flex-wrap items-center gap-4">
-                            <div className="flex items-center gap-2">
-                                <div className="flex flex-col gap-2">
-                                    <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Department</Label>
+                        <div className="flex flex-wrap items-end gap-3">
+                            <div className="flex flex-wrap items-end gap-3">
+                                <div className="flex flex-col gap-1.5">
+                                    <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>Department</Label>
                                     <Select value={deptFilter} onValueChange={setDeptFilter}>
-                                        <SelectTrigger className="w-[180px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] transition-all duration-300 hover:shadow-md" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                                        <SelectTrigger className="w-[175px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] transition-all duration-300 hover:shadow-md" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
                                             <SelectValue placeholder="All Departments" />
                                         </SelectTrigger>
                                         <SelectContent side="bottom">
@@ -392,10 +392,10 @@ const SalaryDashboard = () => {
                                     </Select>
                                 </div>
 
-                                <div className="flex flex-col gap-2">
-                                    <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Role</Label>
+                                <div className="flex flex-col gap-1.5">
+                                    <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>Role</Label>
                                     <Select value={roleFilter} onValueChange={setRoleFilter}>
-                                        <SelectTrigger className="w-[160px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] transition-all duration-300 hover:shadow-md" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                                        <SelectTrigger className="w-[155px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] transition-all duration-300 hover:shadow-md" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
                                             <SelectValue placeholder="All Roles" />
                                         </SelectTrigger>
                                         <SelectContent side="bottom">
@@ -410,15 +410,15 @@ const SalaryDashboard = () => {
                                 </div>
                             </div>
 
-                            <div className="flex flex-col gap-2">
-                                <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Search</Label>
+                            <div className="flex flex-col gap-1.5">
+                                <Label className="uppercase font-bold ml-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>Search</Label>
                                 <div className="relative">
                                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                                     <Input
                                         placeholder="Name, ID, or Dept..."
                                         value={searchQuery}
                                         onChange={(e) => setSearchQuery(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                                        className="pl-9 w-[220px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] focus:ring-2 focus:ring-blue-500" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+                                        className="pl-9 w-full sm:w-[220px] h-10 bg-white dark:bg-gray-800 border-2 border-[#000000] focus:ring-2 focus:ring-blue-500" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
                                     />
                                 </div>
                             </div>
@@ -426,28 +426,28 @@ const SalaryDashboard = () => {
                     </div>
                 </CardHeader>
                 <CardContent>
-                    <div className="rounded-md border-2 border-[#000000] bg-white dark:bg-gray-800 overflow-hidden">
-                        <Table>
+                    <div className="rounded-md border-2 border-[#000000] bg-white dark:bg-gray-800 overflow-x-auto">
+                        <Table className="w-full min-w-[740px] lg:min-w-0 table-fixed">
                             <TableHeader className="bg-gray-50 dark:bg-gray-900/50">
                                 <TableRow>
-                                    <TableHead className="w-[100px] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMP ID</TableHead>
-                                    <TableHead className="font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE</TableHead>
-                                    <TableHead className="font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ROLE/DEPT</TableHead>
-                                    <TableHead className="text-right font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>MONTHLY GROSS</TableHead>
-                                    <TableHead className="text-right font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>IN-HAND PAY</TableHead>
-                                    <TableHead className="text-right font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                                    <TableHead className="w-[12%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMP ID</TableHead>
+                                    <TableHead className="w-[25%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE</TableHead>
+                                    <TableHead className="w-[18%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ROLE/DEPT</TableHead>
+                                    <TableHead className="w-[15%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>MONTHLY GROSS</TableHead>
+                                    <TableHead className="w-[15%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>IN-HAND PAY</TableHead>
+                                    <TableHead className="w-[15%] px-2.5 py-3 text-center font-bold uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ACTIONS</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
                                 {loading ? (
                                     [...Array(5)].map((_, i) => (
                                         <TableRow key={i}>
-                                            <TableCell><div className="h-4 w-12 bg-gray-200 rounded animate-pulse"></div></TableCell>
-                                            <TableCell><div className="h-4 w-32 bg-gray-200 rounded animate-pulse"></div></TableCell>
-                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse"></div></TableCell>
-                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse ml-auto"></div></TableCell>
-                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse ml-auto"></div></TableCell>
-                                            <TableCell><div className="h-8 w-24 bg-gray-200 rounded animate-pulse ml-auto"></div></TableCell>
+                                            <TableCell><div className="h-4 w-12 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
+                                            <TableCell><div className="h-4 w-32 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
+                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
+                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
+                                            <TableCell><div className="h-4 w-20 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
+                                            <TableCell><div className="h-8 w-24 bg-gray-200 rounded animate-pulse mx-auto"></div></TableCell>
                                         </TableRow>
                                     ))
                                 ) : filteredItems.length === 0 ? (
@@ -459,27 +459,27 @@ const SalaryDashboard = () => {
                                 ) : (
                                     paginatedItems.map((item) => (
                                         <TableRow key={item.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-                                            <TableCell className="font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.employee_id}</TableCell>
-                                            <TableCell>
-                                                <div className="flex flex-col">
-                                                    <span className="font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.name}</span>
-                                                    <span className="lowercase font-medium" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{item.email}</span>
+                                            <TableCell className="w-[12%] px-2.5 py-3 text-center font-bold break-words [overflow-wrap:anywhere]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.employee_id}</TableCell>
+                                            <TableCell className="w-[25%] px-2.5 py-3 text-center">
+                                                <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
+                                                    <span className="w-full min-w-0 font-bold break-words [overflow-wrap:anywhere] text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.name}</span>
+                                                    <span className="w-full min-w-0 lowercase font-medium break-words [overflow-wrap:anywhere] text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{item.email}</span>
                                                 </div>
                                             </TableCell>
-                                            <TableCell>
-                                                <div className="flex flex-col">
-                                                    <span className="capitalize font-semibold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.role?.replace('_', ' ')}</span>
-                                                    <span>{item.department || '-'}</span>
+                                            <TableCell className="w-[18%] px-2.5 py-3 text-center">
+                                                <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
+                                                    <span className="capitalize font-semibold text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.role?.replace('_', ' ')}</span>
+                                                    <span className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center">{item.department || '-'}</span>
                                                 </div>
                                             </TableCell>
-                                            <TableCell className="text-right font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                                                {item.salary ? `₹${Math.round(item.salary.monthlyCtc || 0).toLocaleString()}` : '-'}
+                                            <TableCell className="w-[15%] px-2.5 py-3 text-center font-bold whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                                                {item.salary ? `₹${Math.round(item.salary.monthlyCtc || 0).toLocaleString('en-IN')}` : '-'}
                                             </TableCell>
-                                            <TableCell className="text-right font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                                                {item.salary ? `₹${Math.round(item.salary.monthlyInHand || 0).toLocaleString()}` : '-'}
+                                            <TableCell className="w-[15%] px-2.5 py-3 text-center font-bold whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                                                {item.salary ? `₹${Math.round(item.salary.monthlyInHand || 0).toLocaleString('en-IN')}` : '-'}
                                             </TableCell>
-                                            <TableCell className="text-right pointer-events-auto">
-                                                <div className="flex justify-end gap-2">
+                                            <TableCell className="w-[15%] px-2.5 py-3 text-center pointer-events-auto">
+                                                <div className="flex items-center justify-center gap-1.5">
                                                     <Button
                                                         variant="outline"
                                                         size="sm"

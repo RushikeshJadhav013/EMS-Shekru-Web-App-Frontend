@@ -12,7 +12,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Pagination } from '@/components/ui/pagination';
 import { toast } from '@/hooks/use-toast';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Command,
   CommandEmpty,
@@ -63,6 +62,7 @@ interface EmployeeRecord extends User {
   gender?: 'male' | 'female' | 'other';
   employeeType?: 'contract' | 'permanent';
   countryCode?: string;
+  alternatePhone?: string;
   panCard?: string;
   aadharCard?: string;
   shift?: ShiftType;
@@ -71,6 +71,81 @@ interface EmployeeRecord extends User {
   companyId?: number;
   branchId?: number;
 }
+
+const ALTERNATE_PHONE_STORAGE_KEY = 'staffly_employee_alternate_phones';
+
+const getStoredAlternatePhoneMap = (): Record<string, string> => {
+  try {
+    const raw = localStorage.getItem(ALTERNATE_PHONE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveStoredAlternatePhone = (
+  userId?: string | number | null,
+  employeeId?: string | null,
+  alternatePhone?: string | null,
+) => {
+  try {
+    const map = getStoredAlternatePhoneMap();
+    const cleaned = (alternatePhone || '').trim();
+    const keys = [
+      userId !== undefined && userId !== null && String(userId).trim() ? `id:${String(userId).trim()}` : '',
+      employeeId && employeeId.trim() ? `emp:${employeeId.trim().toUpperCase()}` : '',
+    ].filter(Boolean);
+
+    keys.forEach((key) => {
+      if (cleaned) {
+        map[key] = cleaned;
+      } else {
+        delete map[key];
+      }
+    });
+    localStorage.setItem(ALTERNATE_PHONE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const getStoredAlternatePhone = (
+  userId?: string | number | null,
+  employeeId?: string | null,
+): string => {
+  const map = getStoredAlternatePhoneMap();
+  const idKey = userId !== undefined && userId !== null && String(userId).trim() ? `id:${String(userId).trim()}` : '';
+  const empKey = employeeId && employeeId.trim() ? `emp:${employeeId.trim().toUpperCase()}` : '';
+  return (idKey && map[idKey]) || (empKey && map[empKey]) || '';
+};
+
+const dedupeDepartments = (list: string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  list.forEach((raw) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(trimmed);
+    }
+  });
+  return result;
+};
+
+const hasDepartment = (list: string[], target: string): boolean => {
+  const normalizedTarget = (target || '').trim().toLowerCase();
+  if (!normalizedTarget) return false;
+  return list.some((item) => (item || '').trim().toLowerCase() === normalizedTarget);
+};
+
+const removeDepartment = (list: string[], target: string): string[] => {
+  const normalizedTarget = (target || '').trim().toLowerCase();
+  return list.filter((item) => (item || '').trim().toLowerCase() !== normalizedTarget);
+};
 
 const normalizeDateForInput = (raw: unknown): string => {
   if (raw === null || raw === undefined) return '';
@@ -184,6 +259,15 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   mapped.role = normalizeStringField(mapped.role);
   mapped.designation = normalizeStringField(mapped.designation);
   mapped.phone = normalizeStringField(mapped.phone);
+  const rawAlternatePhone = normalizeStringField(
+    mapped.alternatePhone ||
+    emp.alternate_phone ||
+    emp.alternate_phone_number ||
+    emp.alt_phone ||
+    emp.secondary_phone,
+  ).trim();
+  mapped.alternatePhone =
+    rawAlternatePhone || getStoredAlternatePhone(mapped.id, mapped.employeeId);
   mapped.address = normalizeStringField(mapped.address);
 
   // ✅ Fix photo URLs to include backend base URL
@@ -222,14 +306,16 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   if (resignationPassed) {
     finalStatus = 'ex-employee';
   } else if (rawActive !== undefined && rawActive !== null) {
-    const s = String(rawActive).toLowerCase().trim();
-    if (s === 'ex-employee' || s === 'ex_employee' || finalStatus === 'ex-employee' || emp.status === 'ex-employee') {
+    const s = String(rawActive).toLowerCase().trim().replace(/[\s_]+/g, '-');
+    if (s === 'ex-employee' || String(finalStatus).toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee' || String(emp.status || '').toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee') {
       finalStatus = 'ex-employee';
     } else if (s === 'true' || rawActive === true || s === 'active') {
       finalStatus = 'active';
     } else if (s === 'false' || rawActive === false || s === 'inactive') {
       finalStatus = 'inactive';
     }
+  } else if (String(finalStatus).toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee' || String(emp.status || '').toLowerCase().trim().replace(/[\s_]+/g, '-') === 'ex-employee') {
+    finalStatus = 'ex-employee';
   }
   mapped.status = finalStatus;
 
@@ -452,6 +538,32 @@ const isDuplicateErrorMessage = (message?: string) => {
   );
 };
 
+const normalizeAadharNumber = (value?: string | null): string =>
+  String(value || '').replace(/\D/g, '');
+
+const normalizePanNumber = (value?: string | null): string =>
+  String(value || '').trim().replace(/\s+/g, '').toUpperCase();
+
+const sanitizeSensitiveErrorText = (text: string): string =>
+  text
+    .replace(/\b\d{4}[-\s]?\d{4}[-\s]?\d{4}\b/g, 'XXXX-XXXX-XXXX')
+    .replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/gi, 'XXXXX0000X');
+
+const focusFormField = (focusId: string, scrollId: string = focusId) => {
+  window.requestAnimationFrame(() => {
+    const scrollTarget = document.getElementById(scrollId) || document.getElementById(focusId);
+    const focusTarget = document.getElementById(focusId) || scrollTarget;
+    scrollTarget?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusTarget && typeof focusTarget.focus === 'function') {
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch {
+        focusTarget.focus();
+      }
+    }
+  });
+};
+
 const formatDuplicateErrorMessage = (message: string, employeeId?: string, email?: string) => {
   if (isDuplicateErrorMessage(message)) {
     const identifiers = [
@@ -461,7 +573,7 @@ const formatDuplicateErrorMessage = (message: string, employeeId?: string, email
     const tag = identifiers.length ? ` (${identifiers.join(' / ')})` : '';
     return `Employee already exists${tag}.`;
   }
-  return message || 'Failed to create employee';
+  return sanitizeSensitiveErrorText(message || 'Failed to create employee');
 };
 
 /**
@@ -474,6 +586,14 @@ const formatDesignation = (value?: string | null): string | null => {
     return null;
   }
   return trimmed;
+};
+
+/**
+ * Returns true when an employee status represents an Ex Employee.
+ */
+const isExEmployeeStatus = (status?: string | null): boolean => {
+  const normalized = String(status || '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  return normalized === 'ex-employee';
 };
 
 /**
@@ -521,6 +641,7 @@ export default function EmployeeManagement() {
   const navigate = useNavigate();
   const { createChat } = useChat();
   const [employees, setEmployees] = useState<EmployeeRecord[]>([]);
+  const [allEmployees, setAllEmployees] = useState<EmployeeRecord[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState('all');
@@ -549,6 +670,7 @@ export default function EmployeeManagement() {
     role: 'employee',
     designation: '',
     phone: '',
+    alternatePhone: '',
     address: '',
     joiningDate: new Date().toISOString().split('T')[0],
     status: 'active',
@@ -590,10 +712,25 @@ export default function EmployeeManagement() {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
   const [nameError, setNameError] = useState<string>('');
+  const [employeeIdError, setEmployeeIdError] = useState<string>('');
+  const [roleError, setRoleError] = useState<string>('');
+  const [departmentError, setDepartmentError] = useState<string>('');
   const [phoneError, setPhoneError] = useState<string>('');
+  const [alternatePhoneError, setAlternatePhoneError] = useState<string>('');
   const [emailError, setEmailError] = useState<string>('');
   const [joiningDateError, setJoiningDateError] = useState<string>('');
   const [genderError, setGenderError] = useState<string>('');
+  const [designationError, setDesignationError] = useState<string>('');
+  const [shiftError, setShiftError] = useState<string>('');
+  const [employeeTypeError, setEmployeeTypeError] = useState<string>('');
+  const [addressErrors, setAddressErrors] = useState({
+    houseNo: '',
+    street: '',
+    area: '',
+    city: '',
+    pincode: '',
+    state: '',
+  });
   const [panCardError, setPanCardError] = useState<string>('');
   const [aadharCardError, setAadharCardError] = useState<string>('');
   const [panCardDuplicateError, setPanCardDuplicateError] = useState<string>('');
@@ -614,6 +751,34 @@ export default function EmployeeManagement() {
   const [isCreatingDepartment, setIsCreatingDepartment] = useState(false);
   const [deptSearchValue, setDeptSearchValue] = useState('');
   const [isDeptPopoverOpen, setIsDeptPopoverOpen] = useState(false);
+  const createDeptDropdownRef = useRef<HTMLDivElement | null>(null);
+  const editDeptDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isDeptPopoverOpen) return;
+
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node;
+      const inCreate = createDeptDropdownRef.current?.contains(target);
+      const inEdit = editDeptDropdownRef.current?.contains(target);
+      if (!inCreate && !inEdit) {
+        setIsDeptPopoverOpen(false);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDeptPopoverOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [isDeptPopoverOpen]);
   const [activeScopeError, setActiveScopeError] = useState(false);
   const [debugBranchId, setDebugBranchId] = useState(localStorage.getItem('branchId') || '');
   const [debugCompanyId, setDebugCompanyId] = useState(localStorage.getItem('companyId') || '');
@@ -626,6 +791,7 @@ export default function EmployeeManagement() {
     if (exists) {
       const existingName = departments.find(d => d.toLowerCase() === deptName.trim().toLowerCase());
       setFormData(prev => ({ ...prev, department: existingName }));
+      setDepartmentError('');
       setIsDeptPopoverOpen(false);
       setDeptSearchValue('');
       return existingName;
@@ -657,10 +823,9 @@ export default function EmployeeManagement() {
           ).sort()
         );
         setFormData(prev => ({ ...prev, department: cleanDeptName }));
+        setDepartmentError('');
         if (isHROrManager) {
-          setSelectedDepartments(prev =>
-            prev.includes(cleanDeptName) ? prev : [...prev, cleanDeptName]
-          );
+          setSelectedDepartments((prev) => dedupeDepartments([...prev, cleanDeptName]));
         }
         setIsDeptPopoverOpen(false);
         setDeptSearchValue('');
@@ -723,6 +888,38 @@ export default function EmployeeManagement() {
     };
   }, [searchQuery]);
 
+  const mergeUniqueEmployees = (lists: EmployeeRecord[][]): EmployeeRecord[] => {
+    const byKey = new Map<string, EmployeeRecord>();
+    lists.flat().forEach((emp) => {
+      if (!emp) return;
+      const key = emp.id ? `id:${String(emp.id)}` : `emp:${String(emp.employeeId || '').toUpperCase()}`;
+      if (!key || key === 'emp:') return;
+      byKey.set(key, emp);
+    });
+    return Array.from(byKey.values());
+  };
+
+  const knownEmployees = useMemo(
+    () => mergeUniqueEmployees([allEmployees, employees]),
+    [allEmployees, employees]
+  );
+
+  const loadAllEmployeesForValidation = async (): Promise<EmployeeRecord[]> => {
+    try {
+      const [allData, exData] = await Promise.all([
+        apiService.getEmployees({ is_active: 'all' }),
+        apiService.getEmployees({ is_active: 'ex-employee' }),
+      ]);
+      const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
+      const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData).filter(Boolean) : [];
+      const merged = mergeUniqueEmployees([mappedAll, mappedEx]);
+      setAllEmployees(merged);
+      return merged;
+    } catch {
+      return knownEmployees;
+    }
+  };
+
   const fetchStats = async () => {
     try {
       // Fetch 'all' status employees to calculate active and inactive
@@ -732,6 +929,7 @@ export default function EmployeeManagement() {
 
       const mappedAll = Array.isArray(allData) ? allData.map(mapEmployeeData).filter(Boolean) : [];
       const mappedEx = Array.isArray(exData) ? exData.map(mapEmployeeData).filter(Boolean) : [];
+      setAllEmployees(mergeUniqueEmployees([mappedAll, mappedEx]));
 
       // Exclude Admin users from the stats to align with the list view logic
       const filteredAll = mappedAll.filter((e: any) => e && e.role !== 'admin');
@@ -783,7 +981,10 @@ export default function EmployeeManagement() {
           role: role !== 'all' ? role : undefined,
         });
         const mappedData = Array.isArray(data) ? data.map(mapEmployeeData).filter(Boolean) : [];
-        setEmployees(mappedData);
+        const sanitizedData = status === 'all'
+          ? mappedData.filter(emp => emp && !isExEmployeeStatus(emp.status))
+          : mappedData;
+        setEmployees(sanitizedData);
       }
     } catch (error: any) {
       console.error('Failed to fetch employees:', error);
@@ -881,9 +1082,12 @@ export default function EmployeeManagement() {
       let matchesStatus = false;
       const statusStr = typeof emp.status === 'string' ? emp.status : normalizeStringField(emp.status);
       if (selectedStatus === 'all') {
-        matchesStatus = true;
+        // Ex Employees must only be shown when explicitly filtering by Ex Employee
+        matchesStatus = !isExEmployeeStatus(statusStr);
       } else if (selectedStatus === 'new-joinee') {
         matchesStatus = isCurrentMonthNewJoiner(emp);
+      } else if (selectedStatus === 'ex-employee') {
+        matchesStatus = isExEmployeeStatus(statusStr);
       } else {
         matchesStatus = Boolean(statusStr) && statusStr.toLowerCase() === selectedStatus.toLowerCase();
       }
@@ -960,7 +1164,11 @@ export default function EmployeeManagement() {
     return !error;
   };
 
-  const validateEmployeeId = (employeeId: string, isEdit: boolean = false) => {
+  const validateEmployeeId = (
+    employeeId: string,
+    isEdit: boolean = false,
+    employeeList: EmployeeRecord[] = knownEmployees
+  ) => {
     if (!employeeId) {
       return { valid: false, message: 'Employee ID is required' };
     }
@@ -968,8 +1176,8 @@ export default function EmployeeManagement() {
     // Force uppercase check
     const upperId = employeeId.toUpperCase();
 
-    // Check for duplicates in local state
-    const isDuplicate = employees.some(emp => {
+    // Check for duplicates across all known employees
+    const isDuplicate = employeeList.some(emp => {
       // If we are editing, ignore the employee being edited
       // Compare as strings to handle number/string type mismatches
       if (isEdit && selectedEmployee) {
@@ -1021,6 +1229,46 @@ export default function EmployeeManagement() {
     return '';
   };
 
+  const getDesignationValidationError = (designation: string): string => {
+    const trimmed = (designation || '').trim();
+    if (!trimmed) {
+      return 'Designation is required';
+    }
+    if (trimmed.length < 2) {
+      return 'Designation must be at least 2 characters';
+    }
+    return '';
+  };
+
+  const getAlternatePhoneValidationError = (
+    alternatePhone: string,
+    primaryPhoneDigits: string,
+    countryCode: string,
+  ): string => {
+    const digits = (alternatePhone || '').replace(/[^0-9]/g, '');
+    if (!digits) {
+      return '';
+    }
+
+    if (countryCode === '+91') {
+      if (digits.length !== 10) {
+        return 'Indian phone numbers must be exactly 10 digits';
+      }
+      const phoneRegex = /^[6789]\d{9}$/;
+      if (!phoneRegex.test(digits)) {
+        return 'Indian phone numbers must start with 6, 7, 8, or 9 and be exactly 10 digits';
+      }
+    } else if (digits.length > 15) {
+      return 'Phone number cannot exceed 15 digits';
+    }
+
+    if (primaryPhoneDigits && digits === primaryPhoneDigits) {
+      return 'Alternate Phone Number must be different from Phone';
+    }
+
+    return '';
+  };
+
   const validatePhoneNumber = (phone: string, countryCode: string) => {
     const error = getPhoneValidationError(phone, countryCode);
     setPhoneError(error);
@@ -1028,17 +1276,78 @@ export default function EmployeeManagement() {
   };
 
   const validatePanCard = (panCard: string) => {
-    if (!panCard) {
+    const normalized = normalizePanNumber(panCard);
+    if (!normalized) {
       setPanCardError('PAN Card is required');
       return false;
     }
     const panRegex = /^[A-Z]{5}[0-9]{4}[A-Z]{1}$/;
-    if (!panRegex.test(panCard)) {
+    if (!panRegex.test(normalized)) {
       setPanCardError('Please enter a valid PAN Card number (e.g., ABCDE1234F)');
       return false;
     }
     setPanCardError('');
     return true;
+  };
+
+  const getPanDuplicateValidationError = (
+    panCard: string,
+    employeeList: EmployeeRecord[] = knownEmployees,
+    excludeUserId?: string | number | null
+  ): string => {
+    const normalized = normalizePanNumber(panCard);
+    if (!normalized || !/^[A-Z]{5}[0-9]{4}[A-Z]{1}$/.test(normalized)) {
+      return '';
+    }
+    const hasDuplicate = employeeList.some((emp) => {
+      if (excludeUserId !== undefined && excludeUserId !== null && String(emp.id) === String(excludeUserId)) {
+        return false;
+      }
+      const existingPan = normalizePanNumber(emp.panCard);
+      return Boolean(existingPan) && existingPan === normalized;
+    });
+    return hasDuplicate ? 'This PAN number is already registered with another employee.' : '';
+  };
+
+  const getAadharDuplicateValidationError = (
+    aadharCard: string,
+    employeeList: EmployeeRecord[] = knownEmployees,
+    excludeUserId?: string | number | null
+  ): string => {
+    const normalized = normalizeAadharNumber(aadharCard);
+    if (normalized.length !== 12) {
+      return '';
+    }
+    const hasDuplicate = employeeList.some((emp) => {
+      if (excludeUserId !== undefined && excludeUserId !== null && String(emp.id) === String(excludeUserId)) {
+        return false;
+      }
+      const existingAadhar = normalizeAadharNumber(emp.aadharCard);
+      return existingAadhar.length === 12 && existingAadhar === normalized;
+    });
+    return hasDuplicate ? 'This Aadhaar number is already registered with another employee.' : '';
+  };
+
+  const getAddressFieldValidationError = (
+    field: 'houseNo' | 'street' | 'area' | 'city' | 'pincode' | 'state',
+    value: string
+  ): string => {
+    const trimmed = (value || '').trim();
+    const labels: Record<'houseNo' | 'street' | 'area' | 'city' | 'pincode' | 'state', string> = {
+      houseNo: 'House No. / Flat No.',
+      street: 'House Name / Building Name',
+      area: 'Area',
+      city: 'City',
+      pincode: 'Pincode',
+      state: 'State',
+    };
+    if (!trimmed) {
+      return `${labels[field]} is required`;
+    }
+    if (field === 'pincode' && !/^\d{6}$/.test(trimmed)) {
+      return 'Pincode must be 6 digits';
+    }
+    return '';
   };
 
   const MIN_JOINING_DATE = '1950-01-01';
@@ -1092,12 +1401,12 @@ export default function EmployeeManagement() {
   };
 
   const validateAadharCard = (aadharCard: string) => {
-    if (!aadharCard) {
+    const digits = normalizeAadharNumber(aadharCard);
+    if (!digits) {
       setAadharCardError('Aadhar Card is required');
       return false;
     }
-    const aadharRegex = /^\d{4}-\d{4}-\d{4}$/;
-    if (!aadharRegex.test(aadharCard)) {
+    if (digits.length !== 12) {
       setAadharCardError('Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)');
       return false;
     }
@@ -1114,13 +1423,17 @@ export default function EmployeeManagement() {
     }
   };
 
-  const handlePhoneInput = (value: string, countryCode: string) => {
+  const handlePhoneInput = (
+    value: string,
+    countryCode: string,
+    setError: React.Dispatch<React.SetStateAction<string>> = setPhoneError,
+  ) => {
     const digits = value.replace(/[^0-9]/g, '');
     if (countryCode === '+91' && digits.length > 10) {
-      setPhoneError('Indian phone numbers must be exactly 10 digits');
+      setError('Indian phone numbers must be exactly 10 digits');
       return formatPhoneNumber(digits.slice(0, 10), countryCode);
     } else if (digits.length > 15) {
-      setPhoneError('Phone number cannot exceed 15 digits');
+      setError('Phone number cannot exceed 15 digits');
       return formatPhoneNumber(digits.slice(0, 15), countryCode);
     }
     return formatPhoneNumber(digits, countryCode);
@@ -1186,102 +1499,128 @@ export default function EmployeeManagement() {
     // Clear any previous duplicate errors
     setPanCardDuplicateError('');
     setAadharCardDuplicateError('');
-    setGenderError('');
+
+    const employeeDirectory =
+      allEmployees.length > 0 ? knownEmployees : await loadAllEmployeesForValidation();
 
     // Run field validations so inline required messages display together on submit
+    const employeeIdValidation = validateEmployeeId(formData.employeeId || '', false, employeeDirectory);
+    const employeeIdValidationError = employeeIdValidation.valid ? '' : employeeIdValidation.message;
+    setEmployeeIdError(employeeIdValidationError);
+
     const isNameValid = validateName(formData.name || '');
+    const nameValidationError = isNameValid ? '' : 'Name is required';
+
     const emailValidationError = getEmailValidationError(formData.email || '');
     setEmailError(emailValidationError);
+
+    const roleValidationError = formData.role ? '' : 'Role is required';
+    setRoleError(roleValidationError);
+
+    // Validate required department based on role
+    const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
+    const departmentValidationError =
+      formData.role === 'hr'
+        ? ''
+        : formData.role === 'manager'
+          ? (selectedDepartments.length > 0 ? '' : 'Please select at least one department')
+          : (formData.department?.trim() ? '' : 'Department is required');
+    setDepartmentError(departmentValidationError);
+
+    const designationValidationError = getDesignationValidationError(formData.designation || '');
+    setDesignationError(designationValidationError);
+
+    const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
+    setJoiningDateError(joiningDateValidationError);
+
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
     setPhoneError(phoneValidationError);
-    const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
-    setJoiningDateError(joiningDateValidationError);
-    const isPanValid = validatePanCard(formData.panCard || '');
-    const isAadharValid = validateAadharCard(formData.aadharCard || '');
-    if (!formData.gender) {
-      setGenderError('Gender is required');
-    }
 
-    // Validate required fields based on role
-    const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-    // For HR, department is now optional (SR requirement)
-    const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
+    const alternatePhoneDigits = formData.alternatePhone?.replace(/[^0-9]/g, '') || '';
+    const alternatePhoneValidationError = getAlternatePhoneValidationError(
+      alternatePhoneDigits,
+      phoneDigits,
+      formData.countryCode || '+91',
+    );
+    setAlternatePhoneError(alternatePhoneValidationError);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift || !formData.employeeType || !formData.gender) {
-      toast({
-        title: 'Error',
-        description: formData.role === 'manager'
-          ? 'Please fill in all required fields and select at least one department'
-          : 'Please fill in all required fields',
-        variant: 'destructive'
-      });
-      return;
-    }
+    const nextAddressErrors = {
+      houseNo: getAddressFieldValidationError('houseNo', addressFields.houseNo),
+      street: getAddressFieldValidationError('street', addressFields.street),
+      area: getAddressFieldValidationError('area', addressFields.area),
+      city: getAddressFieldValidationError('city', addressFields.city),
+      pincode: getAddressFieldValidationError('pincode', addressFields.pincode),
+      state: getAddressFieldValidationError('state', addressFields.state),
+    };
+    setAddressErrors(nextAddressErrors);
 
-    if (joiningDateValidationError) {
-      document.getElementById('create-joiningDate')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      document.getElementById('create-joiningDate')?.focus();
+    const normalizedPan = normalizePanNumber(formData.panCard);
+    const isPanValid = validatePanCard(normalizedPan);
+    const panFormatError = !normalizedPan
+      ? 'PAN Card is required'
+      : !isPanValid
+        ? 'Please enter a valid PAN Card number (e.g., ABCDE1234F)'
+        : '';
+    const panDupError = panFormatError
+      ? ''
+      : getPanDuplicateValidationError(normalizedPan, employeeDirectory);
+    setPanCardDuplicateError(panDupError);
+
+    const formattedAadhar = formatAadharInput(formData.aadharCard || '');
+    const isAadharValid = validateAadharCard(formattedAadhar);
+    const aadharFormatError = !normalizeAadharNumber(formattedAadhar)
+      ? 'Aadhar Card is required'
+      : !isAadharValid
+        ? 'Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)'
+        : '';
+    const aadharDupError = aadharFormatError
+      ? ''
+      : getAadharDuplicateValidationError(formattedAadhar, employeeDirectory);
+    setAadharCardDuplicateError(aadharDupError);
+
+    const shiftValidationError = formData.shift ? '' : 'Shift is required';
+    setShiftError(shiftValidationError);
+
+    const genderValidationError = formData.gender ? '' : 'Gender is required';
+    setGenderError(genderValidationError);
+
+    const employeeTypeValidationError = formData.employeeType ? '' : 'Employee Type is required';
+    setEmployeeTypeError(employeeTypeValidationError);
+
+    const orderedValidationErrors: Array<{ focusId: string; scrollId?: string; message: string }> = [
+      { focusId: 'create-employeeId', message: employeeIdValidationError },
+      { focusId: 'create-name', message: nameValidationError },
+      { focusId: 'create-email', message: emailValidationError },
+      { focusId: 'create-role', message: roleValidationError },
+      {
+        focusId: formData.role === 'manager' ? 'create-assigned-departments' : 'create-department',
+        message: departmentValidationError,
+      },
+      { focusId: 'create-designation', message: designationValidationError },
+      { focusId: 'create-joiningDate', message: joiningDateValidationError },
+      { focusId: 'create-phone', message: phoneValidationError },
+      { focusId: 'create-alternatePhone', message: alternatePhoneValidationError },
+      { focusId: 'create-houseNo', message: nextAddressErrors.houseNo },
+      { focusId: 'create-street', message: nextAddressErrors.street },
+      { focusId: 'create-area', message: nextAddressErrors.area },
+      { focusId: 'create-city', message: nextAddressErrors.city },
+      { focusId: 'create-pincode', message: nextAddressErrors.pincode },
+      { focusId: 'create-state', message: nextAddressErrors.state },
+      { focusId: 'create-panCard', message: panFormatError || panDupError },
+      { focusId: 'create-aadharCard', message: aadharFormatError || aadharDupError },
+      { focusId: 'create-shift', message: shiftValidationError },
+      { focusId: 'create-male', scrollId: 'create-gender', message: genderValidationError },
+      { focusId: 'create-employeeType', message: employeeTypeValidationError },
+    ];
+
+    const firstInvalidField = orderedValidationErrors.find((entry) => Boolean(entry.message));
+    if (firstInvalidField) {
+      focusFormField(firstInvalidField.focusId, firstInvalidField.scrollId);
       toast({
         title: 'Validation Error',
-        description: joiningDateValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    // Validate Employee ID format
-    const employeeIdValidation = validateEmployeeId(formData.employeeId);
-    if (!employeeIdValidation.valid) {
-      toast({
-        title: 'Error',
-        description: employeeIdValidation.message,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (emailValidationError) {
-      toast({
-        title: 'Error',
-        description: emailValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (joiningDateValidationError) {
-      toast({
-        title: 'Error',
-        description: joiningDateValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (phoneValidationError) {
-      toast({
-        title: 'Error',
-        description: phoneValidationError,
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (!isPanValid) {
-      toast({
-        title: 'Error',
-        description: panCardError || 'Please enter a valid PAN Card number (e.g., ABCDE1234F)',
-        variant: 'destructive'
-      });
-      return;
-    }
-
-    if (!isAadharValid) {
-      toast({
-        title: 'Error',
-        description: aadharCardError || 'Please enter a valid Aadhar Card number (e.g., 1234-5678-9012)',
-        variant: 'destructive'
+        description: firstInvalidField.message,
+        variant: 'destructive',
       });
       return;
     }
@@ -1289,32 +1628,38 @@ export default function EmployeeManagement() {
     setIsCreating(true);
     try {
       // Handle department assignment based on role
-      const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-      const departmentValue = isHROrManager ? selectedDepartments.join(',') : formData.department;
+      const departmentValue = isHROrManager
+        ? dedupeDepartments(selectedDepartments).join(',')
+        : formData.department;
 
       // Combine address fields
       const fullAddress = [
-        addressFields.houseNo,
-        addressFields.street,
-        addressFields.area,
-        addressFields.city,
-        addressFields.pincode,
-        addressFields.state
+        addressFields.houseNo.trim(),
+        addressFields.street.trim(),
+        addressFields.area.trim(),
+        addressFields.city.trim(),
+        addressFields.pincode.trim(),
+        addressFields.state.trim()
       ].filter(Boolean).join(', ');
 
+      const trimmedDesignation = (formData.designation || '').trim();
+      const formattedAlternatePhone = alternatePhoneDigits
+        ? (formData.countryCode === '+91' ? alternatePhoneDigits : `${formData.countryCode}-${alternatePhoneDigits}`)
+        : '';
       const employeeData: EmployeeData = {
         name: formData.name,
         email: formData.email,
         employee_id: formData.employeeId,
         department: departmentValue,
-        designation: formData.designation,
+        designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
+        alternate_phone: formattedAlternatePhone || undefined,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
         resignation_date: formData.resignationDate || null,
-        pan_card: formData.panCard,
-        aadhar_card: formData.aadharCard,
+        pan_card: normalizedPan,
+        aadhar_card: formattedAadhar,
         shift_type: formData.shift,
         employee_type: formData.employeeType,
         company: formData.company,
@@ -1327,7 +1672,12 @@ export default function EmployeeManagement() {
 
       const newEmployee = await apiService.createEmployee(employeeData);
       const mappedNewEmployee = mapEmployeeData(newEmployee);
+      saveStoredAlternatePhone(mappedNewEmployee.id, formData.employeeId, formattedAlternatePhone);
+      if (formattedAlternatePhone && !mappedNewEmployee.alternatePhone) {
+        mappedNewEmployee.alternatePhone = formattedAlternatePhone;
+      }
       setEmployees([...employees, mappedNewEmployee]);
+      setAllEmployees((prev) => mergeUniqueEmployees([prev, [mappedNewEmployee]]));
       setIsCreateDialogOpen(false);
       resetForm();
       fetchEmployees();
@@ -1337,17 +1687,17 @@ export default function EmployeeManagement() {
         description: 'Employee created successfully'
       });
     } catch (error) {
-      console.error('Failed to create employee:', error);
       const rawMessage = error instanceof Error ? error.message : 'Failed to create employee. Please try again.';
-      const detail = typeof rawMessage === 'object' ? JSON.stringify(rawMessage) : String(rawMessage);
+      const detail = sanitizeSensitiveErrorText(typeof rawMessage === 'object' ? JSON.stringify(rawMessage) : String(rawMessage));
+      console.error('Failed to create employee:', detail);
 
       // Try to handle specific validation errors first
-      const isSpecificError = handleApiValidationError(detail);
+      const isSpecificError = handleApiValidationError(detail, 'create');
 
       if (isSpecificError) {
         toast({
           title: 'Validation Error',
-          description: 'Please check the form for errors and correct them.',
+          description: 'Please check the highlighted field for errors and correct it.',
           variant: 'destructive'
         });
       } else {
@@ -1381,8 +1731,17 @@ export default function EmployeeManagement() {
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
     setPhoneError(phoneValidationError);
+    const alternatePhoneDigits = formData.alternatePhone?.replace(/[^0-9]/g, '') || '';
+    const alternatePhoneValidationError = getAlternatePhoneValidationError(
+      alternatePhoneDigits,
+      phoneDigits,
+      formData.countryCode || '+91',
+    );
+    setAlternatePhoneError(alternatePhoneValidationError);
     const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
     setJoiningDateError(joiningDateValidationError);
+    const designationValidationError = getDesignationValidationError(formData.designation || '');
+    setDesignationError(designationValidationError);
     const isPanValid = validatePanCard(formData.panCard || '');
     const isAadharValid = validateAadharCard(formData.aadharCard || '');
 
@@ -1391,7 +1750,7 @@ export default function EmployeeManagement() {
     // For HR, department is now optional
     const departmentValid = formData.role === 'hr' ? true : (formData.role === 'manager' ? selectedDepartments.length > 0 : formData.department);
 
-    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
+    if (!isNameValid || !formData.email?.trim() || !formData.employeeId || !departmentValid || !formData.designation?.trim() || !phoneDigits || !formData.panCard || !formData.aadharCard || !formData.shift) {
       toast({
         title: 'Error',
         description: formData.role === 'manager'
@@ -1451,6 +1810,28 @@ export default function EmployeeManagement() {
       return;
     }
 
+    if (alternatePhoneValidationError) {
+      document.getElementById('edit-alternatePhone')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('edit-alternatePhone')?.focus();
+      toast({
+        title: 'Error',
+        description: alternatePhoneValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    if (designationValidationError) {
+      document.getElementById('edit-designation')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById('edit-designation')?.focus();
+      toast({
+        title: 'Validation Error',
+        description: designationValidationError,
+        variant: 'destructive'
+      });
+      return;
+    }
+
     if (!isPanValid) {
       toast({
         title: 'Error',
@@ -1493,7 +1874,9 @@ export default function EmployeeManagement() {
 
       // Handle department assignment based on role
       const isHROrManager = formData.role === 'hr' || formData.role === 'manager';
-      const departmentValue = isHROrManager ? selectedDepartments.join(',') : formData.department;
+      const departmentValue = isHROrManager
+        ? dedupeDepartments(selectedDepartments).join(',')
+        : formData.department;
 
       // Combine address fields
       const fullAddress = [
@@ -1505,13 +1888,18 @@ export default function EmployeeManagement() {
         addressFields.state
       ].filter(Boolean).join(', ');
 
+      const trimmedDesignation = (formData.designation || '').trim();
+      const formattedAlternatePhone = alternatePhoneDigits
+        ? (formData.countryCode === '+91' ? alternatePhoneDigits : `${formData.countryCode}-${alternatePhoneDigits}`)
+        : '';
       const employeeData: EmployeeData = {
         name: formData.name,
         email: formData.email,
         employee_id: formData.employeeId,
         department: departmentValue,
-        designation: formData.designation,
+        designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
+        alternate_phone: formattedAlternatePhone || undefined,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
@@ -1534,10 +1922,12 @@ export default function EmployeeManagement() {
 
       // Call API with user_id instead of employee_id
       const updatedEmployee = await apiService.updateEmployee(userIdToUpdate, employeeData);
+      saveStoredAlternatePhone(userIdToUpdate, formData.employeeId, formattedAlternatePhone);
       const mappedUpdatedBase = mapEmployeeData(updatedEmployee);
       const mappedUpdated: EmployeeRecord = {
         ...mappedUpdatedBase,
         joiningDate: mappedUpdatedBase.joiningDate || normalizeDateForInput(formData.joiningDate),
+        alternatePhone: formattedAlternatePhone || mappedUpdatedBase.alternatePhone || '',
       };
 
       // Update the employee in the list using the id field
@@ -2050,34 +2440,71 @@ export default function EmployeeManagement() {
   };
 
   const clearValidationErrors = () => {
+    setEmployeeIdError('');
     setNameError('');
+    setRoleError('');
+    setDepartmentError('');
     setPhoneError('');
+    setAlternatePhoneError('');
     setEmailError('');
     setJoiningDateError('');
     setGenderError('');
+    setDesignationError('');
+    setShiftError('');
+    setEmployeeTypeError('');
+    setAddressErrors({
+      houseNo: '',
+      street: '',
+      area: '',
+      city: '',
+      pincode: '',
+      state: '',
+    });
     setPanCardError('');
     setAadharCardError('');
     setPanCardDuplicateError('');
     setAadharCardDuplicateError('');
   };
 
-  const handleApiValidationError = (errorMessage: string) => {
+  const handleApiValidationError = (errorMessage: string, mode: 'create' | 'edit' = 'edit') => {
     // Clear previous errors
     clearValidationErrors();
+    const lower = errorMessage.toLowerCase();
+    const idPrefix = mode === 'create' ? 'create' : 'edit';
+    const hasDuplicateCue =
+      lower.includes('already') ||
+      lower.includes('duplicate') ||
+      lower.includes('exist') ||
+      lower.includes('registered') ||
+      lower.includes('unique');
 
-    // Check for specific validation errors and set them under the appropriate fields
-    if (errorMessage.toLowerCase().includes('phone number already exists')) {
+    if (hasDuplicateCue && (lower.includes('aadhar') || lower.includes('aadhaar'))) {
+      setAadharCardDuplicateError('This Aadhaar number is already registered with another employee.');
+      if (mode === 'create') focusFormField(`${idPrefix}-aadharCard`);
+      return true;
+    }
+
+    if (hasDuplicateCue && (/\bpan\b/.test(lower) || lower.includes('pan_card') || lower.includes('pan card'))) {
+      setPanCardDuplicateError('This PAN number is already registered with another employee.');
+      if (mode === 'create') focusFormField(`${idPrefix}-panCard`);
+      return true;
+    }
+
+    if (hasDuplicateCue && lower.includes('phone')) {
       setPhoneError('Phone number already exists. Please enter a unique phone number.');
+      if (mode === 'create') focusFormField(`${idPrefix}-phone`);
       return true;
     }
 
-    if (errorMessage.toLowerCase().includes('pan card already exists')) {
-      setPanCardDuplicateError('PAN Card already exists. Please use a different PAN Card.');
+    if (hasDuplicateCue && lower.includes('email')) {
+      setEmailError('Email already exists. Please enter a unique email address.');
+      if (mode === 'create') focusFormField(`${idPrefix}-email`);
       return true;
     }
 
-    if (errorMessage.toLowerCase().includes('aadhar card already exists')) {
-      setAadharCardDuplicateError('Aadhar Card already exists. Please use a different Aadhar Card.');
+    if (hasDuplicateCue && (lower.includes('employee_id') || lower.includes('employee id'))) {
+      setEmployeeIdError('Employee ID already exists. Please choose a unique ID.');
+      if (mode === 'create') focusFormField(`${idPrefix}-employeeId`);
       return true;
     }
 
@@ -2093,6 +2520,7 @@ export default function EmployeeManagement() {
       role: 'employee',
       designation: '',
       phone: '',
+      alternatePhone: '',
       address: '',
       joiningDate: getLocalTodayString(),
       status: 'active',
@@ -2126,6 +2554,7 @@ export default function EmployeeManagement() {
   const openCreateDialog = () => {
     resetForm();
     setIsCreateDialogOpen(true);
+    void loadAllEmployeesForValidation();
   };
 
   const openEditDialog = async (employee: EmployeeRecord) => {
@@ -2200,10 +2629,33 @@ export default function EmployeeManagement() {
         phone = rawPhone;
       }
 
+      const rawAlternatePhone = String(
+        data['alternatePhone'] ??
+        data['alternate_phone'] ??
+        data['alternate_phone_number'] ??
+        data['alt_phone'] ??
+        data['secondary_phone'] ??
+        getStoredAlternatePhone(id, employeeId),
+      );
+      const alternatePhone = rawAlternatePhone
+        ? formatPhoneNumber(rawAlternatePhone.replace(/^\+\d{1,3}[-\s]?/, '').replace(/[^0-9]/g, ''), countryCode)
+        : '';
+
       const isTargetActuallyHR = role.toLowerCase() === 'hr';
       const isHROrManager = role.toLowerCase() === 'hr' || role.toLowerCase() === 'manager';
       const departmentList = isHROrManager && department
-        ? department.split(',').map(d => d.trim()).filter(d => isTargetActuallyHR || d.toLowerCase() !== 'hr')
+        ? dedupeDepartments(
+          department
+            .split(',')
+            .map((d) => {
+              const trimmed = d.trim();
+              return (
+                departments.find((existing) => existing.toLowerCase() === trimmed.toLowerCase()) ||
+                trimmed
+              );
+            })
+            .filter((d) => isTargetActuallyHR || d.toLowerCase() !== 'hr'),
+        )
         : [];
       const addressParts = address.split(',').map(part => part.trim());
       const parsedAddress = {
@@ -2236,6 +2688,7 @@ export default function EmployeeManagement() {
         branches,
         countryCode,
         phone: formatPhoneNumber(phone.replace(/[^0-9]/g, ''), countryCode),
+        alternatePhone,
         photoUrl
       });
 
@@ -2637,26 +3090,35 @@ export default function EmployeeManagement() {
                   </Button>
                 </>
               )}
-              <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
+              <Dialog
+                open={isCreateDialogOpen}
+                onOpenChange={(open) => {
+                  setIsCreateDialogOpen(open);
+                  if (!open) {
+                    setIsDeptPopoverOpen(false);
+                    setDeptSearchValue('');
+                  }
+                }}
+              >
                 <DialogTrigger asChild>
                   <Button onClick={openCreateDialog} className="gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md">
                     <Plus className="h-4 w-4" />
                     Add User
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="w-[95vw] max-w-[500px] max-h-[90vh] border-2 border-[#000000] shadow-2xl flex flex-col">
-                  <DialogHeader className="w-full p-0 m-0 border-b-2 border-gray-500 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950 rounded-t-xl flex-shrink-0">
+                <DialogContent className="w-[95vw] max-w-[500px] max-h-[90vh] border-2 border-[#000000] shadow-2xl flex flex-col overflow-hidden p-0 gap-0">
+                  <DialogHeader className="w-full p-0 m-0 !pr-14 border-b-2 border-gray-500 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950 dark:to-indigo-950 rounded-t-xl flex-shrink-0">
                     <div className="flex items-center gap-3 translate-y-0 translate-x-0">
-                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg">
+                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shrink-0">
                         <Plus className="h-6 w-6 text-white" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <DialogTitle className="text-2xl font-bold">Create New Employee</DialogTitle>
                         <DialogDescription className="mt-1">Fill in the required fields marked with *</DialogDescription>
                       </div>
                     </div>
                   </DialogHeader>
-                  <div className="space-y-4 overflow-y-auto flex-1 px-6 py-4" onKeyDown={handleKeyDown}>
+                  <div className="space-y-4 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 !px-6 !py-4" onKeyDown={handleKeyDown}>
                     <div className="flex flex-col items-center gap-3">
                       <div
                         className="relative w-28 h-28 cursor-pointer group"
@@ -2702,7 +3164,7 @@ export default function EmployeeManagement() {
                       </p>
                     </div>
                     <div>
-                      <Label htmlFor="create-employeeId">Employee ID * <span className="text-xs text-gray-500">(Uppercase & Numbers only)</span></Label>
+                      <Label htmlFor="create-employeeId">Employee ID <span className="text-red-500">*</span> <span className="text-xs text-gray-500">(Uppercase & Numbers only)</span></Label>
                       <Input
                         id="create-employeeId"
                         value={formData.employeeId || ''}
@@ -2710,20 +3172,24 @@ export default function EmployeeManagement() {
                           // Convert to uppercase and remove all non-alphanumeric characters
                           const value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
                           setFormData((prev) => ({ ...prev, employeeId: value }));
+                          const result = validateEmployeeId(value, false);
+                          setEmployeeIdError(result.valid ? '' : result.message);
+                        }}
+                        onBlur={() => {
+                          const result = validateEmployeeId(formData.employeeId || '', false);
+                          setEmployeeIdError(result.valid ? '' : result.message);
                         }}
                         required
-                        className="mt-1"
+                        aria-invalid={Boolean(employeeIdError)}
+                        className={`mt-1 ${employeeIdError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., EMP001"
                       />
-                      {formData.employeeId && !/[A-Z]/.test(formData.employeeId) && (
-                        <p className="text-red-500 text-sm mt-1">Employee ID must contain at least one letter</p>
-                      )}
-                      {formData.employeeId && !/[0-9]/.test(formData.employeeId) && (
-                        <p className="text-red-500 text-sm mt-1">Employee ID must contain at least one number</p>
+                      {employeeIdError && (
+                        <p className="text-red-500 text-sm mt-1">{employeeIdError}</p>
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-name">Name *</Label>
+                      <Label htmlFor="create-name">Name <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-name"
                         value={formData.name || ''}
@@ -2735,7 +3201,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateName(formData.name || '')}
                         required
-                        className={`mt-1 ${nameError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(nameError)}
+                        className={`mt-1 ${nameError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., John Doe"
                       />
                       {nameError && (
@@ -2743,7 +3210,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-email">Email *</Label>
+                      <Label htmlFor="create-email">Email <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-email"
                         type="email"
@@ -2755,7 +3222,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateEmail(formData.email || '')}
                         required
-                        className={`mt-1 ${emailError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(emailError)}
+                        className={`mt-1 ${emailError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder='e.g., xyz@gmail.com'
                       />
                       {emailError && (
@@ -2763,7 +3231,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-role">Role *</Label>
+                      <Label htmlFor="create-role">Role <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.role || 'employee'}
                         onValueChange={(value) => {
@@ -2799,17 +3267,32 @@ export default function EmployeeManagement() {
                             currentDept = currentSelectedDepts[0];
                           }
 
+                          const dedupedDepts = dedupeDepartments(currentSelectedDepts);
                           // Update states
-                          setSelectedDepartments(currentSelectedDepts);
+                          setSelectedDepartments(dedupedDepts);
                           setFormData(prev => ({
                             ...prev,
                             role: roleValue,
                             designation: newDesignation,
                             department: currentDept
                           }));
+                          setRoleError('');
+                          if (designationError && newDesignation) {
+                            setDesignationError(getDesignationValidationError(newDesignation));
+                          }
+                          if (roleValue === 'hr' || (roleValue === 'manager' ? dedupedDepts.length > 0 : Boolean(currentDept.trim()))) {
+                            setDepartmentError('');
+                          }
                         }}
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger
+                          id="create-role"
+                          aria-invalid={Boolean(roleError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            roleError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           {formData.role ? (
                             <span>
                               {formData.role === 'admin' && 'Admin'}
@@ -2834,88 +3317,106 @@ export default function EmployeeManagement() {
                           <SelectItem value="employee">Employee</SelectItem>
                         </SelectContent>
                       </Select>
+                      {roleError && (
+                        <p className="text-red-500 text-sm mt-1">{roleError}</p>
+                      )}
                     </div>
 
                     {/* Single Department Selection / Create Department */}
-                    <div>
-                      <Label htmlFor="create-department">
-                        {isHROrManager ? "Primary Department (Optional)" : "Department *"}
+                    <div className="min-w-0 space-y-1.5">
+                      <Label htmlFor="create-department" className="block">
+                        {isHROrManager ? "Primary Department (Optional)" : <>Department <span className="text-red-500">*</span></>}
                       </Label>
-                      <Popover open={isDeptPopoverOpen} onOpenChange={setIsDeptPopoverOpen}>
-                        <PopoverTrigger asChild>
-                          <Button
-                            variant="outline"
-                            role="combobox"
-                            aria-expanded={isDeptPopoverOpen}
-                            className="w-full justify-between mt-1 h-10 px-3 font-normal"
-                            disabled={isCreatingDepartment}
-                          >
+                      <div ref={createDeptDropdownRef} className="relative w-full min-w-0">
+                        <Button
+                          id="create-department"
+                          type="button"
+                          variant="outline"
+                          role="combobox"
+                          aria-expanded={isDeptPopoverOpen}
+                          aria-invalid={!isHROrManager && Boolean(departmentError)}
+                          onClick={() => setIsDeptPopoverOpen((prev) => !prev)}
+                          className={cn(
+                            "w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden",
+                            !isHROrManager && departmentError && "border-red-500 focus-visible:ring-red-500"
+                          )}
+                          disabled={isCreatingDepartment}
+                        >
+                          <span className="truncate flex-1 min-w-0 text-left">
                             {formData.department
                               ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
                               : "Select or type department"}
-                            {isCreatingDepartment ? (
-                              <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
-                            ) : (
-                              <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                            )}
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-[400px] p-0" align="start">
-                          <Command>
-                            <CommandInput
-                              placeholder="Search department..."
-                              value={deptSearchValue}
-                              onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                            />
-                            <CommandList className="max-h-[300px]">
-                              {deptSearchValue.trim().length > 0 &&
-                                !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
-                                (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
-                                  <CommandGroup heading="New Department">
+                          </span>
+                          {isCreatingDepartment ? (
+                            <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
+                          ) : (
+                            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                          )}
+                        </Button>
+                        {isDeptPopoverOpen && (
+                          <div className="absolute left-0 right-0 top-full mt-1 z-30 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-popover text-popover-foreground shadow-lg overflow-hidden">
+                            <Command className="w-full min-w-0">
+                              <CommandInput
+                                placeholder="Search department..."
+                                value={deptSearchValue}
+                                onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
+                              />
+                              <CommandList className="max-h-[220px] overflow-y-auto overflow-x-hidden">
+                                {deptSearchValue.trim().length > 0 &&
+                                  !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
+                                  (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
+                                    <CommandGroup heading="New Department">
+                                      <CommandItem
+                                        value={deptSearchValue}
+                                        onSelect={() => handleCreateDepartment(deptSearchValue)}
+                                        className="cursor-pointer text-blue-600 font-medium w-full min-w-0"
+                                      >
+                                        <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                        <span className="truncate flex-1 min-w-0 block">
+                                          Create "{deptSearchValue}"
+                                        </span>
+                                      </CommandItem>
+                                    </CommandGroup>
+                                  )}
+                                <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
+                                  {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
+                                </CommandEmpty>
+                                <CommandGroup heading="Existing Departments">
+                                  {visibleDepartments.map((dept) => (
                                     <CommandItem
-                                      value={deptSearchValue}
-                                      onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                      className="cursor-pointer text-blue-600 font-medium"
+                                      key={dept}
+                                      value={dept}
+                                      onSelect={() => {
+                                        setFormData((prev) => ({ ...prev, department: dept }));
+                                        setDepartmentError('');
+                                        if (isHROrManager) {
+                                          setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                        }
+                                        setIsDeptPopoverOpen(false);
+                                        setDeptSearchValue('');
+                                      }}
+                                      className="cursor-pointer w-full min-w-0"
                                     >
-                                      <Plus className="mr-2 h-4 w-4" />
-                                      Create "{deptSearchValue}"
+                                      <Check
+                                        className={cn(
+                                          "mr-2 h-4 w-4 shrink-0",
+                                          formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
+                                        )}
+                                      />
+                                      <span className="truncate flex-1 min-w-0 block">
+                                        {dept}
+                                      </span>
                                     </CommandItem>
-                                  </CommandGroup>
-                                )}
-                              <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
-                                {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
-                              </CommandEmpty>
-                              <CommandGroup heading="Existing Departments">
-                                {visibleDepartments.map((dept) => (
-                                  <CommandItem
-                                    key={dept}
-                                    value={dept}
-                                    onSelect={(currentValue) => {
-                                      setFormData((prev) => ({ ...prev, department: currentValue }));
-                                      if (isHROrManager) {
-                                        setSelectedDepartments((prev) =>
-                                          prev.includes(currentValue) ? prev : [...prev, currentValue]
-                                        );
-                                      }
-                                      setIsDeptPopoverOpen(false);
-                                      setDeptSearchValue('');
-                                    }}
-                                    className="cursor-pointer"
-                                  >
-                                    <Check
-                                      className={cn(
-                                        "mr-2 h-4 w-4",
-                                        formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
-                                      )}
-                                    />
-                                    {dept}
-                                  </CommandItem>
-                                ))}
-                              </CommandGroup>
-                            </CommandList>
-                          </Command>
-                        </PopoverContent>
-                      </Popover>
+                                  ))}
+                                </CommandGroup>
+                              </CommandList>
+                            </Command>
+                          </div>
+                        )}
+                      </div>
+                      {!isHROrManager && departmentError && (
+                        <p className="text-red-500 text-sm mt-1">{departmentError}</p>
+                      )}
                       {departments.length === 0 && (
                         <p className="text-sm text-amber-600 mt-1">
                           ⚠️ No departments available. Please go to Department Management to create departments first.
@@ -2925,69 +3426,111 @@ export default function EmployeeManagement() {
 
                     {/* Multiple Department Selection for Manager or HR */}
                     {isHROrManager && (
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <Label>Assigned Departments {isManager && '*'}</Label>
-                          {departments.length > 0 && (
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label>Assigned Departments {isManager && <span className="text-red-500">*</span>}</Label>
+                          {visibleDepartments.length > 0 && (
                             <button
                               type="button"
                               onClick={() => {
-                                if (selectedDepartments.length === departments.length) {
+                                const allSelected = visibleDepartments.every((d) =>
+                                  hasDepartment(selectedDepartments, d),
+                                );
+                                if (allSelected) {
                                   setSelectedDepartments([]);
+                                  if (isManager) {
+                                    setDepartmentError('Please select at least one department');
+                                  }
                                 } else {
-                                  setSelectedDepartments([...departments]);
+                                  setSelectedDepartments(dedupeDepartments(visibleDepartments));
+                                  setDepartmentError('');
                                 }
                               }}
-                              className="text-xs text-blue-600 hover:text-blue-800 font-medium"
+                              className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
                             >
-                              {selectedDepartments.length === departments.length ? 'Deselect All' : 'Select All'}
+                              {visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                                ? 'Deselect All'
+                                : 'Select All'}
                             </button>
                           )}
                         </div>
-                        <div className="mt-2 space-y-2 max-h-32 overflow-y-auto border rounded-md p-2">
+                        <div
+                          id="create-assigned-departments"
+                          tabIndex={-1}
+                          className={cn(
+                            "mt-2 space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950",
+                            isManager && departmentError && "border-red-500"
+                          )}
+                        >
                           {visibleDepartments.length === 0 ? (
                             <p className="text-sm text-muted-foreground">No departments available</p>
                           ) : (
                             visibleDepartments.map((dept) => (
-                              <div key={dept} className="flex items-center space-x-2">
+                              <div key={dept} className="flex items-start space-x-2 w-full min-w-0">
                                 <input
                                   type="checkbox"
                                   id={`dept-${dept}`}
-                                  checked={selectedDepartments.includes(dept)}
+                                  checked={hasDepartment(selectedDepartments, dept)}
                                   onChange={(e) => {
                                     if (e.target.checked) {
-                                      setSelectedDepartments([...selectedDepartments, dept]);
+                                      setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                      setDepartmentError('');
                                     } else {
-                                      setSelectedDepartments(selectedDepartments.filter(d => d !== dept));
+                                      setSelectedDepartments((prev) => {
+                                        const next = removeDepartment(prev, dept);
+                                        if (isManager && next.length === 0) {
+                                          setDepartmentError('Please select at least one department');
+                                        }
+                                        return next;
+                                      });
                                     }
                                   }}
-                                  className="rounded border-gray-300"
+                                  className="mt-1 rounded border-gray-300 shrink-0"
                                 />
-                                <Label htmlFor={`dept-${dept}`} className="text-sm font-normal">
+                                <Label htmlFor={`dept-${dept}`} className="flex-1 min-w-0 text-sm font-normal leading-snug break-words [overflow-wrap:anywhere] cursor-pointer">
                                   {dept}
                                 </Label>
                               </div>
                             ))
                           )}
                         </div>
+                        {isManager && departmentError && (
+                          <p className="text-red-500 text-sm mt-1">{departmentError}</p>
+                        )}
                         {selectedDepartments.length > 0 && (
-                          <p className="text-sm text-muted-foreground mt-1">
-                            Selected: {selectedDepartments.length === departments.length ? 'All Departments' : selectedDepartments.join(', ')}
+                          <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
+                            Selected:{' '}
+                            {visibleDepartments.length > 0 &&
+                              visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                              ? 'All Departments'
+                              : dedupeDepartments(selectedDepartments).join(', ')}
                           </p>
                         )}
                       </div>
                     )}
 
-                    {/* Designation Field - Always show now */}
+                    {/* Designation Field - Mandatory */}
                     <div>
-                      <Label htmlFor="create-designation">Designation</Label>
+                      <Label htmlFor="create-designation">
+                        Designation <span className="text-red-500">*</span>
+                      </Label>
                       <Input
                         id="create-designation"
                         value={formData.designation || ''}
-                        onChange={(e) => setFormData((prev) => ({ ...prev, designation: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                        className="mt-1"
-                        placeholder='e.g.,Software Engineer'
+                        onChange={(e) => {
+                          const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                          setFormData((prev) => ({ ...prev, designation: value }));
+                          setDesignationError(getDesignationValidationError(value));
+                        }}
+                        onBlur={() => setDesignationError(getDesignationValidationError(formData.designation || ''))}
+                        required
+                        aria-invalid={Boolean(designationError)}
+                        className={`mt-1 ${designationError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                        placeholder="e.g., Software Engineer"
                       />
+                      {designationError && (
+                        <p className="text-red-500 text-sm mt-1">{designationError}</p>
+                      )}
                     </div>
 
 
@@ -3006,7 +3549,8 @@ export default function EmployeeManagement() {
                         }}
                         onBlur={() => validateJoiningDate(formData.joiningDate || '')}
                         required
-                        className={`mt-1 ${joiningDateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(joiningDateError)}
+                        className={`mt-1 ${joiningDateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                       />
                       {joiningDateError && (
                         <p className="text-red-500 text-sm mt-1">{joiningDateError}</p>
@@ -3021,104 +3565,210 @@ export default function EmployeeManagement() {
                         onChange={(e) => {
                           const phone = handlePhoneInput(e.target.value, formData.countryCode || '+91');
                           setFormData((prev) => ({ ...prev, phone }));
-                          validatePhoneNumber(phone.replace(/[^0-9]/g, ''), formData.countryCode || '+91');
+                          const primaryDigits = phone.replace(/[^0-9]/g, '');
+                          validatePhoneNumber(primaryDigits, formData.countryCode || '+91');
+                          if (formData.alternatePhone) {
+                            setAlternatePhoneError(
+                              getAlternatePhoneValidationError(
+                                formData.alternatePhone.replace(/[^0-9]/g, ''),
+                                primaryDigits,
+                                formData.countryCode || '+91',
+                              ),
+                            );
+                          }
                         }}
                         onBlur={() => validatePhoneNumber((formData.phone || '').replace(/[^0-9]/g, ''), formData.countryCode || '+91')}
                         required
-                        className={`mt-1 ${phoneError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(phoneError)}
+                        className={`mt-1 ${phoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder='e.g., 9876543210'
                       />
                       {phoneError && (
                         <p className="text-red-500 text-sm mt-1">{phoneError}</p>
                       )}
                     </div>
-                    <div className="space-y-3">
+                    <div>
+                      <Label htmlFor="create-alternatePhone">Alternate Phone Number</Label>
+                      <Input
+                        id="create-alternatePhone"
+                        value={formData.alternatePhone || ''}
+                        onChange={(e) => {
+                          const altPhone = handlePhoneInput(e.target.value, formData.countryCode || '+91', setAlternatePhoneError);
+                          setFormData((prev) => ({ ...prev, alternatePhone: altPhone }));
+                          const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                          setAlternatePhoneError(
+                            getAlternatePhoneValidationError(
+                              altPhone.replace(/[^0-9]/g, ''),
+                              primaryDigits,
+                              formData.countryCode || '+91',
+                            ),
+                          );
+                        }}
+                        onBlur={() => {
+                          const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                          setAlternatePhoneError(
+                            getAlternatePhoneValidationError(
+                              (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
+                              primaryDigits,
+                              formData.countryCode || '+91',
+                            ),
+                          );
+                        }}
+                        aria-invalid={Boolean(alternatePhoneError)}
+                        className={`mt-1 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                        placeholder="e.g., 9876543211"
+                      />
+                      {alternatePhoneError && (
+                        <p className="text-red-500 text-sm mt-1">{alternatePhoneError}</p>
+                      )}
+                    </div>
+                    <div className="space-y-2 min-w-0">
                       <Label>Address <span className="text-red-500">*</span></Label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <Label htmlFor="create-houseNo" className="text-xs">House No. / Flat No.</Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-start">
+                        <div className="min-w-0">
+                          <Label htmlFor="create-houseNo" className="text-xs block">House No. / Flat No. <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-houseNo"
                             value={addressFields.houseNo || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, houseNo: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, houseNo: value }));
+                              setAddressErrors((prev) => ({ ...prev, houseNo: getAddressFieldValidationError('houseNo', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, houseNo: getAddressFieldValidationError('houseNo', addressFields.houseNo) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.houseNo)}
+                            className={`mt-1 text-sm w-full ${addressErrors.houseNo ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., 123"
                           />
+                          {addressErrors.houseNo && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.houseNo}</p>
+                          )}
                         </div>
-                        <div>
-                          <Label htmlFor="create-street" className="text-xs">House Name / Building Name</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-street" className="text-xs block">House Name / Building Name <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-street"
                             value={addressFields.street || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, street: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, street: value }));
+                              setAddressErrors((prev) => ({ ...prev, street: getAddressFieldValidationError('street', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, street: getAddressFieldValidationError('street', addressFields.street) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.street)}
+                            className={`mt-1 text-sm w-full ${addressErrors.street ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Galaxy Tower"
                           />
+                          {addressErrors.street && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.street}</p>
+                          )}
                         </div>
-                        <div>
-                          <Label htmlFor="create-area" className="text-xs">Area</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-area" className="text-xs block">Area <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-area"
                             value={addressFields.area || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, area: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, area: value }));
+                              setAddressErrors((prev) => ({ ...prev, area: getAddressFieldValidationError('area', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, area: getAddressFieldValidationError('area', addressFields.area) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.area)}
+                            className={`mt-1 text-sm w-full ${addressErrors.area ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Downtown"
                           />
+                          {addressErrors.area && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.area}</p>
+                          )}
                         </div>
-                        <div>
-                          <Label htmlFor="create-city" className="text-xs">City</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-city" className="text-xs block">City <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-city"
                             value={addressFields.city || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, city: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, city: value }));
+                              setAddressErrors((prev) => ({ ...prev, city: getAddressFieldValidationError('city', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, city: getAddressFieldValidationError('city', addressFields.city) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.city)}
+                            className={`mt-1 text-sm w-full ${addressErrors.city ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Mumbai"
                           />
+                          {addressErrors.city && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.city}</p>
+                          )}
                         </div>
-                        <div>
-                          <Label htmlFor="create-pincode" className="text-xs">Pincode</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-pincode" className="text-xs block">Pincode <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-pincode"
                             value={addressFields.pincode || ''}
                             onChange={(e) => {
                               const value = e.target.value.replace(/[^0-9]/g, '').slice(0, 6);
                               setAddressFields((prev) => ({ ...prev, pincode: value }));
+                              setAddressErrors((prev) => ({ ...prev, pincode: getAddressFieldValidationError('pincode', value) }));
                             }}
-                            className="mt-1 text-sm"
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, pincode: getAddressFieldValidationError('pincode', addressFields.pincode) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.pincode)}
+                            className={`mt-1 text-sm w-full ${addressErrors.pincode ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., 400001"
                             maxLength={6}
                           />
+                          {addressErrors.pincode && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.pincode}</p>
+                          )}
                         </div>
-                        <div>
-                          <Label htmlFor="create-state" className="text-xs">State</Label>
+                        <div className="min-w-0">
+                          <Label htmlFor="create-state" className="text-xs block">State <span className="text-red-500">*</span></Label>
                           <Input
                             id="create-state"
                             value={addressFields.state || ''}
-                            onChange={(e) => setAddressFields((prev) => ({ ...prev, state: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') }))}
-                            className="mt-1 text-sm"
+                            onChange={(e) => {
+                              const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                              setAddressFields((prev) => ({ ...prev, state: value }));
+                              setAddressErrors((prev) => ({ ...prev, state: getAddressFieldValidationError('state', value) }));
+                            }}
+                            onBlur={() => setAddressErrors((prev) => ({ ...prev, state: getAddressFieldValidationError('state', addressFields.state) }))}
+                            required
+                            aria-invalid={Boolean(addressErrors.state)}
+                            className={`mt-1 text-sm w-full ${addressErrors.state ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                             placeholder="e.g., Maharashtra"
                           />
+                          {addressErrors.state && (
+                            <p className="text-red-500 text-xs mt-1">{addressErrors.state}</p>
+                          )}
                         </div>
                       </div>
                     </div>
                     <div>
-                      <Label htmlFor="create-panCard">PAN Card *</Label>
+                      <Label htmlFor="create-panCard">PAN Card <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-panCard"
                         value={formData.panCard || ''}
                         onChange={(e) => {
-                          // Limit to maximum 10 characters
-                          const panCard = e.target.value.toUpperCase().slice(0, 10);
+                          // Strip spaces, force uppercase, and limit to 10 characters
+                          const panCard = e.target.value.replace(/\s+/g, '').toUpperCase().slice(0, 10);
                           setFormData((prev) => ({ ...prev, panCard }));
-                          validatePanCard(panCard);
-                          // Clear duplicate error when user starts typing
-                          if (panCardDuplicateError) {
-                            setPanCardDuplicateError('');
-                          }
+                          const isFormatValid = validatePanCard(panCard);
+                          setPanCardDuplicateError(isFormatValid ? getPanDuplicateValidationError(panCard) : '');
+                        }}
+                        onBlur={() => {
+                          const normalized = normalizePanNumber(formData.panCard);
+                          const isFormatValid = validatePanCard(normalized);
+                          setPanCardDuplicateError(isFormatValid ? getPanDuplicateValidationError(normalized) : '');
                         }}
                         required
                         maxLength={10}
-                        className={`mt-1 ${panCardError || panCardDuplicateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(panCardError || panCardDuplicateError)}
+                        className={`mt-1 ${panCardError || panCardDuplicateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., ABCDE1234F"
                       />
                       {panCardError && (
@@ -3129,21 +3779,24 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-aadharCard">Aadhar Card *</Label>
+                      <Label htmlFor="create-aadharCard">Aadhar Card <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-aadharCard"
                         value={formData.aadharCard || ''}
                         onChange={(e) => {
                           const formatted = formatAadharInput(e.target.value);
                           setFormData((prev) => ({ ...prev, aadharCard: formatted }));
-                          validateAadharCard(formatted);
-                          // Clear duplicate error when user starts typing
-                          if (aadharCardDuplicateError) {
-                            setAadharCardDuplicateError('');
-                          }
+                          const isFormatValid = validateAadharCard(formatted);
+                          setAadharCardDuplicateError(isFormatValid ? getAadharDuplicateValidationError(formatted) : '');
+                        }}
+                        onBlur={() => {
+                          const formatted = formatAadharInput(formData.aadharCard || '');
+                          const isFormatValid = validateAadharCard(formatted);
+                          setAadharCardDuplicateError(isFormatValid ? getAadharDuplicateValidationError(formatted) : '');
                         }}
                         required
-                        className={`mt-1 ${aadharCardError || aadharCardDuplicateError ? 'border-red-500' : ''}`}
+                        aria-invalid={Boolean(aadharCardError || aadharCardDuplicateError)}
+                        className={`mt-1 ${aadharCardError || aadharCardDuplicateError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., 1234-5678-9012"
                       />
                       {aadharCardError && (
@@ -3155,14 +3808,22 @@ export default function EmployeeManagement() {
                     </div>
 
                     <div>
-                      <Label htmlFor="create-shift">Shift *</Label>
+                      <Label htmlFor="create-shift">Shift <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.shift || ''}
-                        onValueChange={(value) =>
-                          setFormData((prev) => ({ ...prev, shift: value as ShiftType }))
-                        }
+                        onValueChange={(value) => {
+                          setFormData((prev) => ({ ...prev, shift: value as ShiftType }));
+                          setShiftError('');
+                        }}
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger
+                          id="create-shift"
+                          aria-invalid={Boolean(shiftError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            shiftError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           <SelectValue placeholder="Select Shift" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3173,8 +3834,11 @@ export default function EmployeeManagement() {
                           ))}
                         </SelectContent>
                       </Select>
+                      {shiftError && (
+                        <p className="text-red-500 text-sm mt-1">{shiftError}</p>
+                      )}
                     </div>
-                    <div>
+                    <div id="create-gender" tabIndex={-1}>
                       <Label>Gender <span className="text-red-500">*</span></Label>
                       <RadioGroup
                         value={formData.gender || ''}
@@ -3205,9 +3869,19 @@ export default function EmployeeManagement() {
                       <Label htmlFor="create-employeeType">Employee Type <span className="text-red-500">*</span></Label>
                       <Select
                         value={formData.employeeType || ''}
-                        onValueChange={(value) => setFormData((prev) => ({ ...prev, employeeType: value as 'contract' | 'permanent' }))}
+                        onValueChange={(value) => {
+                          setFormData((prev) => ({ ...prev, employeeType: value as 'contract' | 'permanent' }));
+                          setEmployeeTypeError('');
+                        }}
                       >
-                        <SelectTrigger className="mt-1">
+                        <SelectTrigger
+                          id="create-employeeType"
+                          aria-invalid={Boolean(employeeTypeError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            employeeTypeError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
                           <SelectValue placeholder="Select Employee Type" />
                         </SelectTrigger>
                         <SelectContent>
@@ -3218,9 +3892,12 @@ export default function EmployeeManagement() {
                           )}
                         </SelectContent>
                       </Select>
+                      {employeeTypeError && (
+                        <p className="text-red-500 text-sm mt-1">{employeeTypeError}</p>
+                      )}
                     </div>
                   </div>
-                  <DialogFooter className="dialog-footer flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-3 !px-6 !pb-6 pt-2">
+                  <DialogFooter className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end sm:gap-3 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80 !px-6 !pt-3 !pb-5">
                     <Button variant="outline" onClick={() => setIsCreateDialogOpen(false)} className="border-gray-300 text-gray-700 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800 font-medium">
                       Cancel
                     </Button>
@@ -3278,15 +3955,15 @@ export default function EmployeeManagement() {
                   {departments
                     .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
                     .map((dept) => {
-                    const cleanDept = dept.trim();
-                    return (
-                      <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
-                        <div className="flex items-center gap-2">
-                          {cleanDept}
-                        </div>
-                      </SelectItem>
-                    );
-                  })}
+                      const cleanDept = dept.trim();
+                      return (
+                        <SelectItem key={cleanDept} value={cleanDept} className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
+                          <div className="flex items-center gap-2">
+                            {cleanDept}
+                          </div>
+                        </SelectItem>
+                      );
+                    })}
                 </SelectContent>
               </Select>
             </div>
@@ -3351,6 +4028,9 @@ export default function EmployeeManagement() {
                   </SelectItem>
                   <SelectItem value="inactive" className="cursor-pointer hover:bg-red-50 dark:hover:bg-red-950 transition-colors">
                     Inactive
+                  </SelectItem>
+                  <SelectItem value="ex-employee" className="cursor-pointer hover:bg-orange-50 dark:hover:bg-orange-950 transition-colors">
+                    Ex Employee
                   </SelectItem>
                   <SelectItem value="new-joinee" className="cursor-pointer hover:bg-pink-50 dark:hover:bg-pink-950 transition-colors">
                     New Joinee
@@ -3436,134 +4116,134 @@ export default function EmployeeManagement() {
                         : deptStr;
 
                     return (
-                    <TableRow key={rowKey} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
-                      <TableCell className="w-[44px] min-w-[44px] px-2 text-center align-middle">
-                        <div className="flex items-center justify-center">
-                          <input
-                            type="checkbox"
-                            className="rounded border-gray-400 cursor-pointer h-4 w-4"
-                            checked={selectedEmployeeIds.includes(employee.employeeId)}
-                            onChange={(ev) => {
-                              if (ev.target.checked) {
-                                setSelectedEmployeeIds(prev => [...prev, employee.employeeId]);
-                              } else {
-                                setSelectedEmployeeIds(prev => prev.filter(id => id !== employee.employeeId));
-                              }
-                            }}
-                          />
-                        </div>
-                      </TableCell>
-                      <TableCell className="w-[64px] min-w-[64px] px-2 text-center align-middle">
-                        <Avatar className="h-9 w-9 sm:h-10 sm:w-10 mx-auto border-2 border-blue-200 dark:border-blue-800">
-                          <AvatarImage src={employee.photoUrl} alt={nameStr} />
-                          <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{getEmployeeInitials(nameStr) || '-'}</AvatarFallback>
-                        </Avatar>
-                      </TableCell>
-                      <TableCell className="min-w-[96px] max-w-[125px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="max-w-[110px] mx-auto truncate text-center text-black dark:text-white" title={employee.employeeId}>
-                          {employee.employeeId || '-'}
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[125px] max-w-[165px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="flex items-center justify-center min-w-0">
-                          <button
-                            onClick={() => openViewDialog(employee)}
-                            className="inline-flex items-center justify-center gap-1.5 max-w-[150px] min-w-0 mx-auto hover:text-blue-600 dark:hover:text-blue-400 hover:underline text-center font-medium group text-black dark:text-white"
-                            title={`${nameStr || 'Employee'} — Click to view employee details`}
+                      <TableRow key={rowKey} className={`hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors border-b ${selectedEmployeeIds.includes(employee.employeeId) ? 'bg-blue-50/60 dark:bg-blue-950/20' : ''}`}>
+                        <TableCell className="w-[44px] min-w-[44px] px-2 text-center align-middle">
+                          <div className="flex items-center justify-center">
+                            <input
+                              type="checkbox"
+                              className="rounded border-gray-400 cursor-pointer h-4 w-4"
+                              checked={selectedEmployeeIds.includes(employee.employeeId)}
+                              onChange={(ev) => {
+                                if (ev.target.checked) {
+                                  setSelectedEmployeeIds(prev => [...prev, employee.employeeId]);
+                                } else {
+                                  setSelectedEmployeeIds(prev => prev.filter(id => id !== employee.employeeId));
+                                }
+                              }}
+                            />
+                          </div>
+                        </TableCell>
+                        <TableCell className="w-[64px] min-w-[64px] px-2 text-center align-middle">
+                          <Avatar className="h-9 w-9 sm:h-10 sm:w-10 mx-auto border-2 border-blue-200 dark:border-blue-800">
+                            <AvatarImage src={employee.photoUrl} alt={nameStr} />
+                            <AvatarFallback className="bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-semibold">{getEmployeeInitials(nameStr) || '-'}</AvatarFallback>
+                          </Avatar>
+                        </TableCell>
+                        <TableCell className="min-w-[96px] max-w-[125px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="max-w-[110px] mx-auto truncate text-center text-black dark:text-white" title={employee.employeeId}>
+                            {employee.employeeId || '-'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[125px] max-w-[165px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="flex items-center justify-center min-w-0">
+                            <button
+                              onClick={() => openViewDialog(employee)}
+                              className="inline-flex items-center justify-center gap-1.5 max-w-[150px] min-w-0 mx-auto hover:text-blue-600 dark:hover:text-blue-400 hover:underline text-center font-medium group text-black dark:text-white"
+                              title={`${nameStr || 'Employee'} — Click to view employee details`}
+                            >
+                              <span className="break-words line-clamp-2 min-w-0">{nameStr || '-'}</span>
+                              <Eye className="h-3.5 w-3.5 shrink-0 text-gray-400 hidden group-hover:inline-block" />
+                            </button>
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[145px] max-w-[195px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <div className="max-w-[180px] mx-auto truncate text-center text-black dark:text-white" title={employee.email}>
+                            {employee.email || '-'}
+                          </div>
+                        </TableCell>
+                        <TableCell className="min-w-[110px] max-w-[155px] px-2.5 text-center align-middle">
+                          <span
+                            className="block max-w-[140px] mx-auto text-center [overflow-wrap:anywhere] text-[13px] text-black dark:text-white"
+                            style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
+                            title={departmentDisplay}
                           >
-                            <span className="break-words line-clamp-2 min-w-0">{nameStr || '-'}</span>
-                            <Eye className="h-3.5 w-3.5 shrink-0 text-gray-400 hidden group-hover:inline-block" />
-                          </button>
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[145px] max-w-[195px] px-2.5 text-center align-middle" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                        <div className="max-w-[180px] mx-auto truncate text-center text-black dark:text-white" title={employee.email}>
-                          {employee.email || '-'}
-                        </div>
-                      </TableCell>
-                      <TableCell className="min-w-[110px] max-w-[155px] px-2.5 text-center align-middle">
-                        <span
-                          className="block max-w-[140px] mx-auto text-center [overflow-wrap:anywhere] text-[13px] text-black dark:text-white"
-                          style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
-                          title={departmentDisplay}
-                        >
-                          {departmentDisplay}
-                        </span>
-                      </TableCell>
-                      <TableCell className="min-w-[145px] max-w-[185px] px-2.5 text-center align-middle">
-                        {(() => {
-                          const normalizedRole = getInternalRole(roleStr);
-                          const color = ROLE_COLOR_MAP[normalizedRole] || ROLE_COLOR_MAP.employee;
-                          const roleDisplay = roleStr
-                            ? roleStr.charAt(0).toUpperCase() + roleStr.slice(1).replace('_', ' ')
-                            : '-';
-                          const designationDisplay = formatDesignation(employee.designation);
+                            {departmentDisplay}
+                          </span>
+                        </TableCell>
+                        <TableCell className="min-w-[145px] max-w-[185px] px-2.5 text-center align-middle">
+                          {(() => {
+                            const normalizedRole = getInternalRole(roleStr);
+                            const color = ROLE_COLOR_MAP[normalizedRole] || ROLE_COLOR_MAP.employee;
+                            const roleDisplay = roleStr
+                              ? roleStr.charAt(0).toUpperCase() + roleStr.slice(1).replace('_', ' ')
+                              : '-';
+                            const designationDisplay = formatDesignation(employee.designation);
 
-                          return (
-                            <div className="flex flex-col items-center justify-center text-center gap-0.5 max-w-[170px] mx-auto min-w-0">
-                              <span
-                                className="truncate max-w-full leading-tight"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color, fontSize: "12px", fontWeight: "bold" }}
-                                title={roleDisplay}
-                              >
-                                {roleDisplay}
-                              </span>
-                              {designationDisplay && (
+                            return (
+                              <div className="flex flex-col items-center justify-center text-center gap-0.5 max-w-[170px] mx-auto min-w-0">
                                 <span
-                                  className="text-[12px] font-medium text-slate-600 dark:text-slate-400 leading-snug break-words text-center max-w-full"
-                                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
-                                  title={designationDisplay}
+                                  className="truncate max-w-full leading-tight"
+                                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color, fontSize: "12px", fontWeight: "bold" }}
+                                  title={roleDisplay}
                                 >
-                                  {designationDisplay}
+                                  {roleDisplay}
                                 </span>
-                              )}
-                            </div>
-                          );
-                        })()}
-                      </TableCell>
-                      <TableCell className="min-w-[82px] px-2.5 text-center align-middle whitespace-nowrap">
-                        <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: statusStr === 'active' ? "#10B981" : statusStr === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
-                          {statusStr ? (statusStr === 'ex-employee' ? 'Ex-Employee' : statusStr.charAt(0).toUpperCase() + statusStr.slice(1)) : '-'}
-                        </span>
-                      </TableCell>
-                      <TableCell className="w-[116px] min-w-[116px] px-2.5 text-center align-middle whitespace-nowrap">
-                        <div className="flex items-center justify-center gap-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openViewDialog(employee)}
-                            disabled={isDeleting === employee.employeeId}
-                            className="h-8 w-8 p-0 hover:bg-blue-100 hover:text-blue-600 dark:hover:bg-blue-900 transition-all hover:scale-110 rounded-lg"
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => openEditDialog(employee)}
-                            disabled={isDeleting === employee.employeeId}
-                            className="h-8 w-8 p-0 hover:bg-amber-100 hover:text-amber-600 dark:hover:bg-amber-900 transition-all hover:scale-110 rounded-lg"
-                          >
-                            <Edit className="h-4 w-4" />
-                          </Button>
+                                {designationDisplay && (
+                                  <span
+                                    className="text-[12px] font-medium text-slate-600 dark:text-slate-400 leading-snug break-words text-center max-w-full"
+                                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}
+                                    title={designationDisplay}
+                                  >
+                                    {designationDisplay}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </TableCell>
+                        <TableCell className="min-w-[82px] px-2.5 text-center align-middle whitespace-nowrap">
+                          <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: statusStr === 'active' ? "#10B981" : statusStr === 'ex-employee' ? "#F97316" : "#EF4444", fontSize: "12px", fontWeight: "bold" }}>
+                            {statusStr ? (statusStr === 'ex-employee' ? 'Ex-Employee' : statusStr.charAt(0).toUpperCase() + statusStr.slice(1)) : '-'}
+                          </span>
+                        </TableCell>
+                        <TableCell className="w-[116px] min-w-[116px] px-2.5 text-center align-middle whitespace-nowrap">
+                          <div className="flex items-center justify-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openViewDialog(employee)}
+                              disabled={isDeleting === employee.employeeId}
+                              className="h-8 w-8 p-0 hover:bg-blue-100 hover:text-blue-600 dark:hover:bg-blue-900 transition-all hover:scale-110 rounded-lg"
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openEditDialog(employee)}
+                              disabled={isDeleting === employee.employeeId}
+                              className="h-8 w-8 p-0 hover:bg-amber-100 hover:text-amber-600 dark:hover:bg-amber-900 transition-all hover:scale-110 rounded-lg"
+                            >
+                              <Edit className="h-4 w-4" />
+                            </Button>
 
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => handleToggleStatus(employee.employeeId)}
-                            disabled={isDeleting === employee.employeeId}
-                            className={`h-8 w-8 p-0 transition-all hover:scale-110 rounded-lg ${employee.status === 'active' ? 'hover:bg-green-100 dark:hover:bg-green-900/40' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-                            title={employee.status === 'active' ? 'Deactivate' : 'Activate'}
-                          >
-                            {employee.status === 'active' ? (
-                              <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
-                            ) : (
-                              <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
-                            )}
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => handleToggleStatus(employee.employeeId)}
+                              disabled={isDeleting === employee.employeeId}
+                              className={`h-8 w-8 p-0 transition-all hover:scale-110 rounded-lg ${employee.status === 'active' ? 'hover:bg-green-100 dark:hover:bg-green-900/40' : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                              title={employee.status === 'active' ? 'Deactivate' : 'Activate'}
+                            >
+                              {employee.status === 'active' ? (
+                                <ToggleRight className="h-5 w-5 text-green-600 dark:text-green-400" />
+                              ) : (
+                                <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
+                              )}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     );
                   })
                 )}
@@ -3591,6 +4271,8 @@ export default function EmployeeManagement() {
         onOpenChange={(open) => {
           setIsEditDialogOpen(open);
           if (!open) {
+            setIsDeptPopoverOpen(false);
+            setDeptSearchValue('');
             clearValidationErrors();
           }
         }}
@@ -3739,7 +4421,7 @@ export default function EmployeeManagement() {
                     }
 
                     // Update states
-                    setSelectedDepartments(currentSelectedDepts);
+                    setSelectedDepartments(dedupeDepartments(currentSelectedDepts));
                     setFormData(prev => ({
                       ...prev,
                       role: roleValue,
@@ -3805,84 +4487,88 @@ export default function EmployeeManagement() {
                 <Label htmlFor="edit-department" className="block">
                   {isHROrManager ? "Primary Department (Optional)" : "Department *"}
                 </Label>
-                <Popover open={isDeptPopoverOpen} onOpenChange={setIsDeptPopoverOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      id="edit-department"
-                      variant="outline"
-                      role="combobox"
-                      aria-expanded={isDeptPopoverOpen}
-                      className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
-                      disabled={isCreatingDepartment}
-                    >
-                      <span className="truncate flex-1 text-left">
-                        {formData.department
-                          ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
-                          : "Select or type department"}
-                      </span>
-                      {isCreatingDepartment ? (
-                        <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
-                      ) : (
-                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                      )}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[min(400px,85vw)] p-0" align="start">
-                    <Command>
-                      <CommandInput
-                        placeholder="Search department..."
-                        value={deptSearchValue}
-                        onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                      />
-                      <CommandList className="max-h-[300px]">
-                        {deptSearchValue.trim().length > 0 &&
-                          !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
-                          (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
-                            <CommandGroup heading="New Department">
+                <div ref={editDeptDropdownRef} className="relative w-full min-w-0">
+                  <Button
+                    id="edit-department"
+                    type="button"
+                    variant="outline"
+                    role="combobox"
+                    aria-expanded={isDeptPopoverOpen}
+                    onClick={() => setIsDeptPopoverOpen((prev) => !prev)}
+                    className="w-full min-w-0 justify-between h-10 px-3 font-normal overflow-hidden"
+                    disabled={isCreatingDepartment}
+                  >
+                    <span className="truncate flex-1 min-w-0 text-left">
+                      {formData.department
+                        ? departments.find((d) => d.toLowerCase() === formData.department?.toLowerCase()) || formData.department
+                        : "Select or type department"}
+                    </span>
+                    {isCreatingDepartment ? (
+                      <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin opacity-50" />
+                    ) : (
+                      <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                    )}
+                  </Button>
+                  {isDeptPopoverOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 w-full min-w-0 rounded-md border border-slate-200 dark:border-slate-700 bg-popover text-popover-foreground shadow-lg overflow-hidden">
+                      <Command className="w-full min-w-0">
+                        <CommandInput
+                          placeholder="Search department..."
+                          value={deptSearchValue}
+                          onValueChange={(val) => setDeptSearchValue(val.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
+                        />
+                        <CommandList className="max-h-[220px] overflow-y-auto overflow-x-hidden">
+                          {deptSearchValue.trim().length > 0 &&
+                            !departments.some(d => d.toLowerCase() === deptSearchValue.toLowerCase()) &&
+                            (deptSearchValue.toLowerCase() !== 'hr' || isHR) && (
+                              <CommandGroup heading="New Department">
+                                <CommandItem
+                                  value={deptSearchValue}
+                                  onSelect={() => handleCreateDepartment(deptSearchValue)}
+                                  className="cursor-pointer text-blue-600 font-medium w-full min-w-0"
+                                >
+                                  <Plus className="mr-2 h-4 w-4 shrink-0" />
+                                  <span className="truncate flex-1 min-w-0 block">
+                                    Create "{deptSearchValue}"
+                                  </span>
+                                </CommandItem>
+                              </CommandGroup>
+                            )}
+                          <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
+                            {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
+                          </CommandEmpty>
+                          <CommandGroup heading="Existing Departments">
+                            {visibleDepartments.map((dept) => (
                               <CommandItem
-                                value={deptSearchValue}
-                                onSelect={() => handleCreateDepartment(deptSearchValue)}
-                                className="cursor-pointer text-blue-600 font-medium"
+                                key={dept}
+                                value={dept}
+                                onSelect={() => {
+                                  setFormData(prev => ({ ...prev, department: dept }));
+                                  if (isHROrManager) {
+                                    setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
+                                  }
+                                  setIsDeptPopoverOpen(false);
+                                  setDeptSearchValue('');
+                                }}
+                                className="cursor-pointer w-full min-w-0"
                               >
-                                <Plus className="mr-2 h-4 w-4" />
-                                Create "{deptSearchValue}"
+                                <Check
+                                  className={cn(
+                                    "mr-2 h-4 w-4 shrink-0",
+                                    formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
+                                  )}
+                                />
+                                <span className="truncate flex-1 min-w-0 block">
+                                  {dept}
+                                </span>
                               </CommandItem>
-                            </CommandGroup>
-                          )}
-                        <CommandEmpty className="py-4 text-center text-sm text-muted-foreground">
-                          {deptSearchValue.trim().length === 0 ? "No departments available." : "No matching departments found."}
-                        </CommandEmpty>
-                        <CommandGroup heading="Existing Departments">
-                          {visibleDepartments.map((dept) => (
-                            <CommandItem
-                              key={dept}
-                              value={dept}
-                              onSelect={(currentValue) => {
-                                setFormData(prev => ({ ...prev, department: currentValue }));
-                                if (isHROrManager) {
-                                  setSelectedDepartments((prev) =>
-                                    prev.includes(currentValue) ? prev : [...prev, currentValue]
-                                  );
-                                }
-                                setIsDeptPopoverOpen(false);
-                                setDeptSearchValue('');
-                              }}
-                              className="cursor-pointer"
-                            >
-                              <Check
-                                className={cn(
-                                  "mr-2 h-4 w-4",
-                                  formData.department?.toLowerCase() === dept.toLowerCase() ? "opacity-100" : "opacity-0"
-                                )}
-                              />
-                              {dept}
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
+                            ))}
+                          </CommandGroup>
+                        </CommandList>
+                      </Command>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Multiple Department Selection for Manager or HR in Edit */}
@@ -3890,42 +4576,47 @@ export default function EmployeeManagement() {
                 <div className="sm:col-span-2 min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <Label>Assigned Departments {isManager && '*'}</Label>
-                    {departments.length > 0 && (
+                    {visibleDepartments.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (selectedDepartments.length === departments.length) {
+                          const allSelected = visibleDepartments.every((d) =>
+                            hasDepartment(selectedDepartments, d),
+                          );
+                          if (allSelected) {
                             setSelectedDepartments([]);
                           } else {
-                            setSelectedDepartments([...departments]);
+                            setSelectedDepartments(dedupeDepartments(visibleDepartments));
                           }
                         }}
                         className="text-xs text-blue-600 hover:text-blue-800 font-medium shrink-0"
                       >
-                        {selectedDepartments.length === departments.length ? 'Deselect All' : 'Select All'}
+                        {visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                          ? 'Deselect All'
+                          : 'Select All'}
                       </button>
                     )}
                   </div>
-                  <div className="space-y-2 max-h-32 overflow-y-auto border rounded-md p-2.5 bg-white dark:bg-slate-950">
+                  <div className="space-y-2 max-h-32 w-full min-w-0 overflow-y-auto overflow-x-hidden border rounded-md p-2.5 bg-white dark:bg-slate-950">
                     {visibleDepartments.length === 0 ? (
                       <p className="text-sm text-muted-foreground">No departments available</p>
                     ) : (
                       visibleDepartments.map((dept) => (
-                        <div key={dept} className="flex items-center space-x-2 min-w-0">
+                        <div key={dept} className="flex items-start space-x-2 w-full min-w-0">
                           <input
                             type="checkbox"
                             id={`edit-dept-${dept}`}
-                            checked={selectedDepartments.includes(dept)}
+                            checked={hasDepartment(selectedDepartments, dept)}
                             onChange={(e) => {
                               if (e.target.checked) {
-                                setSelectedDepartments([...selectedDepartments, dept]);
+                                setSelectedDepartments((prev) => dedupeDepartments([...prev, dept]));
                               } else {
-                                setSelectedDepartments(selectedDepartments.filter(d => d !== dept));
+                                setSelectedDepartments((prev) => removeDepartment(prev, dept));
                               }
                             }}
-                            className="rounded border-gray-300 shrink-0"
+                            className="mt-1 rounded border-gray-300 shrink-0"
                           />
-                          <Label htmlFor={`edit-dept-${dept}`} className="text-sm font-normal break-words min-w-0 cursor-pointer">
+                          <Label htmlFor={`edit-dept-${dept}`} className="flex-1 min-w-0 text-sm font-normal leading-snug break-words [overflow-wrap:anywhere] cursor-pointer">
                             {dept}
                           </Label>
                         </div>
@@ -3934,7 +4625,11 @@ export default function EmployeeManagement() {
                   </div>
                   {selectedDepartments.length > 0 && (
                     <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
-                      Selected: {selectedDepartments.length === departments.length ? 'All Departments' : selectedDepartments.join(', ')}
+                      Selected:{' '}
+                      {visibleDepartments.length > 0 &&
+                        visibleDepartments.every((d) => hasDepartment(selectedDepartments, d))
+                        ? 'All Departments'
+                        : dedupeDepartments(selectedDepartments).join(', ')}
                     </p>
                   )}
                 </div>
@@ -3942,14 +4637,26 @@ export default function EmployeeManagement() {
 
               {/* Designation & Phone */}
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="edit-designation" className="block">Designation</Label>
+                <Label htmlFor="edit-designation" className="block">
+                  Designation <span className="text-red-500">*</span>
+                </Label>
                 <Input
                   id="edit-designation"
                   value={formData.designation || ''}
-                  onChange={(e) => setFormData((prev) => ({ ...prev, designation: e.target.value }))}
-                  className="w-full h-10"
+                  onChange={(e) => {
+                    const value = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                    setFormData((prev) => ({ ...prev, designation: value }));
+                    setDesignationError(getDesignationValidationError(value));
+                  }}
+                  onBlur={() => setDesignationError(getDesignationValidationError(formData.designation || ''))}
+                  required
+                  aria-invalid={Boolean(designationError)}
+                  className={`w-full h-10 ${designationError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                   placeholder="e.g., Software Engineer"
                 />
+                {designationError && (
+                  <p className="text-red-500 text-xs mt-1">{designationError}</p>
+                )}
               </div>
 
               <div className="min-w-0 space-y-1.5">
@@ -3971,6 +4678,44 @@ export default function EmployeeManagement() {
                 />
                 {phoneError && (
                   <p className="text-red-500 text-xs mt-1">{phoneError}</p>
+                )}
+              </div>
+
+              <div className="sm:col-span-2 min-w-0 space-y-1.5">
+                <Label htmlFor="edit-alternatePhone" className="block">
+                  Alternate Phone Number
+                </Label>
+                <Input
+                  id="edit-alternatePhone"
+                  value={formData.alternatePhone || ''}
+                  onChange={(e) => {
+                    const altPhone = handlePhoneInput(e.target.value, formData.countryCode || '+91', setAlternatePhoneError);
+                    setFormData((prev) => ({ ...prev, alternatePhone: altPhone }));
+                    const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                    setAlternatePhoneError(
+                      getAlternatePhoneValidationError(
+                        altPhone.replace(/[^0-9]/g, ''),
+                        primaryDigits,
+                        formData.countryCode || '+91',
+                      ),
+                    );
+                  }}
+                  onBlur={() => {
+                    const primaryDigits = (formData.phone || '').replace(/[^0-9]/g, '');
+                    setAlternatePhoneError(
+                      getAlternatePhoneValidationError(
+                        (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
+                        primaryDigits,
+                        formData.countryCode || '+91',
+                      ),
+                    );
+                  }}
+                  aria-invalid={Boolean(alternatePhoneError)}
+                  className={`w-full h-10 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
+                  placeholder="e.g., 9876543211"
+                />
+                {alternatePhoneError && (
+                  <p className="text-red-500 text-xs mt-1">{alternatePhoneError}</p>
                 )}
               </div>
 
@@ -4220,79 +4965,80 @@ export default function EmployeeManagement() {
             const viewType = normalizeStringField(viewEmployee.employeeType);
             const viewShift = normalizeStringField(viewEmployee.shift).trim();
             return (
-            <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
-              <div className="flex flex-col items-center space-y-4 min-w-0">
-                <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
-                  <AvatarImage
-                    src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
-                    alt={viewName || viewEmployee.name || 'Employee'}
-                    className="object-cover"
-                  />
-                  <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
-                    {getEmployeeInitials(viewEmployee.name)}
-                  </AvatarFallback>
-                </Avatar>
-                <div className="text-center w-full min-w-0 px-1">
-                  <h3 className="text-lg font-semibold break-words">{viewName || '-'}</h3>
-                  <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
-                  <div className="mt-2 flex flex-col items-center gap-2">
-                    <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all">
-                      {viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1).replace('_', ' ') : '-'}
-                    </Badge>
-                    <Badge className={`${viewStatus === 'active'
-                      ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
-                      : 'bg-gray-400 hover:bg-gray-500 text-white'
-                      } border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all`}>
-                      {viewStatus ? viewStatus.charAt(0).toUpperCase() + viewStatus.slice(1) : '-'}
-                    </Badge>
-                  </div>
-                </div>
-                <div className="w-full min-w-0 space-y-2.5 text-sm bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 p-4 rounded-lg">
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Employee ID</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId || '-'}</span>
-                  </div>
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Email</span>
-                    <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email || '-'}</span>
-                  </div>
-                  <div className="flex items-start justify-between gap-4 min-w-0">
-                    <span className="text-muted-foreground shrink-0">Department</span>
-                    <div className="font-medium min-w-0 text-right break-words">
-                      {viewRole.toLowerCase() === 'hr' || (viewDept && viewDept.includes(',')) || !viewDept ? (
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300 text-sm font-semibold border border-blue-200 dark:border-blue-800">
-                          No Dept
-                        </span>
-                      ) : (
-                        <span>{viewDept}</span>
-                      )}
+              <div className="flex-1 overflow-y-auto overflow-x-hidden px-6 py-4">
+                <div className="flex flex-col items-center space-y-4 min-w-0">
+                  <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
+                    <AvatarImage
+                      src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
+                      alt={viewName || viewEmployee.name || 'Employee'}
+                      className="object-cover"
+                    />
+                    <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
+                      {getEmployeeInitials(viewEmployee.name)}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="text-center w-full min-w-0 px-1">
+                    <h3 className="text-lg font-semibold break-words">{viewName || '-'}</h3>
+                    <p className="text-sm text-muted-foreground mt-1 break-words">{formatDesignation(viewEmployee.designation) || '-'}</p>
+                    <div className="mt-2 flex flex-col items-center gap-2">
+                      <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all">
+                        {viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1).replace('_', ' ') : '-'}
+                      </Badge>
+                      <Badge className={`${viewStatus === 'active'
+                        ? 'bg-emerald-500 hover:bg-emerald-600 text-white'
+                        : 'bg-gray-400 hover:bg-gray-500 text-white'
+                        } border-0 shadow-sm rounded-full px-4 py-1 font-medium transition-all`}>
+                        {viewStatus ? viewStatus.charAt(0).toUpperCase() + viewStatus.slice(1) : '-'}
+                      </Badge>
                     </div>
                   </div>
-                  {[
-                    { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
-                    { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
-                    { label: 'Phone', value: viewEmployee.phone || '-' },
-                    { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
-                    { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
-                    { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
-                    { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
-                    { label: 'PAN Card', value: viewEmployee.panCard || '-' },
-                    { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
-                    {
-                      label: 'Shift',
-                      value: viewShift
-                        ? viewShift.charAt(0).toUpperCase() + viewShift.slice(1).toLowerCase()
-                        : '-'
-                    },
-                  ].map((field) => (
-                    <div key={field.label} className="flex items-start justify-between gap-4 min-w-0">
-                      <span className="text-muted-foreground shrink-0">{field.label}</span>
-                      <span className="font-medium min-w-0 text-right break-words">{field.value}</span>
+                  <div className="w-full min-w-0 space-y-2.5 text-sm bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 p-4 rounded-lg">
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Employee ID</span>
+                      <span className="font-medium min-w-0 text-right break-words">{viewEmployee.employeeId || '-'}</span>
                     </div>
-                  ))}
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Email</span>
+                      <span className="font-medium min-w-0 text-right break-words">{viewEmployee.email || '-'}</span>
+                    </div>
+                    <div className="flex items-start justify-between gap-4 min-w-0">
+                      <span className="text-muted-foreground shrink-0">Department</span>
+                      <div className="font-medium min-w-0 text-right break-words">
+                        {viewRole.toLowerCase() === 'hr' || (viewDept && viewDept.includes(',')) || !viewDept ? (
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300 text-sm font-semibold border border-blue-200 dark:border-blue-800">
+                            No Dept
+                          </span>
+                        ) : (
+                          <span>{viewDept}</span>
+                        )}
+                      </div>
+                    </div>
+                    {[
+                      { label: 'Role', value: viewRole ? viewRole.charAt(0).toUpperCase() + viewRole.slice(1) : '-' },
+                      { label: 'Designation', value: formatDesignation(viewEmployee.designation) || '-' },
+                      { label: 'Phone', value: viewEmployee.phone || '-' },
+                      { label: 'Alternate Phone Number', value: viewEmployee.alternatePhone || '-' },
+                      { label: 'Joining Date', value: formatDisplayDate(viewEmployee.joiningDate) },
+                      { label: 'Gender', value: viewGender ? viewGender.charAt(0).toUpperCase() + viewGender.slice(1) : '-' },
+                      { label: 'Employee Type', value: viewType ? viewType.charAt(0).toUpperCase() + viewType.slice(1) : '-' },
+                      { label: 'Resignation Date', value: formatDisplayDate(viewEmployee.resignationDate) },
+                      { label: 'PAN Card', value: viewEmployee.panCard || '-' },
+                      { label: 'Aadhar Card', value: viewEmployee.aadharCard || '-' },
+                      {
+                        label: 'Shift',
+                        value: viewShift
+                          ? viewShift.charAt(0).toUpperCase() + viewShift.slice(1).toLowerCase()
+                          : '-'
+                      },
+                    ].map((field) => (
+                      <div key={field.label} className="flex items-start justify-between gap-4 min-w-0">
+                        <span className="text-muted-foreground shrink-0">{field.label}</span>
+                        <span className="font-medium min-w-0 text-right break-words">{field.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
             );
           })()}
         </DialogContent>
@@ -4369,13 +5115,13 @@ export default function EmployeeManagement() {
                     {departments
                       .filter((dept): dept is string => typeof dept === 'string' && dept.trim().length > 0)
                       .map((dept) => {
-                      const cleanDept = dept.trim();
-                      return (
-                        <SelectItem key={cleanDept} value={cleanDept}>
-                          {cleanDept}
-                        </SelectItem>
-                      );
-                    })}
+                        const cleanDept = dept.trim();
+                        return (
+                          <SelectItem key={cleanDept} value={cleanDept}>
+                            {cleanDept}
+                          </SelectItem>
+                        );
+                      })}
                   </SelectContent>
                 </Select>
               </div>

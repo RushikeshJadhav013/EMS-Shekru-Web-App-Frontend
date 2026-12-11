@@ -851,6 +851,13 @@ export default function ExpensesPage() {
 
   const filteredHistoryExpenses = useMemo(() => {
     const seenKeys = new Set<string>();
+    const todayStr = getTodayYMD();
+    const now = new Date();
+    const weekStartDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay());
+    const weekStartStr = `${weekStartDate.getFullYear()}-${String(weekStartDate.getMonth() + 1).padStart(2, '0')}-${String(weekStartDate.getDate()).padStart(2, '0')}`;
+    const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+    const threeMonthsAgoStr = getPastMonthsYMD(3);
+
     return expenses
       .filter((item) => {
         if (!item) return false;
@@ -861,19 +868,29 @@ export default function ExpensesPage() {
           seenKeys.add(dedupKey);
         }
 
-        if (historyStatusFilter !== 'All Status' && (item.status || '').toLowerCase() !== historyStatusFilter.toLowerCase()) {
+        // Recent Decisions only includes decided requests (Approved or Rejected)
+        const itemStatus = (item.status || '').toLowerCase();
+        if (itemStatus !== 'approved' && itemStatus !== 'rejected') {
           return false;
         }
-        if (historyDurationFilter === 'Today') {
-          const today = new Date();
-          const day = String(today.getDate()).padStart(2, '0');
-          const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-          const monthStr = monthNames[today.getMonth()];
-          return item.date.includes(`${day} ${monthStr}`) || item.date.includes('13 Oct 2026') || item.date.includes('01 Sep 2026');
-        } else if (historyDurationFilter === 'This Week') {
-          return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
-        } else if (historyDurationFilter === 'This Month') {
-          return item.date.includes('Oct 2026') || item.date.includes('Sep 2026');
+
+        if (historyStatusFilter !== 'All Status' && itemStatus !== historyStatusFilter.toLowerCase()) {
+          return false;
+        }
+
+        if (historyDurationFilter !== 'All History') {
+          const expenseYMD = getExpenseDateYMD(item);
+          if (!expenseYMD) return false;
+
+          if (historyDurationFilter === 'Today') {
+            if (expenseYMD !== todayStr) return false;
+          } else if (historyDurationFilter === 'This Week') {
+            if (expenseYMD < weekStartStr || expenseYMD > todayStr) return false;
+          } else if (historyDurationFilter === 'This Month') {
+            if (expenseYMD < monthStartStr || expenseYMD > todayStr) return false;
+          } else if (historyDurationFilter === 'Last 3 Months') {
+            if (expenseYMD < threeMonthsAgoStr || expenseYMD > todayStr) return false;
+          }
         }
         return true;
       })
@@ -1891,7 +1908,7 @@ export default function ExpensesPage() {
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Categories</option>
               {categoriesList.map((cat) => (
@@ -1905,7 +1922,7 @@ export default function ExpensesPage() {
             <select
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Status</option>
               <option value="approved">Approved</option>
@@ -1925,7 +1942,7 @@ export default function ExpensesPage() {
                   setAppliedCustomToDate('');
                 }
               }}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Dates</option>
               <option value="1month">Last 1 Month</option>
@@ -1975,18 +1992,18 @@ export default function ExpensesPage() {
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <Table className="w-full min-w-[780px] table-fixed">
+              <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
                 <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[125px] whitespace-nowrap">Date</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Date</TableHead>
                     {showEmployeeColumn && (
-                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">Employee</TableHead>
+                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[150px] whitespace-nowrap">Employee</TableHead>
                     )}
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[175px] whitespace-nowrap">Category</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">Description</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[125px] whitespace-nowrap">Amount</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">Status</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[110px] whitespace-nowrap">Actions</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[195px] whitespace-nowrap">Category</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center">Description</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Amount</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Status</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[105px] whitespace-nowrap">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -1999,50 +2016,52 @@ export default function ExpensesPage() {
                   ) : (
                     paginatedExpenses.map((expense) => (
                       <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
+                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-3 whitespace-nowrap text-center">
                           {expense.date}
                         </TableCell>
                         {showEmployeeColumn && (
-                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
-                            <span className="block truncate" title={expense.employee}>
+                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 text-center">
+                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center" title={expense.employee}>
                               {expense.employee}
                             </span>
                           </TableCell>
                         )}
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
-                          <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
-                            {getCategoryLabel(expense.category)}
-                          </span>
+                        <TableCell className="align-middle py-4 px-3 text-center">
+                          <div className="flex justify-center">
+                            <span className="inline-flex items-center justify-center max-w-full whitespace-normal break-words text-center leading-snug px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
+                              {getCategoryLabel(expense.category)}
+                            </span>
+                          </div>
                         </TableCell>
-                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
+                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-3 text-center">
                           <p
-                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed text-center mx-auto"
                             title={expense.description}
                           >
                             {expense.description}
                           </p>
                         </TableCell>
-                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
+                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 whitespace-nowrap text-center">
                           ₹{expense.amount.toLocaleString('en-IN')}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           {expense.status === 'Approved' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
                               Approved
                             </span>
                           )}
                           {expense.status === 'Pending' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
                               Pending
                             </span>
                           )}
                           {expense.status === 'Rejected' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
                               Rejected
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           <div className="flex items-center justify-center gap-1.5 flex-nowrap">
                             <button
                               onClick={() => handleOpenViewExpense(expense)}
@@ -2411,19 +2430,20 @@ export default function ExpensesPage() {
 
           {approvalSubTab === 'decisions' && (
             <div>
-              <div className="flex flex-wrap items-center gap-4 mb-6">
+              <div className="flex flex-wrap items-end gap-4 mb-6">
                 <div className="flex flex-col gap-1.5">
                   <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">DURATION</label>
                   <div className="relative">
                     <select
                       value={historyDurationFilter}
                       onChange={(e) => setHistoryDurationFilter(e.target.value)}
-                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black dark:border-slate-600 rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[150px]"
                     >
-                      <option>All History</option>
-                      <option>Today</option>
-                      <option>This Week</option>
-                      <option>This Month</option>
+                      <option value="All History">All History</option>
+                      <option value="Today">Today</option>
+                      <option value="This Week">This Week</option>
+                      <option value="This Month">This Month</option>
+                      <option value="Last 3 Months">Last 3 Months</option>
                     </select>
                     <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
                   </div>
@@ -2434,12 +2454,11 @@ export default function ExpensesPage() {
                     <select
                       value={historyStatusFilter}
                       onChange={(e) => setHistoryStatusFilter(e.target.value)}
-                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black dark:border-slate-600 rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
                     >
-                      <option>All Status</option>
-                      <option>Pending</option>
-                      <option>Approved</option>
-                      <option>Rejected</option>
+                      <option value="All Status">All Status</option>
+                      <option value="Approved">Approved</option>
+                      <option value="Rejected">Rejected</option>
                     </select>
                     <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
                   </div>
@@ -2453,8 +2472,8 @@ export default function ExpensesPage() {
                   </div>
                 ) : (
                   paginatedHistoryExpenses.map((expense) => (
-                    <div key={expense.id} className="border-[1.5px] border-black rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 transition-all shadow-sm min-w-0">
-                      <div className="flex flex-col space-y-2 min-w-0 flex-1">
+                    <div key={expense.id} className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 transition-all shadow-sm min-w-0">
+                      <div className="flex flex-col space-y-1.5 min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-bold text-[17px] text-black dark:text-white tracking-tight">{expense.employee}</span>
                           <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
@@ -2463,29 +2482,25 @@ export default function ExpensesPage() {
                           <span className="font-bold text-[15px] text-black dark:text-white">{getCategoryLabel(expense.category)}</span>
                         </div>
                         <div className="text-[14px] font-bold text-black dark:text-white tracking-tight line-clamp-2 break-words [overflow-wrap:anywhere]">
-                          {expense.date} • {expense.description}
+                          <span>{expense.date}</span>
+                          <span className="mx-1.5 text-slate-400">•</span>
+                          <span>{expense.description}</span>
                         </div>
-                        <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight mt-1">
+                        <div className="text-[15px] font-bold text-[#4545E9] dark:text-[#818cf8] tracking-tight">
                           Amount: ₹{expense.amount.toLocaleString('en-IN')}
                         </div>
                       </div>
-                      <div className="shrink-0">
+                      <div className="shrink-0 flex sm:justify-end">
                         {expense.status === 'Approved' && (
-                          <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
-                            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                          <div className="inline-flex items-center justify-center min-w-[116px] gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
+                            <CheckCircle2 className="w-4 h-4 stroke-[2.5] shrink-0" />
                             <span>Approved</span>
                           </div>
                         )}
                         {expense.status === 'Rejected' && (
-                          <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(239,68,68,0.39)]">
-                            <XCircle className="w-4 h-4 stroke-[2.5]" />
+                          <div className="inline-flex items-center justify-center min-w-[116px] gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(239,68,68,0.39)]">
+                            <XCircle className="w-4 h-4 stroke-[2.5] shrink-0" />
                             <span>Rejected</span>
-                          </div>
-                        )}
-                        {expense.status === 'Pending' && (
-                          <div className="flex items-center gap-1.5 bg-amber-500 text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(245,158,11,0.39)]">
-                            <Clock className="w-4 h-4 stroke-[2.5]" />
-                            <span>Pending</span>
                           </div>
                         )}
                       </div>
