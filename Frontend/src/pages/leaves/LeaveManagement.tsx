@@ -210,6 +210,11 @@ export default function LeaveManagement() {
     reason: "",
     unpaidSubType: "full_day" as "full_day" | "half_day_before_lunch" | "half_day_after_lunch",
   });
+  const [leaveTypeError, setLeaveTypeError] = useState<string>("");
+  const [durationError, setDurationError] = useState<string>("");
+  const [reasonError, setReasonError] = useState<string>("");
+  const [editDurationError, setEditDurationError] = useState<string>("");
+  const [editReasonError, setEditReasonError] = useState<string>("");
 
   const canApproveLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
   const canViewTeamLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
@@ -1152,6 +1157,59 @@ export default function LeaveManagement() {
       return;
     }
 
+    const trimmedReason = formData.reason.trim();
+    const nextLeaveTypeError = !formData.type?.trim() ? "Leave Type is required" : "";
+
+    let nextDurationError = "";
+    if (!formData.startDate || !formData.endDate || isNaN(formData.startDate.getTime()) || isNaN(formData.endDate.getTime())) {
+      nextDurationError = "Duration is required";
+    } else {
+      const normalizedStart = new Date(formData.startDate);
+      normalizedStart.setHours(0, 0, 0, 0);
+      const normalizedEnd = new Date(formData.endDate);
+      normalizedEnd.setHours(0, 0, 0, 0);
+      if (normalizedEnd < normalizedStart) {
+        nextDurationError = "End date cannot be earlier than start date";
+      }
+    }
+
+    let nextReasonError = "";
+    if (!trimmedReason) {
+      nextReasonError = "Reason is required";
+    } else if (!["sick", "unpaid"].includes(formData.type) && trimmedReason.length < 10) {
+      nextReasonError = "Leave reason must be at least 10 characters long";
+    }
+
+    setLeaveTypeError(nextLeaveTypeError);
+    setDurationError(nextDurationError);
+    setReasonError(nextReasonError);
+
+    if (nextLeaveTypeError || nextDurationError || nextReasonError) {
+      const firstTargetId = nextLeaveTypeError
+        ? "leave-type-trigger"
+        : nextDurationError
+          ? "leave-duration-group"
+          : "leave-reason";
+      const firstMessage = nextLeaveTypeError || nextDurationError || nextReasonError;
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(firstTargetId);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (el && typeof el.focus === "function") {
+          try {
+            el.focus({ preventScroll: true });
+          } catch {
+            el.focus();
+          }
+        }
+      });
+      toast({
+        title: "Validation Error",
+        description: firstMessage,
+        variant: "destructive",
+      });
+      return;
+    }
+
     const validation = validateLeaveRequest(
       formData.type,
       formData.startDate,
@@ -1270,6 +1328,9 @@ export default function LeaveManagement() {
         reason: "",
         unpaidSubType: "full_day",
       });
+      setLeaveTypeError("");
+      setDurationError("");
+      setReasonError("");
     } catch (error) {
       console.error("Error submitting leave request:", error);
       toast({
@@ -1428,6 +1489,8 @@ export default function LeaveManagement() {
       endDate: leave.endDate,
       reason: leave.reason,
     });
+    setEditDurationError("");
+    setEditReasonError("");
     setIsEditDialogOpen(true);
   };
 
@@ -1456,6 +1519,38 @@ export default function LeaveManagement() {
         adjustedBalance.casual = { ...leaveBalance.casual };
         adjustedBalance.casual.remaining += originalDays;
       }
+    }
+
+    const trimmedEditReason = editFormData.reason.trim();
+    let nextEditDurationError = "";
+    if (!editFormData.startDate || !editFormData.endDate) {
+      nextEditDurationError = "Start and end dates are required";
+    } else {
+      const s = new Date(editFormData.startDate);
+      s.setHours(0, 0, 0, 0);
+      const e = new Date(editFormData.endDate);
+      e.setHours(0, 0, 0, 0);
+      if (e < s) {
+        nextEditDurationError = "End date cannot be earlier than start date";
+      }
+    }
+
+    let nextEditReasonError = "";
+    if (!trimmedEditReason) {
+      nextEditReasonError = "Reason is required";
+    } else if (!["sick", "unpaid"].includes(editingLeave.type) && trimmedEditReason.length < 10) {
+      nextEditReasonError = "Leave reason must be at least 10 characters long";
+    }
+
+    setEditDurationError(nextEditDurationError);
+    setEditReasonError(nextEditReasonError);
+    if (nextEditDurationError || nextEditReasonError) {
+      toast({
+        title: "Validation Error",
+        description: nextEditDurationError || nextEditReasonError,
+        variant: "destructive",
+      });
+      return;
     }
 
     const validation = validateLeaveRequest(
@@ -2152,22 +2247,40 @@ export default function LeaveManagement() {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Leave Type</Label>
+              <CardContent className="pt-6 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2 min-w-0">
+                    <Label htmlFor="leave-type-trigger" className="text-[14px] font-bold text-black dark:text-white">
+                      Leave Type <span className="text-red-500">*</span>
+                    </Label>
                     <Select
                       value={formData.type === "unpaid" ? `unpaid:${formData.unpaidSubType}` : formData.type}
                       onValueChange={(value) => {
+                        setLeaveTypeError("");
                         if (value.startsWith("unpaid:")) {
                           const subType = value.split(":")[1] as "full_day" | "half_day_before_lunch" | "half_day_after_lunch";
                           setFormData({ ...formData, type: "unpaid", unpaidSubType: subType });
+                          if (formData.reason.trim()) {
+                            setReasonError("");
+                          }
                         } else {
                           setFormData({ ...formData, type: value, unpaidSubType: "full_day" });
+                          if (value === "sick") {
+                            if (formData.reason.trim()) setReasonError("");
+                          } else if (formData.reason.trim().length > 0 && formData.reason.trim().length < 10) {
+                            setReasonError("Leave reason must be at least 10 characters long");
+                          }
                         }
                       }}
                     >
-                      <SelectTrigger className="text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]" style={{}}>
+                      <SelectTrigger
+                        id="leave-type-trigger"
+                        aria-invalid={Boolean(leaveTypeError)}
+                        className={cn(
+                          "h-10 text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]",
+                          leaveTypeError && "border-red-500 focus:ring-red-500"
+                        )}
+                      >
                         <SelectValue placeholder="Select Leave Type" />
                       </SelectTrigger>
                       <SelectContent>
@@ -2206,28 +2319,49 @@ export default function LeaveManagement() {
                         </SelectGroup>
                       </SelectContent>
                     </Select>
+                    {leaveTypeError && (
+                      <p className="text-xs font-semibold text-red-500">{leaveTypeError}</p>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Duration</Label>
-                    <div className="flex gap-2 text-[14px] text-black dark:text-white font-medium" style={{}}>
-                      <div className="flex-1">
+                  <div id="leave-duration-group" tabIndex={-1} className="space-y-2 min-w-0">
+                    <Label className="text-[14px] font-bold text-black dark:text-white">
+                      Duration <span className="text-red-500">*</span>
+                    </Label>
+                    <div className="flex flex-col sm:flex-row gap-2 text-[14px] text-black dark:text-white font-medium">
+                      <div className="flex-1 min-w-0">
                         <DatePicker
                           date={formData.startDate}
-                          onDateChange={(date) =>
-                            date &&
-                            setFormData({ ...formData, startDate: date })
-                          }
+                          onDateChange={(date) => {
+                            if (date) {
+                              setFormData({ ...formData, startDate: date });
+                              setDurationError("");
+                            }
+                          }}
+                          className={cn(
+                            "h-10 border-2 rounded-xl",
+                            durationError ? "border-red-500" : "border-[#000000]"
+                          )}
                         />
                       </div>
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <DatePicker
                           date={formData.endDate}
-                          onDateChange={(date) =>
-                            date && setFormData({ ...formData, endDate: date })
-                          }
+                          onDateChange={(date) => {
+                            if (date) {
+                              setFormData({ ...formData, endDate: date });
+                              setDurationError("");
+                            }
+                          }}
+                          className={cn(
+                            "h-10 border-2 rounded-xl",
+                            durationError ? "border-red-500" : "border-[#000000]"
+                          )}
                         />
                       </div>
                     </div>
+                    {durationError && (
+                      <p className="text-xs font-semibold text-red-500">{durationError}</p>
+                    )}
                   </div>
                 </div>
 
@@ -2298,59 +2432,100 @@ export default function LeaveManagement() {
                 })()}
 
                 <div className="space-y-2">
-                  <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Reason *</Label>
+                  <Label htmlFor="leave-reason" className="text-[14px] font-bold text-black dark:text-white">
+                    Reason <span className="text-red-500">*</span>
+                  </Label>
                   <Textarea
+                    id="leave-reason"
                     maxLength={200}
                     value={formData.reason}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const sanitized = e.target.value.replace(
+                        /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+                        "",
+                      );
                       setFormData({
                         ...formData,
-                        reason: e.target.value.replace(
-                          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                          "",
-                        ),
-                      })
-                    }
+                        reason: sanitized,
+                      });
+                      const trimmed = sanitized.trim();
+                      if (!trimmed) {
+                        setReasonError("Reason is required");
+                      } else if (!['sick', 'unpaid'].includes(formData.type) && trimmed.length < 10) {
+                        setReasonError("Leave reason must be at least 10 characters long");
+                      } else {
+                        setReasonError("");
+                      }
+                    }}
+                    onBlur={() => {
+                      const trimmed = formData.reason.trim();
+                      if (!trimmed) {
+                        setReasonError("Reason is required");
+                      } else if (!['sick', 'unpaid'].includes(formData.type) && trimmed.length < 10) {
+                        setReasonError("Leave reason must be at least 10 characters long");
+                      } else {
+                        setReasonError("");
+                      }
+                    }}
+                    required
+                    aria-invalid={Boolean(reasonError || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length > 0 && formData.reason.trim().length < 10))}
                     placeholder="Please provide a reason for your leave request (minimum 10 characters)."
                     rows={3}
                     className={cn(
-                      "text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]",
-                      formData.reason.trim().length > 0 &&
-                        formData.reason.trim().length < 10
-                        ? "border-red-500"
-                        : ""
+                      "text-[14px] text-black dark:text-white font-medium border-2",
+                      reasonError || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length > 0 && formData.reason.trim().length < 10)
+                        ? "border-red-500 focus-visible:ring-red-500"
+                        : "border-[#000000]"
                     )}
-                    style={{}}
                   />
-                  <div className="flex justify-between text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                     {!['sick', 'unpaid'].includes(formData.type) ? (
                       <>
                         <span
-                          className={`text-[12px] font-bold ${formData.reason.trim().length < 10 ? "text-[#EF4444]" : "text-[#16A34A]"}`}
+                          className={`text-[12px] font-bold ${
+                            formData.reason.trim().length === 0 && !reasonError
+                              ? "text-slate-500"
+                              : formData.reason.trim().length < 10
+                                ? "text-[#EF4444]"
+                                : "text-[#16A34A]"
+                          }`}
                         >
                           {formData.reason.trim().length < 10
                             ? `${formData.reason.trim().length}/10 characters (minimum required)`
                             : `${formData.reason.trim().length}/200 characters`}
                         </span>
-                        {formData.reason.trim().length < 10 &&
-                          formData.reason.trim().length > 0 && (
-                            <span className="text-red-500 text-xs">
-                              Minimum 10 characters required
-                            </span>
-                          )}
+                        {reasonError && (
+                          <span className="text-red-500 text-xs font-semibold">
+                            {reasonError}
+                          </span>
+                        )}
                       </>
                     ) : (
-                      <span className="text-[12px] font-bold text-[#16A34A]">
-                        {formData.reason.trim().length}/200 characters
-                      </span>
+                      <>
+                        <span
+                          className={`text-[12px] font-bold ${
+                            reasonError
+                              ? "text-[#EF4444]"
+                              : formData.reason.trim().length > 0
+                                ? "text-[#16A34A]"
+                                : "text-slate-500"
+                          }`}
+                        >
+                          {formData.reason.trim().length}/200 characters
+                        </span>
+                        {reasonError && (
+                          <span className="text-red-500 text-xs font-semibold">
+                            {reasonError}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
                 <Button
                   onClick={handleSubmitRequest}
-                  disabled={isSubmitting || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length < 10)}
+                  disabled={isSubmitting}
                   className="gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 shadow-md disabled:opacity-50 text-[14px]"
-                  style={{}}
                 >
                   <CalendarIcon className="h-4 w-4" />
                   {isSubmitting ? "Submitting..." : "Submit Request"}
@@ -2361,7 +2536,7 @@ export default function LeaveManagement() {
             {/* My Leave History - Premium UI */}
             <Card className="border-2 border-[#000000] shadow-xl rounded-2xl bg-gradient-to-br from-white to-slate-50 dark:from-slate-900 dark:to-slate-800 overflow-hidden">
               <CardHeader className="border-b bg-gradient-to-r from-indigo-50 via-purple-50 to-pink-50 dark:from-indigo-950 dark:via-purple-950 dark:to-pink-950">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg">
                       <CalendarDays className="h-6 w-6 text-white" />
@@ -2495,7 +2670,7 @@ export default function LeaveManagement() {
                         return (
                           <div
                             key={request.id}
-                            className={`flex items-start justify-between gap-4 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-900 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors`}
+                            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-900 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors`}
                           >
                             <div className="flex items-start gap-3 flex-1 min-w-0">
                               <div
@@ -3731,47 +3906,65 @@ export default function LeaveManagement() {
           <div className="space-y-4 py-2">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-sm font-semibold">Start Date</Label>
+                <Label className="text-sm font-semibold">Start Date <span className="text-red-500">*</span></Label>
                 <DatePicker
                   date={editFormData.startDate}
-                  onDateChange={(date) =>
-                    date &&
-                    setEditFormData((prev) => ({ ...prev, startDate: date }))
-                  }
+                  onDateChange={(date) => {
+                    if (date) {
+                      setEditFormData((prev) => ({ ...prev, startDate: date }));
+                      setEditDurationError("");
+                    }
+                  }}
                   placeholder="Select start date"
                 />
               </div>
               <div className="space-y-2">
-                <Label className="text-sm font-semibold">End Date</Label>
+                <Label className="text-sm font-semibold">End Date <span className="text-red-500">*</span></Label>
                 <DatePicker
                   date={editFormData.endDate}
-                  onDateChange={(date) =>
-                    date &&
-                    setEditFormData((prev) => ({ ...prev, endDate: date }))
-                  }
+                  onDateChange={(date) => {
+                    if (date) {
+                      setEditFormData((prev) => ({ ...prev, endDate: date }));
+                      setEditDurationError("");
+                    }
+                  }}
                   placeholder="Select end date"
                 />
               </div>
             </div>
+            {editDurationError && (
+              <p className="text-red-500 text-xs font-semibold -mt-2">{editDurationError}</p>
+            )}
             <div>
-              <Label>Reason *</Label>
+              <Label htmlFor="edit-leave-reason">Reason <span className="text-red-500">*</span></Label>
               <Textarea
+                id="edit-leave-reason"
                 maxLength={200}
                 value={editFormData.reason}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const sanitized = e.target.value.replace(
+                    /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+                    "",
+                  );
                   setEditFormData((prev) => ({
                     ...prev,
-                    reason: e.target.value.replace(
-                      /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                      "",
-                    ),
-                  }))
-                }
+                    reason: sanitized,
+                  }));
+                  const trimmed = sanitized.trim();
+                  if (!trimmed) {
+                    setEditReasonError("Reason is required");
+                  } else if (editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) && trimmed.length < 10) {
+                    setEditReasonError("Leave reason must be at least 10 characters long");
+                  } else {
+                    setEditReasonError("");
+                  }
+                }}
                 rows={4}
+                required
+                aria-invalid={Boolean(editReasonError)}
                 placeholder="Update the reason for your leave request (minimum 10 characters)."
                 className={
-                  editFormData.reason.trim().length > 0 &&
-                    editFormData.reason.trim().length < 10
+                  editReasonError || (editFormData.reason.trim().length > 0 && editFormData.reason.trim().length < 10)
                     ? "border-red-500"
                     : ""
                 }
@@ -3780,23 +3973,29 @@ export default function LeaveManagement() {
                 {editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) ? (
                   <>
                     <span
-                      className={`${editFormData.reason.trim().length < 10 ? "text-red-500" : "text-green-600"}`}
+                      className={`${editFormData.reason.trim().length === 0 && !editReasonError ? "text-slate-500" : editFormData.reason.trim().length < 10 ? "text-red-500" : "text-green-600"}`}
                     >
                       {editFormData.reason.trim().length < 10
                         ? `${editFormData.reason.trim().length}/10 characters (minimum required)`
                         : `${editFormData.reason.trim().length}/200 characters`}
                     </span>
-                    {editFormData.reason.trim().length < 10 &&
-                      editFormData.reason.trim().length > 0 && (
-                        <span className="text-red-500 text-xs">
-                          Minimum 10 characters required
-                        </span>
-                      )}
+                    {editReasonError && (
+                      <span className="text-red-500 text-xs font-semibold">
+                        {editReasonError}
+                      </span>
+                    )}
                   </>
                 ) : (
-                  <span className="text-green-600">
-                    {editFormData.reason.trim().length}/200 characters
-                  </span>
+                  <>
+                    <span className={editReasonError ? "text-red-500" : editFormData.reason.trim().length > 0 ? "text-green-600" : "text-slate-500"}>
+                      {editFormData.reason.trim().length}/200 characters
+                    </span>
+                    {editReasonError && (
+                      <span className="text-red-500 text-xs font-semibold">
+                        {editReasonError}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -3811,9 +4010,7 @@ export default function LeaveManagement() {
             </Button>
             <Button
               onClick={handleEditSubmit}
-              disabled={
-                isUpdatingLeave || (editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) && editFormData.reason.trim().length < 10)
-              }
+              disabled={isUpdatingLeave}
             >
               {isUpdatingLeave ? "Saving..." : "Save Changes"}
             </Button>

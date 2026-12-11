@@ -128,10 +128,6 @@ export function CalendarDatePicker({
       "text-sm font-semibold text-slate-700 dark:text-slate-200",
       classNames?.caption_label
     ),
-    day: cn(
-      classNames?.day,
-      "relative"
-    ),
   };
 
   return (

@@ -1721,7 +1721,7 @@ export default function EmployeeExpensesPage() {
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Categories</option>
               {categoriesList.map((cat) => (
@@ -1735,7 +1735,7 @@ export default function EmployeeExpensesPage() {
             <select
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Status</option>
               <option value="approved">Approved</option>
@@ -1755,7 +1755,7 @@ export default function EmployeeExpensesPage() {
                   setAppliedCustomToDate('');
                 }
               }}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Dates</option>
               <option value="1month">Last 1 Month</option>
@@ -1805,7 +1805,7 @@ export default function EmployeeExpensesPage() {
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <Table className="w-full min-w-[760px] lg:min-w-0 table-fixed">
+              <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
                 <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[125px] whitespace-nowrap">
@@ -1816,7 +1816,7 @@ export default function EmployeeExpensesPage() {
                         Employee
                       </TableHead>
                     )}
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[165px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[195px] whitespace-nowrap">
                       Category
                     </TableHead>
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center">
@@ -1853,9 +1853,9 @@ export default function EmployeeExpensesPage() {
                             </span>
                           </TableCell>
                         )}
-                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 text-center">
                           <div className="flex justify-center">
-                            <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
+                            <span className="inline-flex items-center justify-center max-w-full whitespace-normal break-words text-center leading-snug px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
                               {getCategoryLabel(expense.category)}
                             </span>
                           </div>
