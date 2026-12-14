@@ -114,6 +114,19 @@ interface Employee {
 // ─────────────────────────────────────────
 // Task form component — Multi-assignee
 // ─────────────────────────────────────────
+interface TaskFormError {
+  task_name?: string;
+  due_date?: string;
+  assigned_to_ids?: string;
+}
+
+interface CreateFormErrors {
+  name?: string;
+  start_date?: string;
+  end_date?: string;
+  tasks?: Record<number, TaskFormError>;
+}
+
 interface TaskFormSectionProps {
   taskList: TaskFormRow[];
   assignableEmployees: Employee[];
@@ -121,6 +134,7 @@ interface TaskFormSectionProps {
   toggleTaskAssignee: (index: number, userId: number) => void;
   removeTaskRow: (index: number) => void;
   addTaskRow: () => void;
+  taskErrors?: Record<number, TaskFormError>;
 }
 
 const TaskFormSection = ({
@@ -130,11 +144,14 @@ const TaskFormSection = ({
   toggleTaskAssignee,
   removeTaskRow,
   addTaskRow,
+  taskErrors,
 }: TaskFormSectionProps) => {
   return (
     <div className="space-y-4">
       <div className="space-y-3.5">
-        {taskList.map((task, index) => (
+        {taskList.map((task, index) => {
+          const rowError = taskErrors?.[index];
+          return (
           <div
             key={index}
             className="p-4 bg-slate-50/70 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3.5 shadow-sm transition-all hover:border-slate-300 dark:hover:border-slate-700"
@@ -164,24 +181,35 @@ const TaskFormSection = ({
             </div>
 
             {/* Main Form Fields */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 min-w-0">
               {/* Task Name */}
-              <div className="sm:col-span-8 space-y-1.5">
-                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Task Name <span className="text-rose-500">*</span>
+              <div className="sm:col-span-8 space-y-1.5 min-w-0">
+                <Label htmlFor={`task-name-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                  Task Name <span className="text-red-500 font-bold">*</span>
                 </Label>
                 <Input
+                  id={`task-name-${index}`}
                   placeholder="e.g. Design Landing Page UI"
                   value={task.task_name}
                   onChange={(e) =>
                     updateTaskRow(index, "task_name", e.target.value)
                   }
-                  className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                  aria-invalid={Boolean(rowError?.task_name)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.task_name
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
                 />
+                {rowError?.task_name && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.task_name}
+                  </p>
+                )}
               </div>
 
               {/* Priority */}
-              <div className="sm:col-span-4 space-y-1.5">
+              <div className="sm:col-span-4 space-y-1.5 min-w-0">
                 <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Priority
                 </Label>
@@ -189,7 +217,7 @@ const TaskFormSection = ({
                   value={task.priority}
                   onValueChange={(v) => updateTaskRow(index, "priority", v)}
                 >
-                  <SelectTrigger className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500">
+                  <SelectTrigger className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500">
                     <SelectValue placeholder="Priority" />
                   </SelectTrigger>
                   <SelectContent>
@@ -203,9 +231,9 @@ const TaskFormSection = ({
               </div>
 
               {/* Start Date */}
-              <div className="sm:col-span-6 space-y-1.5">
+              <div className="sm:col-span-6 space-y-1.5 min-w-0">
                 <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <CalendarDays className="h-3.5 w-3.5 text-violet-500" /> Start Date
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" /> Start Date
                 </Label>
                 <Input
                   type="date"
@@ -213,27 +241,40 @@ const TaskFormSection = ({
                   onChange={(e) =>
                     updateTaskRow(index, "start_date", e.target.value)
                   }
-                  className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                  className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
                 />
               </div>
 
               {/* Due Date */}
-              <div className="sm:col-span-6 space-y-1.5">
-                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <CalendarDays className="h-3.5 w-3.5 text-violet-500" /> Due Date
+              <div className="sm:col-span-6 space-y-1.5 min-w-0">
+                <Label htmlFor={`task-due-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  <span>Due Date</span>
+                  <span className="text-red-500 font-bold">*</span>
                 </Label>
                 <Input
+                  id={`task-due-${index}`}
                   type="date"
                   value={task.due_date || ""}
                   onChange={(e) =>
                     updateTaskRow(index, "due_date", e.target.value)
                   }
-                  className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                  aria-invalid={Boolean(rowError?.due_date)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.due_date
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
                 />
+                {rowError?.due_date && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.due_date}
+                  </p>
+                )}
               </div>
 
               {/* Description */}
-              <div className="sm:col-span-12 space-y-1.5">
+              <div className="sm:col-span-12 space-y-1.5 min-w-0">
                 <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Description <span className="text-slate-400 font-normal">(optional)</span>
                 </Label>
@@ -243,15 +284,15 @@ const TaskFormSection = ({
                   onChange={(e) =>
                     updateTaskRow(index, "description", e.target.value)
                   }
-                  className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                  className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
                 />
               </div>
 
               {/* Assign to Employees */}
-              <div className="sm:col-span-12 space-y-1.5">
-                <div className="flex items-center justify-between">
+              <div className="sm:col-span-12 space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5 text-violet-500" /> Assign To Team Member(s) <span className="text-rose-500">*</span>
+                    <Users className="h-3.5 w-3.5 shrink-0 text-violet-500" /> Assign To Team Member(s) <span className="text-red-500 font-bold">*</span>
                   </Label>
                   {task.assigned_to_ids.length > 0 && (
                     <Badge className="text-[11px] bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300 border-0 px-2 py-0.5 font-medium">
@@ -260,7 +301,15 @@ const TaskFormSection = ({
                   )}
                 </div>
 
-                <div className="max-h-36 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800/60 bg-white dark:bg-slate-950 shadow-inner">
+                <div
+                  id={`task-assignees-${index}`}
+                  tabIndex={-1}
+                  className={`max-h-36 overflow-y-auto border rounded-xl divide-y divide-slate-100 dark:divide-slate-800/60 bg-white dark:bg-slate-950 shadow-inner focus:outline-none ${
+                    rowError?.assigned_to_ids
+                      ? "border-red-500 ring-1 ring-red-500"
+                      : "border-slate-200 dark:border-slate-800"
+                  }`}
+                >
                   {assignableEmployees.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-5 text-slate-400 gap-1">
                       <User className="h-5 w-5 opacity-20" />
@@ -302,10 +351,16 @@ const TaskFormSection = ({
                     })
                   )}
                 </div>
+                {rowError?.assigned_to_ids && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.assigned_to_ids}
+                  </p>
+                )}
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       <Button
@@ -1140,6 +1195,8 @@ export default function ProjectManagement() {
   const [memberSearch, setMemberSearch] = useState("");
   // Task list (for create + assign dialog)
   const [taskList, setTaskList] = useState<TaskFormRow[]>([emptyTask()]);
+  const [createErrors, setCreateErrors] = useState<CreateFormErrors>({});
+  const [assignTaskErrors, setAssignTaskErrors] = useState<Record<number, TaskFormError>>({});
   // Manage members dialog
   const [addMemberId, setAddMemberId] = useState("");
 
@@ -1302,7 +1359,19 @@ export default function ProjectManagement() {
     setSelectedMemberIds([]);
     setMemberSearch("");
     setTaskList([emptyTask()]);
+    setCreateErrors({});
     setAddMemberId("");
+  };
+
+  const focusErrorField = (elementId: string) => {
+    requestAnimationFrame(() => {
+      const target = document.getElementById(elementId);
+      if (!target) return;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    });
   };
 
   const toggleMember = (id: number) =>
@@ -1311,11 +1380,39 @@ export default function ProjectManagement() {
     );
 
   const addTaskRow = () => setTaskList((prev) => [...prev, emptyTask()]);
-  const updateTaskRow = (index: number, field: keyof TaskFormRow, value: any) =>
+  const updateTaskRow = (index: number, field: keyof TaskFormRow, value: any) => {
     setTaskList((prev) =>
       prev.map((t, i) => (i === index ? { ...t, [field]: value } : t)),
     );
-  const toggleTaskAssignee = (index: number, userId: number) =>
+    const errorKey =
+      field === "task_name"
+        ? "task_name"
+        : field === "due_date" || field === "start_date"
+          ? "due_date"
+          : null;
+    if (errorKey) {
+      setCreateErrors((prev) => {
+        if (!prev.tasks?.[index]?.[errorKey]) return prev;
+        const nextRow = { ...prev.tasks[index] };
+        delete nextRow[errorKey];
+        const nextTasks = { ...prev.tasks, [index]: nextRow };
+        if (Object.keys(nextRow).length === 0) delete nextTasks[index];
+        return {
+          ...prev,
+          tasks: Object.keys(nextTasks).length > 0 ? nextTasks : undefined,
+        };
+      });
+      setAssignTaskErrors((prev) => {
+        if (!prev[index]?.[errorKey]) return prev;
+        const nextRow = { ...prev[index] };
+        delete nextRow[errorKey];
+        const next = { ...prev, [index]: nextRow };
+        if (Object.keys(nextRow).length === 0) delete next[index];
+        return next;
+      });
+    }
+  };
+  const toggleTaskAssignee = (index: number, userId: number) => {
     setTaskList((prev) =>
       prev.map((t, i) => {
         if (i !== index) return t;
@@ -1325,9 +1422,31 @@ export default function ProjectManagement() {
         return { ...t, assigned_to_ids: ids };
       }),
     );
+    setCreateErrors((prev) => {
+      if (!prev.tasks?.[index]?.assigned_to_ids) return prev;
+      const nextRow = { ...prev.tasks[index] };
+      delete nextRow.assigned_to_ids;
+      const nextTasks = { ...prev.tasks, [index]: nextRow };
+      if (Object.keys(nextRow).length === 0) delete nextTasks[index];
+      return {
+        ...prev,
+        tasks: Object.keys(nextTasks).length > 0 ? nextTasks : undefined,
+      };
+    });
+    setAssignTaskErrors((prev) => {
+      if (!prev[index]?.assigned_to_ids) return prev;
+      const nextRow = { ...prev[index] };
+      delete nextRow.assigned_to_ids;
+      const next = { ...prev, [index]: nextRow };
+      if (Object.keys(nextRow).length === 0) delete next[index];
+      return next;
+    });
+  };
   const removeTaskRow = (index: number) => {
     if (taskList.length === 1) return;
     setTaskList((prev) => prev.filter((_, i) => i !== index));
+    setCreateErrors((prev) => ({ ...prev, tasks: undefined }));
+    setAssignTaskErrors({});
   };
 
   const assignableEmployees = useMemo(() => {
@@ -1374,14 +1493,81 @@ export default function ProjectManagement() {
 
   // ── Handlers ──
   const handleCreate = async () => {
+    const errors: CreateFormErrors = {};
+    let firstErrorElementId: string | null = null;
+
     if (!formData.name.trim()) {
+      errors.name = "Project name is required.";
+      firstErrorElementId = "cp_name";
+    }
+
+    if (!formData.start_date) {
+      errors.start_date = "Start date is required.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_start";
+    }
+
+    if (!formData.end_date) {
+      errors.end_date = "End date is required.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_end";
+    } else if (
+      formData.start_date &&
+      formData.end_date < formData.start_date
+    ) {
+      errors.end_date = "End date cannot be earlier than start date.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_end";
+    }
+
+    const taskErrs: Record<number, TaskFormError> = {};
+    taskList.forEach((t, index) => {
+      const hasTaskInput =
+        Boolean(t.task_name.trim()) ||
+        Boolean(t.description.trim()) ||
+        Boolean(t.start_date) ||
+        Boolean(t.due_date) ||
+        t.assigned_to_ids.length > 0;
+
+      if (!hasTaskInput && taskList.length === 1) {
+        return;
+      }
+
+      const rowErr: TaskFormError = {};
+      if (!t.task_name.trim()) {
+        rowErr.task_name = "Task name is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
+      }
+      if (!t.due_date) {
+        rowErr.due_date = "Due date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      } else if (t.start_date && t.due_date < t.start_date) {
+        rowErr.due_date = "Due date cannot be earlier than start date.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      }
+      if (t.assigned_to_ids.length === 0) {
+        rowErr.assigned_to_ids = "Please select at least one team member.";
+        if (!firstErrorElementId) firstErrorElementId = `task-assignees-${index}`;
+      }
+      if (Object.keys(rowErr).length > 0) {
+        taskErrs[index] = rowErr;
+      }
+    });
+
+    if (Object.keys(taskErrs).length > 0) {
+      errors.tasks = taskErrs;
+    }
+
+    if (errors.name || errors.start_date || errors.end_date || errors.tasks) {
+      setCreateErrors(errors);
       toast({
-        title: "Error",
-        description: "Project name is required",
+        title: "Missing Required Fields",
+        description: "Please fill in the highlighted required fields.",
         variant: "destructive",
       });
+      if (firstErrorElementId) {
+        focusErrorField(firstErrorElementId);
+      }
       return;
     }
+
     if (!formData.person_in_charge_id) {
       toast({
         title: "Error",
@@ -1390,6 +1576,8 @@ export default function ProjectManagement() {
       });
       return;
     }
+
+    setCreateErrors({});
     setIsCreating(true);
     try {
       // status mapping for creation
@@ -1758,18 +1946,48 @@ export default function ProjectManagement() {
 
   const handleAssignTasks = async () => {
     if (!selectedProject) return;
+    const taskErrs: Record<number, TaskFormError> = {};
+    let firstErrorElementId: string | null = null;
+
+    taskList.forEach((t, index) => {
+      const rowErr: TaskFormError = {};
+      if (!t.task_name.trim()) {
+        rowErr.task_name = "Task name is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
+      }
+      if (!t.due_date) {
+        rowErr.due_date = "Due date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      } else if (t.start_date && t.due_date < t.start_date) {
+        rowErr.due_date = "Due date cannot be earlier than start date.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      }
+      if (t.assigned_to_ids.length === 0) {
+        rowErr.assigned_to_ids = "Please select at least one team member.";
+        if (!firstErrorElementId) firstErrorElementId = `task-assignees-${index}`;
+      }
+      if (Object.keys(rowErr).length > 0) {
+        taskErrs[index] = rowErr;
+      }
+    });
+
     const validTasks = taskList.filter(
-      (t) => t.task_name.trim() && t.assigned_to_ids.length > 0,
+      (t) => t.task_name.trim() && t.due_date && t.assigned_to_ids.length > 0,
     );
-    if (!validTasks.length) {
+    if (Object.keys(taskErrs).length > 0 || !validTasks.length) {
+      setAssignTaskErrors(taskErrs);
       toast({
-        title: "Error",
+        title: "Missing Required Fields",
         description:
-          "Add at least one task with a name and at least one assignee",
+          "Please fill in the highlighted task name, due date, and team member fields.",
         variant: "destructive",
       });
+      if (firstErrorElementId) {
+        focusErrorField(firstErrorElementId);
+      }
       return;
     }
+    setAssignTaskErrors({});
     setIsUpdating(true);
     try {
       // Use Bulk API: one API call per task row (which can have multiple assignees)
@@ -1809,6 +2027,7 @@ export default function ProjectManagement() {
   const handleOpenAssignTasks = async (project: Project) => {
     setSelectedProject(project);
     setTaskList([emptyTask()]);
+    setAssignTaskErrors({});
     setIsTaskDialogOpen(true);
     try {
       const normalized = await loadFullProjectDetails(project.project_id);
@@ -2880,86 +3099,140 @@ export default function ProjectManagement() {
       {/* ══════════════════════════════════════
           CREATE PROJECT DIALOG
          ══════════════════════════════════════ */}
-      <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-        <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto p-0 gap-0 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-950">
+      <Dialog
+        open={isCreateDialogOpen}
+        onOpenChange={(open) => {
+          setIsCreateDialogOpen(open);
+          if (!open) setCreateErrors({});
+        }}
+      >
+        <DialogContent className="!flex flex-col w-[calc(100vw-2rem)] max-w-4xl max-h-[90vh] overflow-hidden p-0 gap-0 !rounded-[1.5rem] !border-2 !border-[#858282] shadow-2xl !bg-white dark:!bg-slate-950">
           {/* Dialog Top Header */}
-          <div className="p-6 pb-0 bg-white dark:bg-slate-900 relative rounded-t-2xl">
-            <div className="flex items-center gap-3">
+          <DialogHeader className="!p-6 !pr-14 !bg-[#bae6fd] dark:!bg-sky-950/60 !text-slate-900 dark:!text-white !border-b-2 !border-[#858282] w-full min-w-0 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg text-white flex-shrink-0">
                 <FolderKanban className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold text-slate-900 dark:text-white">
                   Create New Project
                 </DialogTitle>
-                <DialogDescription className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                <DialogDescription className="text-sm text-slate-700 dark:text-slate-300 mt-1">
                   Set up project details, build your team, and assign initial tasks in one place.
                 </DialogDescription>
               </div>
             </div>
-            {/* Horizontal Divider Line */}
-            <div className="mt-[28px] mx-1 h-[1.5px] bg-[#7a7a7a] dark:bg-[#7a7a7a]" />
-          </div>
+          </DialogHeader>
 
-          <div className="p-6 space-y-6">
+          <div className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-6 space-y-6 bg-white dark:bg-slate-950">
             {/* ── Project Details ── */}
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4 min-w-0">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
-                <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600"></div>
+                <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600 shrink-0"></div>
                 Project Details
               </div>
 
-              <div className="space-y-4">
+              <div className="space-y-4 min-w-0">
                 {/* Project Name */}
-                <div className="space-y-1.5">
-                  <Label htmlFor="cp_name" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Project Name <span className="text-rose-500">*</span>
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="cp_name" className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                    Project Name <span className="text-red-500 font-bold">*</span>
                   </Label>
                   <Input
                     id="cp_name"
                     placeholder="e.g., Website Redesign, Marketing Campaign"
                     value={formData.name}
-                    onChange={(e) =>
-                      setFormData({ ...formData, name: e.target.value })
-                    }
-                    className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                    onChange={(e) => {
+                      setFormData({ ...formData, name: e.target.value });
+                      if (createErrors.name) {
+                        setCreateErrors((prev) => ({ ...prev, name: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(createErrors.name)}
+                    className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                      createErrors.name
+                        ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                        : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                    }`}
                   />
+                  {createErrors.name && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {createErrors.name}
+                    </p>
+                  )}
                 </div>
 
                 {/* Dates */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+                  <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="cp_start" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <CalendarDays className="h-3.5 w-3.5 text-violet-500" /> Start Date
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                      <span>Start Date</span>
+                      <span className="text-red-500 font-bold">*</span>
                     </Label>
                     <Input
                       id="cp_start"
                       type="date"
                       value={formData.start_date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, start_date: e.target.value })
-                      }
-                      className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                      onChange={(e) => {
+                        setFormData({ ...formData, start_date: e.target.value });
+                        if (createErrors.start_date || createErrors.end_date) {
+                          setCreateErrors((prev) => ({
+                            ...prev,
+                            start_date: undefined,
+                            end_date:
+                              prev.end_date === "End date cannot be earlier than start date."
+                                ? undefined
+                                : prev.end_date,
+                          }));
+                        }
+                      }}
+                      aria-invalid={Boolean(createErrors.start_date)}
+                      className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                        createErrors.start_date
+                          ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                          : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                      }`}
                     />
+                    {createErrors.start_date && (
+                      <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                        {createErrors.start_date}
+                      </p>
+                    )}
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="cp_end" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                      <CalendarDays className="h-3.5 w-3.5 text-violet-500" /> End Date
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                      <span>End Date</span>
+                      <span className="text-red-500 font-bold">*</span>
                     </Label>
                     <Input
                       id="cp_end"
                       type="date"
                       value={formData.end_date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, end_date: e.target.value })
-                      }
-                      className="h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                      onChange={(e) => {
+                        setFormData({ ...formData, end_date: e.target.value });
+                        if (createErrors.end_date) {
+                          setCreateErrors((prev) => ({ ...prev, end_date: undefined }));
+                        }
+                      }}
+                      aria-invalid={Boolean(createErrors.end_date)}
+                      className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                        createErrors.end_date
+                          ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                          : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                      }`}
                     />
+                    {createErrors.end_date && (
+                      <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                        {createErrors.end_date}
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 {/* Description */}
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 min-w-0">
                   <Label htmlFor="cp_desc" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Description <span className="text-slate-400 font-normal">(optional)</span>
                   </Label>
@@ -2971,14 +3244,14 @@ export default function ProjectManagement() {
                     onChange={(e) =>
                       setFormData({ ...formData, description: e.target.value })
                     }
-                    className="text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg resize-none focus-visible:ring-violet-500"
+                    className="w-full min-w-0 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg resize-none focus-visible:ring-violet-500"
                   />
                 </div>
               </div>
             </div>
 
             {/* ── Build Your Team ── */}
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-3.5">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-3.5 min-w-0">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
                   <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600"></div>
@@ -3040,19 +3313,19 @@ export default function ProjectManagement() {
                     .map((emp) => (
                       <span
                         key={emp.user_id}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 max-w-full"
                       >
-                        <span className="h-4 w-4 rounded-full bg-blue-500 text-white text-[9px] flex items-center justify-center font-bold">
+                        <span className="h-4 w-4 shrink-0 rounded-full bg-blue-500 text-white text-[9px] flex items-center justify-center font-bold">
                           {emp.name?.[0]?.toUpperCase()}
                         </span>
-                        {emp.name}
+                        <span className="truncate">{emp.name}</span>
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             toggleMember(emp.user_id);
                           }}
-                          className="text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5"
+                          className="shrink-0 text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -3107,10 +3380,10 @@ export default function ProjectManagement() {
             </div>
 
             {/* ── Assign Initial Tasks ── */}
-            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4 min-w-0">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
-                  <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600"></div>
+                  <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600 shrink-0"></div>
                   Assign Initial Tasks{" "}
                   <span className="text-slate-400 font-normal text-xs">
                     (Optional)
@@ -3134,12 +3407,13 @@ export default function ProjectManagement() {
                 toggleTaskAssignee={toggleTaskAssignee}
                 removeTaskRow={removeTaskRow}
                 addTaskRow={addTaskRow}
+                taskErrors={createErrors.tasks}
               />
             </div>
           </div>
 
           {/* Dialog Footer */}
-          <DialogFooter className="p-4 sm:px-6 bg-slate-50/80 dark:bg-slate-900/80 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3 rounded-b-2xl">
+          <DialogFooter className="dialog-footer !px-6 !py-4 bg-slate-50/80 dark:bg-slate-900/80 border-t-2 border-[#858282]/30 dark:border-slate-800 flex items-center justify-end gap-3 shrink-0">
             <Button
               type="button"
               variant="outline"
@@ -3189,7 +3463,9 @@ export default function ProjectManagement() {
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="space-y-1.5">
-              <Label>Project Name *</Label>
+              <Label className="inline-flex items-center gap-1">
+                Project Name <span className="text-red-500 font-bold">*</span>
+              </Label>
               <Input
                 value={formData.name}
                 onChange={(e) =>
@@ -3497,7 +3773,13 @@ export default function ProjectManagement() {
       {/* ══════════════════════════════════════
           ASSIGN TASKS DIALOG
          ══════════════════════════════════════ */}
-      <Dialog open={isTaskDialogOpen} onOpenChange={setIsTaskDialogOpen}>
+      <Dialog
+        open={isTaskDialogOpen}
+        onOpenChange={(open) => {
+          setIsTaskDialogOpen(open);
+          if (!open) setAssignTaskErrors({});
+        }}
+      >
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -3521,6 +3803,7 @@ export default function ProjectManagement() {
             toggleTaskAssignee={toggleTaskAssignee}
             removeTaskRow={removeTaskRow}
             addTaskRow={addTaskRow}
+            taskErrors={assignTaskErrors}
           />
 
           <DialogFooter>

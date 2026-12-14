@@ -3129,7 +3129,7 @@ const AttendanceManager: React.FC = () => {
   );
 
   const officeHoursContent = (
-    <div className="space-y-8">
+    <div className="space-y-8 min-w-0 w-full">
 
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -3152,10 +3152,10 @@ const AttendanceManager: React.FC = () => {
         })}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-6 lg:grid-cols-2 items-stretch min-w-0">
         <Card
           ref={globalFormRef}
-          className="shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden transition-all duration-300"
+          className="min-w-0 flex flex-col shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden transition-all duration-300"
         >
           <CardHeader className="space-y-1 pb-4 bg-slate-50/50 dark:bg-slate-800/50 border-b-2 border-black">
             <CardTitle className="text-sm font-black text-black dark:text-white uppercase tracking-widest font-outfit">
@@ -3165,7 +3165,7 @@ const AttendanceManager: React.FC = () => {
               Default schedule for the organization
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6 p-6">
+          <CardContent className="flex-1 flex flex-col justify-between gap-6 p-6 min-w-0">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="global-start" className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Start Time</Label>
@@ -3299,7 +3299,7 @@ const AttendanceManager: React.FC = () => {
 
         <Card
           ref={departmentFormRef}
-          className="shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden transition-all duration-300"
+          className="min-w-0 flex flex-col shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden transition-all duration-300"
         >
           <CardHeader className="space-y-1 pb-4 bg-slate-50/50 dark:bg-slate-800/50 border-b-2 border-black">
             <CardTitle className="text-sm font-black text-black dark:text-white uppercase tracking-widest font-outfit">
@@ -3309,64 +3309,65 @@ const AttendanceManager: React.FC = () => {
               Customize schedule for specific departments
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-6 p-6">
-            <div className="space-y-2">
-              <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Select Department</Label>
-              <Select
-                value={departmentTimingForm.department || undefined}
-                onValueChange={handleDepartmentSelect}
-                disabled={
-                  coreDepartments.length === 0 &&
-                  !departmentTimingForm.department
-                }
-              >
-                <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-black text-sm">
-                  <SelectValue
-                    placeholder={
-                      coreDepartments.length
-                        ? "Choose a department..."
-                        : "No departments available"
-                    }
-                  />
-                </SelectTrigger>
-                <SelectContent className="border-2 border-black rounded-xl">
-                  {coreDepartments.length === 0 ? (
-                    <SelectItem value="__no_departments__" disabled>
-                      {departmentTimingForm.department
-                        ? `Using existing: ${departmentTimingForm.department}`
-                        : "No departments found"}
-                    </SelectItem>
-                  ) : (
-                    <>
-                      {coreDepartments.map((dept) => (
-                        <SelectItem key={dept} value={dept} className="font-bold text-sm">
-                          {dept}
-                        </SelectItem>
-                      ))}
-                      {departmentTimingForm.department &&
-                        !coreDepartments.some(
-                          (dept) =>
-                            dept.trim().toLowerCase() ===
-                            departmentTimingForm.department
-                              ?.trim()
-                              .toLowerCase(),
-                        ) && (
-                          <SelectItem
-                            value={departmentTimingForm.department}
-                            disabled
-                            className="font-bold text-sm"
-                          >
-                            {departmentTimingForm.department} (not in list)
-                          </SelectItem>
-                        )}
-                      <SelectItem value="__clear__" className="text-red-500 font-bold text-sm">
-                        Clear Selection
+          <CardContent className="flex-1 flex flex-col justify-between gap-6 p-6 min-w-0">
+            <div className="space-y-6 min-w-0">
+              <div className="space-y-2 min-w-0">
+                <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Select Department</Label>
+                <Select
+                  value={departmentTimingForm.department || undefined}
+                  onValueChange={handleDepartmentSelect}
+                  disabled={
+                    coreDepartments.length === 0 &&
+                    !departmentTimingForm.department
+                  }
+                >
+                  <SelectTrigger className="w-full min-w-0 h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-black text-sm overflow-hidden [&>span]:min-w-0 [&>span]:truncate [&>span]:text-left">
+                    <SelectValue
+                      placeholder={
+                        coreDepartments.length
+                          ? "Choose a department..."
+                          : "No departments available"
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent className="border-2 border-black rounded-xl w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-trigger-width)]">
+                    {coreDepartments.length === 0 ? (
+                      <SelectItem value="__no_departments__" disabled className="whitespace-normal break-words [overflow-wrap:anywhere]">
+                        {departmentTimingForm.department
+                          ? `Using existing: ${departmentTimingForm.department}`
+                          : "No departments found"}
                       </SelectItem>
-                    </>
-                  )}
-                </SelectContent>
-              </Select>
-            </div>
+                    ) : (
+                      <>
+                        {coreDepartments.map((dept) => (
+                          <SelectItem key={dept} value={dept} className="font-bold text-sm whitespace-normal break-words [overflow-wrap:anywhere]">
+                            {dept}
+                          </SelectItem>
+                        ))}
+                        {departmentTimingForm.department &&
+                          !coreDepartments.some(
+                            (dept) =>
+                              dept.trim().toLowerCase() ===
+                              departmentTimingForm.department
+                                ?.trim()
+                                .toLowerCase(),
+                          ) && (
+                            <SelectItem
+                              value={departmentTimingForm.department}
+                              disabled
+                              className="font-bold text-sm whitespace-normal break-words [overflow-wrap:anywhere]"
+                            >
+                              {departmentTimingForm.department} (not in list)
+                            </SelectItem>
+                          )}
+                        <SelectItem value="__clear__" className="text-red-500 font-bold text-sm">
+                          Clear Selection
+                        </SelectItem>
+                      </>
+                    )}
+                  </SelectContent>
+                </Select>
+              </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
@@ -3478,6 +3479,7 @@ const AttendanceManager: React.FC = () => {
                 />
               </div>
             </div>
+            </div>
 
             <div className="flex flex-wrap justify-end gap-3 pt-6 border-t-2 border-black">
               <Button
@@ -3511,7 +3513,7 @@ const AttendanceManager: React.FC = () => {
         </Card>
       </div>
 
-      <Card className="shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden">
+      <Card className="w-full min-w-0 shadow-xl border-2 border-[#000000] rounded-2xl overflow-hidden">
         <CardHeader className="space-y-1 pb-4 bg-slate-50/50 dark:bg-slate-800/50 border-b-2 border-black">
           <CardTitle className="text-sm font-black text-black dark:text-white uppercase tracking-widest font-outfit">
             Configured Schedules
@@ -3520,27 +3522,29 @@ const AttendanceManager: React.FC = () => {
             Overview of current global and department timings
           </CardDescription>
         </CardHeader>
-        <CardContent className="p-6">
+        <CardContent className="p-6 min-w-0">
           {officeTimings.length > 0 ? (
-            <div className="grid gap-4">
+            <div className="grid grid-cols-1 gap-4 min-w-0">
               {officeTimings.map((timing) => {
                 const isGlobalTiming = !timing.department;
                 return (
                   <div
                     key={timing.id}
-                    className="group border-2 border-black rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 bg-white dark:bg-slate-900 shadow-sm hover:shadow-md transition-all hover:bg-slate-50/50"
+                    className="group min-w-0 w-full border-2 border-black rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 bg-white dark:bg-slate-900 shadow-sm hover:shadow-md transition-all hover:bg-slate-50/50"
                   >
-                    <div className="flex-1">
-                      <div className="flex items-center gap-3 mb-2">
-                        <div className={`h-8 w-8 rounded-lg flex items-center justify-center ${isGlobalTiming ? 'bg-blue-100 text-blue-600' : 'bg-purple-100 text-purple-600'}`}>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start sm:items-center gap-3 mb-3 min-w-0">
+                        <div className={`h-8 w-8 shrink-0 rounded-lg flex items-center justify-center ${isGlobalTiming ? 'bg-blue-100 text-blue-600' : 'bg-purple-100 text-purple-600'}`}>
                           {isGlobalTiming ? <Globe className="h-4 w-4" /> : <Building2 className="h-4 w-4" />}
                         </div>
-                        <h3 className="text-lg font-black text-black dark:text-white uppercase tracking-tight font-outfit">
-                          {isGlobalTiming ? "Global Schedule" : timing.department}
-                        </h3>
-                        {isGlobalTiming && (
-                          <Badge className="bg-blue-600 text-white font-black text-[10px] px-2 py-0.5 rounded-md uppercase">Default</Badge>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                          <h3 className="text-lg font-black text-black dark:text-white uppercase tracking-tight font-outfit min-w-0 max-w-full break-words [overflow-wrap:anywhere] leading-snug">
+                            {isGlobalTiming ? "Global Schedule" : timing.department}
+                          </h3>
+                          {isGlobalTiming && (
+                            <Badge className="shrink-0 bg-blue-600 text-white font-black text-[10px] px-2 py-0.5 rounded-md uppercase">Default</Badge>
+                          )}
+                        </div>
                       </div>
                       <div className="flex flex-wrap gap-3">
                         <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 rounded-xl border border-emerald-100 dark:border-emerald-900">
@@ -3563,7 +3567,7 @@ const AttendanceManager: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <Button
                         size="sm"
                         onClick={() => handleDepartmentTimingEdit(timing)}
@@ -3606,9 +3610,9 @@ const AttendanceManager: React.FC = () => {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {isAdmin ? (
-        <div className="space-y-6">
+        <div className="space-y-6 min-w-0">
           <Tabs
             value={activeTab}
             onValueChange={(value) =>
@@ -3616,14 +3620,14 @@ const AttendanceManager: React.FC = () => {
                 value as "attendance" | "office-hours" | "wfh-requests",
               )
             }
-            className="space-y-6"
+            className="space-y-6 min-w-0"
           >
             {attendanceHeader}
             {tabsContainer}
-            <TabsContent value="attendance" className="space-y-6">
+            <TabsContent value="attendance" className="space-y-6 min-w-0">
               {attendanceContent}
             </TabsContent>
-            <TabsContent value="office-hours" className="space-y-6">
+            <TabsContent value="office-hours" className="space-y-6 min-w-0">
               {officeHoursContent}
             </TabsContent>
             <TabsContent value="wfh-requests" className="space-y-6">
@@ -3667,8 +3671,8 @@ const AttendanceManager: React.FC = () => {
                               id={`wfh-request-${request.id}`}
                               className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
                             >
-                              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                                <div className="space-y-3 flex-1">
+                              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 min-w-0">
+                                <div className="space-y-3 flex-1 min-w-0">
                                   <div className="flex items-center gap-4 flex-wrap">
                                     <div className="flex items-center gap-2 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 rounded-lg border border-blue-100 dark:border-blue-800">
                                       <User className="h-4 w-4 text-blue-600" />
@@ -3694,7 +3698,7 @@ const AttendanceManager: React.FC = () => {
                                       "{request.reason}"
                                     </p>
                                   </div>
-                                  <div className="flex items-center gap-4 text-[10px] font-bold text-slate-500 uppercase tracking-widest pl-1">
+                                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-bold text-slate-500 uppercase tracking-widest pl-1">
                                     <span className="flex items-center gap-1">
                                       <History className="h-3 w-3" />
                                       Submitted: {formatRelativeTime(request.submittedAt)}
@@ -3705,7 +3709,7 @@ const AttendanceManager: React.FC = () => {
                                     </span>
                                   </div>
                                 </div>
-                                <div className="flex flex-row lg:flex-col gap-3 min-w-[140px]">
+                                <div className="flex flex-row lg:flex-col gap-3 min-w-[140px] shrink-0">
                                   <Button
                                     size="lg"
                                     className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-black font-black text-xs uppercase tracking-widest transition-all active:scale-95 shadow-md !h-[36px] min-h-[36px] lg:w-full"
@@ -3783,15 +3787,29 @@ const AttendanceManager: React.FC = () => {
                 <CardContent className="pt-6">
                   <div className="space-y-4">
                     {/* Filter Controls for Recent Decisions */}
-                    <div className="bg-slate-50/50 dark:bg-slate-900/50 p-6 border-b-2 border-black rounded-xl">
-                      <div className="flex flex-col xl:flex-row gap-6 items-end w-full">
-                        <div className="flex-1 w-full xl:w-auto flex flex-col gap-2">
+                    <div className="bg-slate-50/50 dark:bg-slate-900/50 p-5 sm:p-6 border-2 border-black rounded-xl">
+                      <div
+                        className={`grid grid-cols-1 gap-4 items-end w-full ${
+                          wfhDecisionsDurationFilter === "custom"
+                            ? "md:grid-cols-2 xl:grid-cols-5"
+                            : "md:grid-cols-3"
+                        }`}
+                      >
+                        <div className="flex flex-col gap-2 min-w-0">
                           <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
                             Decision Status
                           </Label>
-                          <Select value={wfhRequestFilter} onValueChange={(value: any) => setWfhRequestFilter(value)}>
-                            <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                              <SelectValue placeholder="All Status" />
+                          <Select
+                            value={wfhRequestFilter}
+                            onValueChange={(value: "all" | "approved" | "rejected") =>
+                              setWfhRequestFilter(value)
+                            }
+                          >
+                            <SelectTrigger className="w-full h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                              <div className="flex items-center gap-2 min-w-0 flex-1 text-left">
+                                <CheckCircle2 className="h-4 w-4 shrink-0 text-blue-500" />
+                                <SelectValue placeholder="All Status" />
+                              </div>
                             </SelectTrigger>
                             <SelectContent className="border-2 border-black rounded-xl">
                               <SelectItem value="all">All Decisions</SelectItem>
@@ -3801,67 +3819,86 @@ const AttendanceManager: React.FC = () => {
                           </Select>
                         </div>
 
-                        <div className="flex flex-col md:flex-row items-end gap-4 w-full xl:w-auto">
-                          <div className="flex flex-col gap-2 w-full md:w-[200px]">
-                            <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Time Period</Label>
-                            <Select value={wfhDecisionsDurationFilter} onValueChange={handleWfhDecisionsDurationFilter}>
-                              <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                                <Calendar className="h-4 w-4 mr-2 text-blue-500" />
+                        <div className="flex flex-col gap-2 min-w-0">
+                          <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
+                            Time Period
+                          </Label>
+                          <Select
+                            value={wfhDecisionsDurationFilter}
+                            onValueChange={handleWfhDecisionsDurationFilter}
+                          >
+                            <SelectTrigger className="w-full h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                              <div className="flex items-center gap-2 min-w-0 flex-1 text-left">
+                                <Calendar className="h-4 w-4 shrink-0 text-blue-500" />
                                 <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent className="border-2 border-black rounded-xl">
-                                <SelectItem value="all">All Time</SelectItem>
-                                <SelectItem value="current_month">Current Month</SelectItem>
-                                <SelectItem value="last_month">Last Month</SelectItem>
-                                <SelectItem value="last_3_months">Last 3 Months</SelectItem>
-                                <SelectItem value="last_6_months">Last 6 Months</SelectItem>
-                                <SelectItem value="last_year">Last Year</SelectItem>
-                                <SelectItem value="custom">Custom Range</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
+                              </div>
+                            </SelectTrigger>
+                            <SelectContent className="border-2 border-black rounded-xl">
+                              <SelectItem value="all">All Time</SelectItem>
+                              <SelectItem value="current_month">Current Month</SelectItem>
+                              <SelectItem value="last_month">Last Month</SelectItem>
+                              <SelectItem value="last_3_months">Last 3 Months</SelectItem>
+                              <SelectItem value="last_6_months">Last 6 Months</SelectItem>
+                              <SelectItem value="last_year">Last Year</SelectItem>
+                              <SelectItem value="custom">Custom Range</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
 
-                          {wfhDecisionsDurationFilter === 'custom' && (
-                            <div className="flex items-center gap-4 animate-in fade-in slide-in-from-left-2 duration-300 w-full md:w-auto">
-                              <div className="w-full md:w-[130px]">
-                                <DatePicker
-                                  date={wfhDecisionsStartDate}
-                                  onDateChange={setWfhDecisionsStartDate}
-                                  placeholder="Start"
-                                  className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
-                                />
-                              </div>
-                              <div className="w-full md:w-[130px]">
-                                <DatePicker
-                                  date={wfhDecisionsEndDate}
-                                  onDateChange={setWfhDecisionsEndDate}
-                                  fromDate={wfhDecisionsStartDate}
-                                  placeholder="End"
-                                  className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
-                                />
-                              </div>
+                        {wfhDecisionsDurationFilter === "custom" && (
+                          <>
+                            <div className="flex flex-col gap-2 min-w-0 animate-in fade-in slide-in-from-left-2 duration-300">
+                              <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
+                                Start Date
+                              </Label>
+                              <DatePicker
+                                date={wfhDecisionsStartDate}
+                                onDateChange={setWfhDecisionsStartDate}
+                                placeholder="Start"
+                                className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
+                              />
                             </div>
-                          )}
+                            <div className="flex flex-col gap-2 min-w-0 animate-in fade-in slide-in-from-left-2 duration-300">
+                              <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
+                                End Date
+                              </Label>
+                              <DatePicker
+                                date={wfhDecisionsEndDate}
+                                onDateChange={setWfhDecisionsEndDate}
+                                fromDate={wfhDecisionsStartDate}
+                                placeholder="End"
+                                className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
+                              />
+                            </div>
+                          </>
+                        )}
 
-                          <div className="flex flex-col gap-2 w-full md:w-[180px]">
-                            <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Role Filter</Label>
-                            <Select value={wfhRoleFilter} onValueChange={(value: any) => setWfhRoleFilter(value)}>
-                              <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                                <Filter className="h-4 w-4 mr-2 text-blue-500" />
+                        <div className="flex flex-col gap-2 min-w-0">
+                          <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
+                            Role Filter
+                          </Label>
+                          <Select
+                            value={wfhRoleFilter}
+                            onValueChange={(
+                              value: "all" | "hr" | "manager" | "team_lead" | "employee",
+                            ) => setWfhRoleFilter(value)}
+                          >
+                            <SelectTrigger className="w-full h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                              <div className="flex items-center gap-2 min-w-0 flex-1 text-left">
+                                <Filter className="h-4 w-4 shrink-0 text-blue-500" />
                                 <SelectValue placeholder="All Roles" />
-                              </SelectTrigger>
-                              <SelectContent className="border-2 border-black rounded-xl">
-                                <SelectItem value="all">All Roles</SelectItem>
-                                <SelectItem value="hr">HR</SelectItem>
-                                <SelectItem value="manager">Manager</SelectItem>
-                                <SelectItem value="team_lead">Team Lead</SelectItem>
-                                <SelectItem value="employee">Employee</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
+                              </div>
+                            </SelectTrigger>
+                            <SelectContent className="border-2 border-black rounded-xl">
+                              <SelectItem value="all">All Roles</SelectItem>
+                              <SelectItem value="hr">HR</SelectItem>
+                              <SelectItem value="manager">Manager</SelectItem>
+                              <SelectItem value="team_lead">Team Lead</SelectItem>
+                              <SelectItem value="employee">Employee</SelectItem>
+                            </SelectContent>
+                          </Select>
                         </div>
                       </div>
-
                     </div>
 
                     {isLoadingWfhRequests ? (
@@ -3885,8 +3922,8 @@ const AttendanceManager: React.FC = () => {
                                 id={`wfh-request-${request.id}`}
                                 className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
                               >
-                                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                                  <div className="space-y-3 flex-1">
+                                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 min-w-0">
+                                  <div className="space-y-3 flex-1 min-w-0">
                                     <div className="flex items-center gap-4 flex-wrap">
                                       <div className="flex items-center gap-2 px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
                                         <User className="h-3.5 w-3.5 text-slate-500" />
@@ -3925,7 +3962,7 @@ const AttendanceManager: React.FC = () => {
                                         </p>
                                       </div>
                                     )}
-                                    <div className="flex items-center gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest pt-1 px-1">
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-bold text-slate-400 uppercase tracking-widest pt-1 px-1">
                                       <span className="flex items-center gap-1.5">
                                         <History className="h-3 w-3" />
                                         Submission: {formatDateTimeIST(request.submittedAt, "dd MMM yyyy, hh:mm a")}

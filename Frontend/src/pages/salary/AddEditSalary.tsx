@@ -15,7 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import {
     Loader2, Save, Calculator, ArrowLeft,
-    AlertTriangle, Calendar, TrendingUp, DollarSign, FileText, AlertCircle, RefreshCw, User, CheckCircle2
+    AlertTriangle, Calendar, TrendingUp, FileText, AlertCircle, RefreshCw, User, CheckCircle2
 } from 'lucide-react';
 import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import {
