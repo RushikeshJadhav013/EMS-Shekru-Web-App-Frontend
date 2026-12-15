@@ -160,8 +160,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const [showIncrementForm, setShowIncrementForm] = useState(false);
     const [isCreatingIncrement, setIsCreatingIncrement] = useState(false);
     const [salarySlipHistory, setSalarySlipHistory] = useState<SalarySlipHistoryItem[]>([]);
-    const [currentYearSlips, setCurrentYearSlips] = useState<SalarySlipHistoryItem[]>([]);
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+    const historyRequestIdRef = React.useRef(0);
     const [viewingSlipDetail, setViewingSlipDetail] = useState<SalarySlipViewDetail | null>(null);
     const [isLoadingSlipDetail, setIsLoadingSlipDetail] = useState(false);
     const [isOfferLetterDialogOpen, setIsOfferLetterDialogOpen] = useState(false);
@@ -185,7 +185,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const canEdit = userRole === 'admin' || (userRole === 'hr' && !isSelf);
 
     const [showSensitive, setShowSensitive] = useState(false);
-    const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+    const [selectedYear, setSelectedYear] = useState(() => nowIST().getFullYear());
     const [selectedMonth, setSelectedMonth] = useState<string>("all");
     const [isAnnexureSending, setIsAnnexureSending] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
@@ -224,46 +224,55 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const [archivePage, setArchivePage] = useState(1);
     const archivePerPage = 10;
 
-    const currentCalendarNow = nowIST();
-    const currentCalendarMonth = currentCalendarNow.getMonth() + 1;
-    const currentCalendarYear = currentCalendarNow.getFullYear();
-
-    const currentMonthSlip = React.useMemo(() => {
-        const matching = currentYearSlips.filter(
-            (slip) =>
-                Number(slip.month) === currentCalendarMonth &&
-                Number(slip.year) === currentCalendarYear
-        );
-        if (matching.length === 0) return null;
-        return matching.reduce((latest, slip) =>
-            new Date(slip.generated_at).getTime() > new Date(latest.generated_at).getTime()
-                ? slip
-                : latest
-        );
-    }, [currentYearSlips, currentCalendarMonth, currentCalendarYear]);
-
-    const currentMonthNetSelection = currentMonthSlip?.net_salary ?? 0;
-
     const sortedIncrements = React.useMemo(() => {
         return [...increments].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }, [increments]);
 
-    const uniqueArchiveSlips = React.useMemo(() => {
+    const uniqueSelectedYearSlips = React.useMemo(() => {
         return Array.from(
             salarySlipHistory
-                .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+                .filter((slip) => {
+                    const slipYear = Number(slip.year);
+                    const slipMonth = Number(slip.month);
+                    const matchesUser =
+                        !targetUserId ||
+                        slip.user_id == null ||
+                        String(slip.user_id) === String(targetUserId);
+                    return (
+                        matchesUser &&
+                        slipYear === Number(selectedYear) &&
+                        slipMonth >= 1 &&
+                        slipMonth <= 12
+                    );
+                })
                 .reduce((acc, slip) => {
-                    const key = `${slip.year}-${slip.month}`;
-                    if (!acc.has(key) || new Date(slip.generated_at).getTime() > new Date(acc.get(key)!.generated_at).getTime()) {
+                    const key = `${Number(slip.year)}-${Number(slip.month)}`;
+                    const existing = acc.get(key);
+                    const slipTime = slip.generated_at ? new Date(slip.generated_at).getTime() : 0;
+                    const existingTime = existing?.generated_at ? new Date(existing.generated_at).getTime() : 0;
+                    if (!existing || slipTime > existingTime) {
                         acc.set(key, slip);
                     }
                     return acc;
                 }, new Map<string, SalarySlipHistoryItem>()).values()
-        ).sort((a, b) => {
-            if (b.year !== a.year) return b.year - a.year;
-            return b.month - a.month;
-        });
-    }, [salarySlipHistory, selectedMonth]);
+        );
+    }, [salarySlipHistory, selectedYear, targetUserId]);
+
+    const selectedYearNetSelection = React.useMemo(() => {
+        return uniqueSelectedYearSlips.reduce((total, slip) => {
+            const net = Number(slip.net_salary ?? 0);
+            return total + (Number.isFinite(net) ? net : 0);
+        }, 0);
+    }, [uniqueSelectedYearSlips]);
+
+    const uniqueArchiveSlips = React.useMemo(() => {
+        return uniqueSelectedYearSlips
+            .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+            .sort((a, b) => {
+                if (b.year !== a.year) return b.year - a.year;
+                return b.month - a.month;
+            });
+    }, [uniqueSelectedYearSlips, selectedMonth]);
 
     const months = [
         "January", "February", "March", "April", "May", "June",
@@ -565,15 +574,15 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     }, [targetUserId, toast]);
 
     const loadSalarySlipHistory = useCallback(async () => {
+        const requestId = ++historyRequestIdRef.current;
         try {
             setIsLoadingHistory(true);
             const data = await apiService.getSalarySlipHistory(targetUserId!, selectedYear);
+            if (requestId !== historyRequestIdRef.current) return;
             const history: SalarySlipHistoryItem[] = data?.history || [];
             setSalarySlipHistory(history);
-            if (selectedYear === currentCalendarYear) {
-                setCurrentYearSlips(history);
-            }
         } catch (error: any) {
+            if (requestId !== historyRequestIdRef.current) return;
             // Silently ignore 404 (no employee / no salary record) — expected for users
             // without a salary record. Only surface unexpected errors to the user.
             const msg = error?.message || '';
@@ -588,35 +597,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 });
             }
             setSalarySlipHistory([]);
-            if (selectedYear === currentCalendarYear) {
-                setCurrentYearSlips([]);
-            }
         } finally {
-            setIsLoadingHistory(false);
+            if (requestId === historyRequestIdRef.current) {
+                setIsLoadingHistory(false);
+            }
         }
-    }, [targetUserId, selectedYear, currentCalendarYear, toast]);
-
-    // Ensure current-year salary slip data is available even when browsing another year in the archive
-    useEffect(() => {
-        setCurrentYearSlips([]);
-        if (!targetUserId || selectedYear === currentCalendarYear) return;
-        let cancelled = false;
-        apiService
-            .getSalarySlipHistory(targetUserId, currentCalendarYear)
-            .then((data) => {
-                if (!cancelled) {
-                    setCurrentYearSlips(data?.history || []);
-                }
-            })
-            .catch(() => {
-                if (!cancelled) {
-                    setCurrentYearSlips([]);
-                }
-            });
-        return () => {
-            cancelled = true;
-        };
-    }, [targetUserId, currentCalendarYear, selectedYear]);
+    }, [targetUserId, selectedYear, toast]);
 
     // Load salary slip history when year changes
     useEffect(() => {
@@ -1306,7 +1292,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 />
                                 <SummaryCard
                                     title="Net Selection"
-                                    value={formatCurrency(currentMonthNetSelection)}
+                                    value={formatCurrency(selectedYearNetSelection)}
                                     icon={IndianRupee}
                                     iconColor="text-green-600"
                                     iconBg="bg-green-50"
@@ -1348,7 +1334,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             <div className="flex flex-wrap items-center gap-3">
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Year</Label>
-                                    <Select value={selectedYear.toString()} onValueChange={(v) => setSelectedYear(parseInt(v))}>
+                                    <Select value={selectedYear.toString()} onValueChange={(v) => { setSelectedYear(parseInt(v, 10)); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[85px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1361,7 +1347,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Month</Label>
-                                    <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                                    <Select value={selectedMonth} onValueChange={(v) => { setSelectedMonth(v); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[120px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>

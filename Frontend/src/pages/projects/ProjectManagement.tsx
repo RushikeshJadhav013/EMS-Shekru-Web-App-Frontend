@@ -116,6 +116,7 @@ interface Employee {
 // ─────────────────────────────────────────
 interface TaskFormError {
   task_name?: string;
+  start_date?: string;
   due_date?: string;
   assigned_to_ids?: string;
 }
@@ -232,17 +233,30 @@ const TaskFormSection = ({
 
               {/* Start Date */}
               <div className="sm:col-span-6 space-y-1.5 min-w-0">
-                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" /> Start Date
+                <Label htmlFor={`task-start-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  <span>Start Date</span>
+                  <span className="text-red-500 font-bold">*</span>
                 </Label>
                 <Input
+                  id={`task-start-${index}`}
                   type="date"
                   value={task.start_date || ""}
                   onChange={(e) =>
                     updateTaskRow(index, "start_date", e.target.value)
                   }
-                  className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                  aria-invalid={Boolean(rowError?.start_date)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.start_date
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
                 />
+                {rowError?.start_date && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.start_date}
+                  </p>
+                )}
               </div>
 
               {/* Due Date */}
@@ -850,29 +864,37 @@ function ProjectCard({
       <CardContent className="p-0">
         {/* ── Card Header ── */}
         <div className="p-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} className="truncate">
+          <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1.35fr)_175px_minmax(0,1fr)] lg:items-center gap-4 lg:gap-6 min-w-0">
+            <div className="min-w-0 w-full">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <h3
+                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}
+                  className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]"
+                >
                   {project.name}
                 </h3>
                 <Badge
-                  className={`capitalize border-0 text-[12px] px-2 py-0.5 ${statusColor(project.status)}`}
+                  className={`shrink-0 capitalize border-0 text-[12px] px-2 py-0.5 ${statusColor(project.status)}`}
                 >
                   {statusLabel(project.status)}
                 </Badge>
               </div>
               {project.description && (
-                <p style={{ color: "#000000", fontSize: "12px" }} className="mt-1 line-clamp-2">
+                <p
+                  style={{ color: "#000000", fontSize: "12px" }}
+                  className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] overflow-hidden leading-relaxed"
+                >
                   {project.description}
                 </p>
               )}
               {/* Dates */}
               {(project.start_date || project.end_date) && (
-                <div className="flex items-center gap-3 mt-2"
-                  style={{ color: "#000000", fontSize: "12px" }}>
+                <div
+                  className="flex flex-wrap items-center gap-3 mt-2 min-w-0"
+                  style={{ color: "#000000", fontSize: "12px" }}
+                >
                   <span className="flex items-center gap-1">
-                    <CalendarDays className="h-3 w-3" />
+                    <CalendarDays className="h-3 w-3 shrink-0" />
                     {project.start_date
                       ? formatDateIST(project.start_date, "MMM dd, yyyy")
                       : "—"}
@@ -885,15 +907,18 @@ function ProjectCard({
               )}
               {/* Person in Charge */}
               {(project.person_in_charge_name || project.pic_name) && (
-                <div className="flex items-center gap-1.5 mt-2 bg-indigo-50 dark:bg-indigo-900/20 px-2 py-0.5 rounded-md w-fit border border-indigo-100 dark:border-indigo-800">
-                  <User className="h-3 w-3 text-indigo-500" />
-                  <span style={{ color: "#000000", fontSize: "12px", fontWeight: "bold" }} className="uppercase tracking-tighter">
+                <div className="flex items-center gap-1.5 mt-2 bg-indigo-50 dark:bg-indigo-900/20 px-2 py-0.5 rounded-md w-fit max-w-full border border-indigo-100 dark:border-indigo-800">
+                  <User className="h-3 w-3 shrink-0 text-indigo-500" />
+                  <span
+                    style={{ color: "#000000", fontSize: "12px", fontWeight: "bold" }}
+                    className="uppercase tracking-tighter truncate"
+                  >
                     PIC: {project.person_in_charge_name || project.pic_name}
                   </span>
                 </div>
               )}
             </div>
-            <div className="flex-1 flex justify-center">
+            <div className="flex lg:justify-center shrink-0">
               {(() => {
                 const role = normalizeRole(user?.role);
                 const isPIC = String(user?.id) === String(project.person_in_charge_id || project.pic_id);
@@ -904,33 +929,33 @@ function ProjectCard({
                     value={normalizeStatus(project.status)}
                     onValueChange={(v) => onProjectStatusChange(project.project_id, v)}
                   >
-                    <SelectTrigger className="h-7 border border-black bg-slate-50 dark:bg-slate-900/40 rounded-full px-1.5 text-[9px] font-bold uppercase tracking-tighter w-fit min-w-[75px] focus:ring-0 shadow-sm">
+                    <SelectTrigger className="h-8 w-auto min-w-[140px] max-w-full border border-black bg-slate-50 dark:bg-slate-900/40 rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide whitespace-nowrap focus:ring-0 shadow-sm [&>span]:!flex [&>span]:items-center [&>span]:gap-1.5 [&>span]:whitespace-nowrap">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="rounded-xl shadow-xl border-slate-100 dark:border-slate-800">
-                      <SelectItem value= "Pending" className="hover:bg-transparent focus:bg-transparent">
-                        <span className="flex items-center gap-1 text-amber-600 text-sm font-black uppercase px-2 py-1">
-                          <Clock className="h-3 w-3" /> Pending
+                      <SelectItem value="Pending" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-amber-600 text-xs font-extrabold uppercase">
+                          <Clock className="h-3.5 w-3.5 shrink-0" /> Pending
                         </span>
                       </SelectItem>
-                      <SelectItem value="In Progress" className="hover:bg-transparent focus:bg-transparent">
-                        <span className="flex items-center gap-1 text-blue-600 text-sm font-black uppercase px-2 py-1">
-                          <Clock className="h-3 w-3" /> In Progress
+                      <SelectItem value="In Progress" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-blue-600 text-xs font-extrabold uppercase">
+                          <Clock className="h-3.5 w-3.5 shrink-0" /> In Progress
                         </span>
                       </SelectItem>
-                      <SelectItem value="Completed" className="hover:bg-transparent focus:bg-transparent">
-                        <span className="flex items-center gap-1 text-emerald-600 text-sm font-black uppercase px-2 py-1">
-                          <CheckCircle2 className="h-3 w-3" /> Completed
+                      <SelectItem value="Completed" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-emerald-600 text-xs font-extrabold uppercase">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> Completed
                         </span>
                       </SelectItem>
-                      <SelectItem value="Archived" className="hover:bg-transparent focus:bg-transparent">
-                        <span className="flex items-center gap-1 text-slate-600 text-sm font-black uppercase px-2 py-1">
-                          <ArchiveIcon className="h-3 w-3" /> Archived
+                      <SelectItem value="Archived" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-600 text-xs font-extrabold uppercase">
+                          <ArchiveIcon className="h-3.5 w-3.5 shrink-0" /> Archived
                         </span>
                       </SelectItem>
-                      <SelectItem value="Cancelled" className="hover:bg-transparent focus:bg-transparent">
-                        <span className="flex items-center gap-1 text-red-600 text-sm font-black uppercase px-2 py-1">
-                          <XCircle className="h-3 w-3" /> Cancelled
+                      <SelectItem value="Cancelled" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-red-600 text-xs font-extrabold uppercase">
+                          <XCircle className="h-3.5 w-3.5 shrink-0" /> Cancelled
                         </span>
                       </SelectItem>
                     </SelectContent>
@@ -939,7 +964,7 @@ function ProjectCard({
             </div>
 
             {/* Actions */}
-            <div className="flex-1 flex items-center justify-end gap-1 flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-start lg:justify-end gap-1 shrink-0">
               <Button
                 variant="ghost"
                 size="icon"
@@ -1384,17 +1409,26 @@ export default function ProjectManagement() {
     setTaskList((prev) =>
       prev.map((t, i) => (i === index ? { ...t, [field]: value } : t)),
     );
-    const errorKey =
-      field === "task_name"
-        ? "task_name"
-        : field === "due_date" || field === "start_date"
-          ? "due_date"
-          : null;
-    if (errorKey) {
+    const clearRowErrors = (row: TaskFormError): TaskFormError => {
+      const nextRow = { ...row };
+      if (field === "task_name") {
+        delete nextRow.task_name;
+      } else if (field === "start_date") {
+        delete nextRow.start_date;
+        if (nextRow.due_date === "Due date cannot be earlier than start date.") {
+          delete nextRow.due_date;
+        }
+      } else if (field === "due_date") {
+        delete nextRow.due_date;
+      }
+      return nextRow;
+    };
+
+    if (field === "task_name" || field === "start_date" || field === "due_date") {
       setCreateErrors((prev) => {
-        if (!prev.tasks?.[index]?.[errorKey]) return prev;
-        const nextRow = { ...prev.tasks[index] };
-        delete nextRow[errorKey];
+        const current = prev.tasks?.[index];
+        if (!current) return prev;
+        const nextRow = clearRowErrors(current);
         const nextTasks = { ...prev.tasks, [index]: nextRow };
         if (Object.keys(nextRow).length === 0) delete nextTasks[index];
         return {
@@ -1403,9 +1437,9 @@ export default function ProjectManagement() {
         };
       });
       setAssignTaskErrors((prev) => {
-        if (!prev[index]?.[errorKey]) return prev;
-        const nextRow = { ...prev[index] };
-        delete nextRow[errorKey];
+        const current = prev[index];
+        if (!current) return prev;
+        const nextRow = clearRowErrors(current);
         const next = { ...prev, [index]: nextRow };
         if (Object.keys(nextRow).length === 0) delete next[index];
         return next;
@@ -1535,6 +1569,10 @@ export default function ProjectManagement() {
         rowErr.task_name = "Task name is required.";
         if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
       }
+      if (!t.start_date) {
+        rowErr.start_date = "Start date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-start-${index}`;
+      }
       if (!t.due_date) {
         rowErr.due_date = "Due date is required.";
         if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
@@ -1623,7 +1661,7 @@ export default function ProjectManagement() {
 
         // 2. Assign tasks using Bulk API
         for (const t of taskList) {
-          if (!t.task_name.trim() || t.assigned_to_ids.length === 0) continue;
+          if (!t.task_name.trim() || !t.start_date || !t.due_date || t.assigned_to_ids.length === 0) continue;
 
           try {
             await apiService.assignBulkTasks({
@@ -1955,6 +1993,10 @@ export default function ProjectManagement() {
         rowErr.task_name = "Task name is required.";
         if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
       }
+      if (!t.start_date) {
+        rowErr.start_date = "Start date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-start-${index}`;
+      }
       if (!t.due_date) {
         rowErr.due_date = "Due date is required.";
         if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
@@ -1972,14 +2014,14 @@ export default function ProjectManagement() {
     });
 
     const validTasks = taskList.filter(
-      (t) => t.task_name.trim() && t.due_date && t.assigned_to_ids.length > 0,
+      (t) => t.task_name.trim() && t.start_date && t.due_date && t.assigned_to_ids.length > 0,
     );
     if (Object.keys(taskErrs).length > 0 || !validTasks.length) {
       setAssignTaskErrors(taskErrs);
       toast({
         title: "Missing Required Fields",
         description:
-          "Please fill in the highlighted task name, due date, and team member fields.",
+          "Please fill in the highlighted task name, start date, due date, and team member fields.",
         variant: "destructive",
       });
       if (firstErrorElementId) {
@@ -2446,7 +2488,7 @@ export default function ProjectManagement() {
       </div>
 
       {/* ── Stats ── */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 w-full">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 w-full items-stretch auto-rows-fr">
         {[
           {
             label: "Total Projects",
@@ -2509,6 +2551,7 @@ export default function ProjectManagement() {
             icon={s.icon}
             iconColor={s.iconColor}
             iconBg={s.iconBg}
+            className="h-full [&>div]:p-4 xl:[&>div]:p-5 [&_h3]:text-[13px] xl:[&_h3]:text-[14px]"
           />
         ))}
       </div>

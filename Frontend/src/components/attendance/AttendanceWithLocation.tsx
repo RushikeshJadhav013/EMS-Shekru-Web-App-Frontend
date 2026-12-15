@@ -5,6 +5,8 @@ import { useToast } from '@/components/ui/use-toast';
 import { CheckCircle, Clock, MapPin, AlertCircle, Loader2 } from 'lucide-react';
 import { getCurrentLocation as requestCurrentLocation } from '@/utils/geolocation';
 import { nowIST } from '@/utils/timezone';
+import AttendanceRestrictionBanner from '@/components/attendance/AttendanceRestrictionBanner';
+import { useAttendanceDateRestriction } from '@/hooks/useAttendanceDateRestriction';
 
 interface AttendanceWithLocationProps {
   userId: number;
@@ -20,6 +22,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   currentStatus
 }) => {
   const { toast } = useToast();
+  const attendanceRestriction = useAttendanceDateRestriction();
   const [isLoading, setIsLoading] = useState(false);
   const [location, setLocation] = useState<{
     latitude: number;
@@ -62,6 +65,15 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   }, [fetchLocation]);
 
   const handleCheckIn = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       setIsLoading(true);
       const locationData = await fetchLocation();
@@ -101,6 +113,15 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   };
 
   const handleCheckOut = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       setIsLoading(true);
       const locationData = await fetchLocation();
@@ -209,12 +230,24 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
           {renderLocationInfo()}
         </div>
 
+        <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
         <div className="flex flex-col space-y-2">
           {currentStatus === 'checked-out' && (
             <Button 
               onClick={handleCheckIn}
-              disabled={isLoading || isCheckingLocation}
-              className="w-full"
+              disabled={
+                isLoading ||
+                isCheckingLocation ||
+                attendanceRestriction.isRestricted ||
+                attendanceRestriction.isHolidaysLoading
+              }
+              title={
+                attendanceRestriction.isRestricted
+                  ? attendanceRestriction.message
+                  : undefined
+              }
+              className="w-full disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isLoading ? (
                 <>
@@ -231,8 +264,18 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
             <Button 
               onClick={handleCheckOut}
               variant="outline"
-              disabled={isLoading || isCheckingLocation}
-              className="w-full"
+              disabled={
+                isLoading ||
+                isCheckingLocation ||
+                attendanceRestriction.isRestricted ||
+                attendanceRestriction.isHolidaysLoading
+              }
+              title={
+                attendanceRestriction.isRestricted
+                  ? attendanceRestriction.message
+                  : undefined
+              }
+              className="w-full disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isLoading ? (
                 <>

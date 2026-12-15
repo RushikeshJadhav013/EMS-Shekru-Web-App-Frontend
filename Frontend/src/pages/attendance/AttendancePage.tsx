@@ -12,7 +12,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
 import AttendanceCamera from '@/components/attendance/AttendanceCamera';
+import AttendanceRestrictionBanner from '@/components/attendance/AttendanceRestrictionBanner';
 import WorkSummaryDialog from '@/components/attendance/WorkSummaryDialog';
+import { useAttendanceDateRestriction } from '@/hooks/useAttendanceDateRestriction';
 import { Clock, MapPin, Calendar, LogIn, LogOut, FileText, CheckCircle, AlertCircle, Loader2, User, Home, Send, Edit, Trash2 } from 'lucide-react';
 import { AttendanceRecord } from '@/types';
 import { format } from 'date-fns';
@@ -33,6 +35,7 @@ type GeoLocation = {
 const AttendancePage: React.FC = () => {
   const { user } = useAuth();
   const { t } = useLanguage();
+  const attendanceRestriction = useAttendanceDateRestriction();
   const [viewMode, setViewMode] = useState<'self' | 'wfh'>('self');
   const [showCamera, setShowCamera] = useState(false);
   const [isCheckingIn, setIsCheckingIn] = useState(true);
@@ -498,6 +501,15 @@ const AttendancePage: React.FC = () => {
   }, [viewMode, wfhRequests.length]);
 
   const handleCheckIn = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await refreshLocation();
     } catch (error: any) {
@@ -527,6 +539,15 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleCheckOut = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await refreshLocation();
     } catch (error: any) {
@@ -541,6 +562,16 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleWorkSummarySubmit = async (workSummary: string, deadlineReason?: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowWorkSummaryDialog(false);
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     setIsSubmittingCheckout(true);
     try {
       const activeLocation = await refreshLocation().catch(() => location);
@@ -598,6 +629,16 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleCameraCapture = async (imageData: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCamera(false);
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     setIsLoading(true);
     try {
       const activeLocation = await refreshLocation().catch(() => location);
@@ -1281,14 +1322,45 @@ const AttendancePage: React.FC = () => {
                   )}
                 </div>
 
+                <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
                 <div className="flex gap-3 pt-4">
                   {!currentAttendance ? (
-                    <Button onClick={handleCheckIn} size="lg" className="flex-1 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-md">
+                    <Button
+                      onClick={handleCheckIn}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
+                      size="lg"
+                      className="flex-1 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
                       <LogIn className="h-5 w-5" />
                       {t.attendance.checkIn}
                     </Button>
                   ) : !currentAttendance.checkOutTime ? (
-                    <Button onClick={handleCheckOut} size="lg" className="flex-1 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 shadow-md">
+                    <Button
+                      onClick={handleCheckOut}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading ||
+                        isSubmittingCheckout
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
+                      size="lg"
+                      className="flex-1 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
                       <LogOut className="h-5 w-5" />
                       {t.attendance.checkOut}
                     </Button>
