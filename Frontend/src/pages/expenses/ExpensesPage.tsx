@@ -2232,11 +2232,11 @@ export default function ExpensesPage() {
                               const docStatus = docLoadStatusByExpenseId[request.id];
                               const validLocalName =
                                 !isBackendRecord &&
-                                request.receiptName &&
-                                !isDummyExpenseDocumentName(
-                                  request.receiptName,
-                                  (request as any).invoiceNumber
-                                )
+                                  request.receiptName &&
+                                  !isDummyExpenseDocumentName(
+                                    request.receiptName,
+                                    (request as any).invoiceNumber
+                                  )
                                   ? request.receiptName
                                   : undefined;
                               const displayDocName = validBackendDoc?.document_name || validLocalName;
@@ -2653,13 +2653,12 @@ export default function ExpensesPage() {
               <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Status</span>
                 <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${
-                    viewExpense.status === 'Approved'
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${viewExpense.status === 'Approved'
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                       : viewExpense.status === 'Rejected'
                         ? 'bg-rose-100 text-rose-800 border border-rose-300'
                         : 'bg-amber-100 text-amber-800 border border-amber-300'
-                  }`}
+                    }`}
                 >
                   {viewExpense.status}
                 </span>
@@ -2678,9 +2677,8 @@ export default function ExpensesPage() {
                         handleOpenDocument(viewExpense);
                       }
                     }}
-                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${
-                      isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
-                    }`}
+                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
+                      }`}
                     title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
                   >
                     {openingDocId === viewExpense.id ? (

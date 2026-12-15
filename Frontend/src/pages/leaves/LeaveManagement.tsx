@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import {
   Select,
   SelectContent,
@@ -200,6 +201,8 @@ export default function LeaveManagement() {
   const [historyStatusFilter, setHistoryStatusFilter] = useState<
     "all" | "approved" | "rejected"
   >("all");
+  const [approvalSubTab, setApprovalSubTab] =
+    useState<ApprovalSubTab>("pending");
 
 
   const [formData, setFormData] = useState({
@@ -1556,7 +1559,10 @@ export default function LeaveManagement() {
       .filter(Boolean);
 
     // 1. Apply Visibility Rules (Admin: all, HR: manager/tl/emp, Manager: tl/emp in dept)
+    // Recent Decisions excludes pending requests
     const visibleHistory = approvalHistory.filter((req) => {
+      const reqStatus = String(req.status || "").toLowerCase();
+      if (reqStatus !== "approved" && reqStatus !== "rejected") return false;
       if (userRole === "admin") return true;
       const role = normalize(req.role || "");
 
@@ -1717,6 +1723,9 @@ export default function LeaveManagement() {
 
     return approvalRequests
       .filter((req) => {
+        if (String(req.status || "pending").toLowerCase() !== "pending") {
+          return false;
+        }
         if (userRole === "admin") return true;
         const role = normalize(req.role || "");
 
@@ -1777,7 +1786,7 @@ export default function LeaveManagement() {
   // Reset pagination when filters change
   useEffect(() => {
     setApprovalCurrentPage(1);
-  }, [approvalRequests.length]);
+  }, [getFilteredApprovalRequests.length]);
 
   useEffect(() => {
     setHistoryCurrentPage(1);
@@ -3178,187 +3187,199 @@ export default function LeaveManagement() {
 
         {(canApproveLeaves || canViewTeamLeaves) && (
           <TabsContent value="approvals">
-            <Card className="border-2 border-[#000000] shadow-xl rounded-2xl overflow-hidden">
-              <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
-                <CardTitle className="text-[16px] font-bold text-black dark:text-white" style={{}}>
-                  {canApproveLeaves
-                    ? "Leave Approval Requests"
-                    : "Team Leave Requests"}
-                </CardTitle>
+            <Card className="border-2 border-[#000000] dark:border-slate-700 shadow-xl rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
+              <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <CardTitle className="text-xl font-bold text-black dark:text-white" style={{}}>
+                    {approvalSubTab === "pending"
+                      ? canApproveLeaves
+                        ? "Leave Approval Requests"
+                        : "Team Leave Requests"
+                      : "Recent Decisions"}
+                  </CardTitle>
+                  <ApprovalSubTabs
+                    activeSubTab={approvalSubTab}
+                    onChange={setApprovalSubTab}
+                    pendingCount={getFilteredApprovalRequests.length}
+                  />
+                </div>
               </CardHeader>
-              <CardContent>
-                <div className="space-y-6">
-                  {approvalRequests.length === 0 ? (
-                    <div className="text-center py-8 text-muted-foreground">
-                      <AlertCircle className="h-12 w-12 mx-auto mb-2 opacity-50" />
-                      <p>No leave requests to display</p>
-                    </div>
-                  ) : (
-                    paginatedApprovalRequests.map((request) => {
-                      return (
-                        <div
-                          key={request.id}
-                          id={`leave-request-${request.id}`}
-                          className="border-2 border-[#000000] rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md"
-                        >
-                          <div className="flex flex-col lg:flex-row lg:items-start gap-4">
-                            <div className="space-y-3 flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <User className="h-4 w-4 flex-shrink-0" />
-                                <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
-                                  {request.employeeName}
-                                </span>
-                                {request.role && (
+              <CardContent className="pt-6">
+                {approvalSubTab === "pending" && (
+                  <div className="space-y-6">
+                    {getFilteredApprovalRequests.length === 0 ? (
+                      <div className="text-center py-8 text-muted-foreground">
+                        <AlertCircle className="h-12 w-12 mx-auto mb-2 opacity-50" />
+                        <p>No pending leave requests to display</p>
+                      </div>
+                    ) : (
+                      paginatedApprovalRequests.map((request) => {
+                        return (
+                          <div
+                            key={request.id}
+                            id={`leave-request-${request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 hover:shadow-md"
+                          >
+                            <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+                              <div className="space-y-3 flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <User className="h-4 w-4 flex-shrink-0" />
+                                  <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                                    {request.employeeName}
+                                  </span>
+                                  {request.role && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10 dark:border-slate-600"
+                                      style={{}}
+                                    >
+                                      {request.role}
+                                    </Badge>
+                                  )}
                                   <Badge
-                                    variant="outline"
-                                    className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                                    className={cn(getLeaveTypeColor(request.type), "text-[12px] font-bold bg-transparent border-0 p-0 text-black dark:text-white shadow-none")}
                                     style={{}}
                                   >
-                                    {request.role}
+                                    {request.type}
                                   </Badge>
-                                )}
-                                <Badge
-                                  className={cn(getLeaveTypeColor(request.type), "text-[12px] font-bold bg-transparent border-0 p-0 text-black dark:text-white shadow-none")}
-                                  style={{}}
-                                >
-                                  {request.type}
-                                </Badge>
-                                <span className="text-[12px] text-black dark:text-white font-bold" style={{}}>
-                                  ID: {request.employeeId}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap" style={{}}>
-                                <div className="flex items-center gap-1">
-                                  <FileText className="h-3 w-3" />
-                                  <span>{request.department}</span>
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <CalendarDays className="h-3 w-3" />
-                                  <span>
-                                    {format(request.startDate, "MMM dd")} -{" "}
-                                    {format(request.endDate, "MMM dd, yyyy")}
+                                  <span className="text-[12px] text-black dark:text-white font-bold" style={{}}>
+                                    ID: {request.employeeId}
                                   </span>
                                 </div>
-                                <div className="flex items-center gap-1">
-                                  <Clock className="h-3 w-3" />
-                                  <span>
-                                    {Math.ceil(
-                                      (request.endDate.getTime() -
-                                        request.startDate.getTime()) /
-                                      (1000 * 60 * 60 * 24),
-                                    ) + 1}{" "}
-                                    days
-                                  </span>
+                                <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap" style={{}}>
+                                  <div className="flex items-center gap-1">
+                                    <FileText className="h-3 w-3" />
+                                    <span>{request.department}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <CalendarDays className="h-3 w-3" />
+                                    <span>
+                                      {format(request.startDate, "MMM dd")} -{" "}
+                                      {format(request.endDate, "MMM dd, yyyy")}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <Clock className="h-3 w-3" />
+                                    <span>
+                                      {Math.ceil(
+                                        (request.endDate.getTime() -
+                                          request.startDate.getTime()) /
+                                        (1000 * 60 * 60 * 24),
+                                      ) + 1}{" "}
+                                      days
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="text-sm">
-                                <div className="flex items-start gap-2">
-                                  <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap" style={{}}>Reason:</span>
-                                  <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2" style={{}}>
-                                    <TruncatedText
-                                      text={request.reason}
-                                      maxLength={200}
-                                      textClassName="whitespace-pre-wrap break-words"
-                                    />
+                                <div className="text-sm">
+                                  <div className="flex items-start gap-2">
+                                    <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap" style={{}}>Reason:</span>
+                                    <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2" style={{}}>
+                                      <TruncatedText
+                                        text={request.reason}
+                                        maxLength={200}
+                                        textClassName="whitespace-pre-wrap break-words"
+                                      />
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-2 flex-shrink-0">
-                              {request.status === "pending" &&
-                                canApproveLeaves ? (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
-                                    style={{}}
-                                    onClick={() =>
-                                      handleApproveReject(
-                                        request.id,
-                                        "approved",
-                                      )
-                                    }
-                                    disabled={approvingLeaveId === request.id}
-                                  >
-                                    <CheckCircle className="h-4 w-4 flex-shrink-0" />
-                                    <span className="whitespace-nowrap">
-                                      {approvingLeaveId === request.id
-                                        ? "Processing..."
-                                        : "Approve"}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
-                                    style={{}}
-                                    onClick={() =>
-                                      handleApproveReject(
-                                        request.id,
-                                        "rejected",
-                                      )
-                                    }
-                                    disabled={approvingLeaveId === request.id}
-                                  >
-                                    <XCircle className="h-4 w-4 flex-shrink-0" />
-                                    <span className="whitespace-nowrap">
-                                      {approvingLeaveId === request.id
-                                        ? "Processing..."
-                                        : "Reject"}
-                                    </span>
-                                  </Button>
-                                </>
-                              ) : (
-                                <div className="flex flex-col gap-2 w-full">
-                                  <Badge
-                                    className={`w-full px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 text-center ${getStatusBadgeStyle(request.status)}`}
-                                    style={{}}
-                                  >
-                                    {request.status.charAt(0).toUpperCase() +
-                                      request.status.slice(1)}
-                                  </Badge>
-                                  {request.status !== "pending" &&
-                                    request.approvedBy && (
-                                      <span className="text-[12px] text-black dark:text-white font-bold text-center" style={{}}>
-                                        by {request.approvedBy}
+                              <div className="flex items-center gap-2 flex-shrink-0">
+                                {request.status === "pending" &&
+                                  canApproveLeaves ? (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
+                                      style={{}}
+                                      onClick={() =>
+                                        handleApproveReject(
+                                          request.id,
+                                          "approved",
+                                        )
+                                      }
+                                      disabled={approvingLeaveId === request.id}
+                                    >
+                                      <CheckCircle className="h-4 w-4 flex-shrink-0" />
+                                      <span className="whitespace-nowrap">
+                                        {approvingLeaveId === request.id
+                                          ? "Processing..."
+                                          : "Approve"}
                                       </span>
-                                    )}
-                                </div>
-                              )}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
+                                      style={{}}
+                                      onClick={() =>
+                                        handleApproveReject(
+                                          request.id,
+                                          "rejected",
+                                        )
+                                      }
+                                      disabled={approvingLeaveId === request.id}
+                                    >
+                                      <XCircle className="h-4 w-4 flex-shrink-0" />
+                                      <span className="whitespace-nowrap">
+                                        {approvingLeaveId === request.id
+                                          ? "Processing..."
+                                          : "Reject"}
+                                      </span>
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <div className="flex flex-col gap-2 w-full">
+                                    <Badge
+                                      className={`w-full px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 text-center ${getStatusBadgeStyle(request.status)}`}
+                                      style={{}}
+                                    >
+                                      {request.status.charAt(0).toUpperCase() +
+                                        request.status.slice(1)}
+                                    </Badge>
+                                    {request.status !== "pending" &&
+                                      request.approvedBy && (
+                                        <span className="text-[12px] text-black dark:text-white font-bold text-center" style={{}}>
+                                          by {request.approvedBy}
+                                        </span>
+                                      )}
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })
-                  )}
+                        );
+                      })
+                    )}
 
-                  {/* Pagination for Approval Requests */}
-                  {approvalRequests.length > 0 && (
-                    <div className="mt-6 px-2">
-                      <Pagination
-                        currentPage={approvalCurrentPage}
-                        totalPages={approvalTotalPages}
-                        totalItems={approvalRequests.length}
-                        itemsPerPage={approvalItemsPerPage}
-                        onPageChange={setApprovalCurrentPage}
-                        onItemsPerPageChange={setApprovalItemsPerPage}
-                        showItemsPerPage={true}
-                        showEntriesInfo={true}
-                      />
-                    </div>
-                  )}
+                    {/* Pagination for Approval Requests */}
+                    {getFilteredApprovalRequests.length > 0 && (
+                      <div className="mt-6 px-2">
+                        <Pagination
+                          currentPage={approvalCurrentPage}
+                          totalPages={approvalTotalPages}
+                          totalItems={getFilteredApprovalRequests.length}
+                          itemsPerPage={approvalItemsPerPage}
+                          onPageChange={setApprovalCurrentPage}
+                          onItemsPerPageChange={setApprovalItemsPerPage}
+                          showItemsPerPage={true}
+                          showEntriesInfo={true}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  <div className="pt-6 border-t mt-6">
-                    <h3 className="text-[16px] font-black text-black dark:text-white mb-3" style={{}}>Recent Decisions</h3>
-                    {/* Filters row with labels below heading */}
+                {approvalSubTab === "decisions" && (
+                  <div>
+                    {/* Filters row */}
                     <div className="flex flex-wrap items-end gap-3 mb-4">
                       <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Duration</span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Duration</span>
                         <div className="flex items-center gap-2">
                           <Select
                             value={historyFilter}
                             onValueChange={setHistoryFilter}
                           >
-                            <SelectTrigger className="w-[160px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000]" style={{}}>
+                            <SelectTrigger className="w-[160px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000] dark:border-slate-700" style={{}}>
                               <SelectValue placeholder="Select period" />
                             </SelectTrigger>
                             <SelectContent>
@@ -3384,7 +3405,7 @@ export default function LeaveManagement() {
                                     setCustomHistoryStartDate(undefined);
                                   }
                                 }}
-                                className="h-9 w-[150px] border-2 border-[#000000] text-[13px] font-bold text-black dark:text-white"
+                                className="h-9 w-[150px] border-2 border-[#000000] dark:border-slate-700 text-[13px] font-bold text-black dark:text-white"
                               />
                               <Input
                                 type="date"
@@ -3399,19 +3420,19 @@ export default function LeaveManagement() {
                                   }
                                 }}
                                 min={customHistoryStartDate ? format(customHistoryStartDate, "yyyy-MM-dd") : undefined}
-                                className="h-9 w-[150px] border-2 border-[#000000] text-[13px] font-bold text-black dark:text-white"
+                                className="h-9 w-[150px] border-2 border-[#000000] dark:border-slate-700 text-[13px] font-bold text-black dark:text-white"
                               />
                             </>
                           )}
                         </div>
                       </div>
                       <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Status</span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Status</span>
                         <Select
                           value={historyStatusFilter}
                           onValueChange={(val: any) => setHistoryStatusFilter(val)}
                         >
-                          <SelectTrigger className="w-[130px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000]" style={{}}>
+                          <SelectTrigger className="w-[130px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000] dark:border-slate-700" style={{}}>
                             <SelectValue placeholder="Status" />
                           </SelectTrigger>
                           <SelectContent>
@@ -3421,7 +3442,6 @@ export default function LeaveManagement() {
                           </SelectContent>
                         </Select>
                       </div>
-
                     </div>
 
                     {getFilteredApprovalHistory.length === 0 ? (
@@ -3437,10 +3457,11 @@ export default function LeaveManagement() {
                           {paginatedApprovalHistory.map((request, idx) => (
                             <div
                               key={`hist-${request.isWFH ? "wfh" : "leave"}-${request.id}-${idx}`}
-                              className="border-2 border-[#000000] rounded-lg p-3 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                              id={`leave-request-${request.id}`}
+                              className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                             >
-                              <div className="text-sm flex-1">
-                                <div className="flex items-center gap-2 mb-1">
+                              <div className="text-sm flex-1 min-w-0">
+                                <div className="flex items-center gap-2 mb-1 flex-wrap">
                                   <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
                                     {request.employeeName}
                                   </span>
@@ -3461,8 +3482,13 @@ export default function LeaveManagement() {
                                   {format(request.endDate, "MMM dd, yyyy")} •{" "}
                                   {request.department}
                                 </div>
+                                {request.reason && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2 break-words">
+                                    {request.reason}
+                                  </p>
+                                )}
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <Badge
                                   className={`px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 flex items-center gap-2 ${getStatusBadgeStyle(request.status)}`}
                                   style={{}}
@@ -3497,7 +3523,7 @@ export default function LeaveManagement() {
                       </div>
                     )}
                   </div>
-                </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

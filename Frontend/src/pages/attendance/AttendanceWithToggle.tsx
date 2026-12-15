@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -411,6 +412,8 @@ const AttendanceWithToggle: React.FC = () => {
   >("all");
   const [pendingWfhCurrentPage, setPendingWfhCurrentPage] = useState(1);
   const [pendingWfhItemsPerPage, setPendingWfhItemsPerPage] = useState(10);
+  const [wfhApprovalSubTab, setWfhApprovalSubTab] =
+    useState<ApprovalSubTab>("pending");
   const [selectedWfhRequest, setSelectedWfhRequest] = useState<any>(null);
   const [showWfhRequestDialog, setShowWfhRequestDialog] = useState(false);
   const [isProcessingWfhRequest, setIsProcessingWfhRequest] = useState(false);
@@ -454,7 +457,9 @@ const AttendanceWithToggle: React.FC = () => {
   ]);
 
   const filteredRecentDecisions = useMemo(() => {
-    let filtered = allWfhRequests.filter((req) => req.status !== "pending");
+    let filtered = allWfhRequests.filter(
+      (req) => req.status === "approved" || req.status === "rejected",
+    );
 
     // Apply Status Filter
     if (wfhRequestFilter !== "all") {
@@ -906,9 +911,22 @@ const AttendanceWithToggle: React.FC = () => {
     const pendingList = allWfhRequests.filter((req) => req.status === "pending");
     const pendingIdx = pendingList.findIndex((req) => String(req.wfhId || req.id) === String(wfhId));
     if (pendingIdx >= 0) {
+      setWfhApprovalSubTab("pending");
       const targetPage = Math.floor(pendingIdx / pendingWfhItemsPerPage) + 1;
       if (targetPage !== pendingWfhCurrentPage) {
         setPendingWfhCurrentPage(targetPage);
+      }
+    } else {
+      const decisionIdx = filteredRecentDecisions.findIndex(
+        (req) => String(req.wfhId || req.id) === String(wfhId),
+      );
+      if (decisionIdx >= 0) {
+        setWfhApprovalSubTab("decisions");
+        const targetPage =
+          Math.floor(decisionIdx / recentDecisionsItemsPerPage) + 1;
+        if (targetPage !== recentDecisionsCurrentPage) {
+          setRecentDecisionsCurrentPage(targetPage);
+        }
       }
     }
 
@@ -4475,191 +4493,178 @@ const AttendanceWithToggle: React.FC = () => {
           </Card>
         </>
       ) : viewMode === "wfh_requests" ? (
-        <>
-          {/* Pending WFH Requests Section */}
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-950 dark:to-pink-950">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-xl font-semibold flex items-center gap-2">
-                    <FileText className="h-5 w-5 text-purple-600" />
-                    Pending WFH Requests
-                    {getPendingWfhCount() > 0 && (
-                      <Badge variant="destructive" className="ml-2">
-                        {getPendingWfhCount()}
-                      </Badge>
-                    )}
-                  </CardTitle>
-                  <CardDescription>
-                    Review and approve/reject pending work from home requests
-                  </CardDescription>
-                </div>
-
+        <Card className="border-2 border-[#000000] dark:border-slate-700 shadow-lg rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
+          <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-xl font-bold flex items-center gap-2 text-black dark:text-white">
+                  {wfhApprovalSubTab === "pending" ? (
+                    <FileText className="h-5 w-5 text-blue-600" />
+                  ) : (
+                    <History className="h-5 w-5 text-blue-600" />
+                  )}
+                  {wfhApprovalSubTab === "pending"
+                    ? "WFH Approval Requests"
+                    : "Recent Decisions"}
+                </CardTitle>
+                <CardDescription>
+                  {wfhApprovalSubTab === "pending"
+                    ? "Review and approve/reject pending work from home requests"
+                    : "Approved and rejected WFH requests"}
+                </CardDescription>
               </div>
-            </CardHeader>
-            <CardContent className="pt-6">
-              {isLoadingWfhRequests ? (
-                <div className="flex items-center justify-center py-8">
-                  <Loader2 className="h-8 w-8 animate-spin text-purple-600" />
-                  <span className="ml-2 text-muted-foreground">
-                    Loading requests...
-                  </span>
-                </div>
-              ) : allWfhRequests.filter((req) => req.status === "pending")
-                .length > 0 ? (
-                <>
-                  <div className="space-y-3">
-                    {allWfhRequests
-                      .filter((req) => req.status === "pending")
-                      .slice(
-                        (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
-                        pendingWfhCurrentPage * pendingWfhItemsPerPage,
-                      )
-                      .map((request) => (
-                        <div
-                          key={request.id}
-                          id={`wfh-request-${request.wfhId || request.id}`}
-                          className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
-                        >
-                          <div className="flex items-start justify-between">
-                            <div className="space-y-2 flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <div className="flex items-center gap-2">
-                                  <User className="h-4 w-4 text-blue-600" />
-                                  <span className="font-medium">
-                                    {request.submittedBy}
-                                  </span>
-                                  <Badge variant="outline" className="text-xs">
-                                    {formatRoleDisplay(request.role)}
-                                  </Badge>
+              <ApprovalSubTabs
+                activeSubTab={wfhApprovalSubTab}
+                onChange={setWfhApprovalSubTab}
+                pendingCount={getPendingWfhCount()}
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="pt-6">
+            {wfhApprovalSubTab === "pending" && (
+              <>
+                {isLoadingWfhRequests ? (
+                  <div className="flex items-center justify-center py-8">
+                    <Loader2 className="h-8 w-8 animate-spin text-purple-600" />
+                    <span className="ml-2 text-muted-foreground">
+                      Loading requests...
+                    </span>
+                  </div>
+                ) : allWfhRequests.filter((req) => req.status === "pending")
+                  .length > 0 ? (
+                  <>
+                    <div className="space-y-3">
+                      {allWfhRequests
+                        .filter((req) => req.status === "pending")
+                        .slice(
+                          (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
+                          pendingWfhCurrentPage * pendingWfhItemsPerPage,
+                        )
+                        .map((request) => (
+                          <div
+                            key={request.id}
+                            id={`wfh-request-${request.wfhId || request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                          >
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="space-y-2 flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <div className="flex items-center gap-2">
+                                    <User className="h-4 w-4 text-blue-600" />
+                                    <span className="font-medium text-black dark:text-white">
+                                      {request.submittedBy}
+                                    </span>
+                                    <Badge variant="outline" className="text-xs">
+                                      {formatRoleDisplay(request.role)}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <Calendar className="h-4 w-4 text-green-600" />
+                                    <span className="text-sm text-black dark:text-slate-200">
+                                      {formatDateIST(
+                                        request.startDate,
+                                        "dd MMM yyyy",
+                                      )}{" "}
+                                      -{" "}
+                                      {formatDateIST(
+                                        request.endDate,
+                                        "dd MMM yyyy",
+                                      )}
+                                    </span>
+                                    <Badge variant="outline" className="text-xs">
+                                      {request.type === "full_day"
+                                        ? "Full Day"
+                                        : "Half Day"}
+                                    </Badge>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <Calendar className="h-4 w-4 text-green-600" />
-                                  <span className="text-sm">
-                                    {formatDateIST(
-                                      request.startDate,
-                                      "dd MMM yyyy",
-                                    )}{" "}
-                                    -{" "}
-                                    {formatDateIST(
-                                      request.endDate,
-                                      "dd MMM yyyy",
+                                <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
+                                  {request.reason}
+                                </p>
+                                <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
+                                  <span>
+                                    Submitted:{" "}
+                                    {formatRelativeTime(request.submittedAt)} (
+                                    {formatDateTimeIST(
+                                      request.submittedAt,
+                                      "dd MMM yyyy, hh:mm a",
                                     )}
+                                    )
                                   </span>
-                                  <Badge variant="outline" className="text-xs">
-                                    {request.type === "full_day"
-                                      ? "Full Day"
-                                      : "Half Day"}
-                                  </Badge>
+                                  <span>Department: {request.department}</span>
                                 </div>
                               </div>
-                              <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
-                                {request.reason}
-                              </p>
-                              <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                                <span>
-                                  Submitted:{" "}
-                                  {formatRelativeTime(request.submittedAt)} (
-                                  {formatDateTimeIST(
-                                    request.submittedAt,
-                                    "dd MMM yyyy, hh:mm a",
-                                  )}
-                                  )
-                                </span>
-                                <span>Department: {request.department}</span>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 ml-4">
-                              <Badge variant="secondary">Pending</Badge>
-                              <div className="flex gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="text-green-600 border-green-600 hover:bg-green-50 dark:hover:bg-green-950"
-                                  onClick={() =>
-                                    handleWfhRequestAction(
-                                      request.id,
-                                      "approve",
-                                    )
-                                  }
-                                  disabled={isProcessingWfhRequest}
-                                >
-                                  <CheckCircle className="h-4 w-4 mr-1" />
-                                  Approve
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="text-red-600 border-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-                                  onClick={() => {
-                                    setSelectedWfhRequest(request);
-                                    setShowWfhRequestDialog(true);
-                                  }}
-                                  disabled={isProcessingWfhRequest}
-                                >
-                                  <X className="h-4 w-4 mr-1" />
-                                  Reject
-                                </Button>
+                              <div className="flex items-center gap-2 ml-4 shrink-0">
+                                <Badge variant="secondary">Pending</Badge>
+                                <div className="flex gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-green-600 border-green-600 hover:bg-green-50 dark:hover:bg-green-950"
+                                    onClick={() =>
+                                      handleWfhRequestAction(
+                                        request.id,
+                                        "approve",
+                                      )
+                                    }
+                                    disabled={isProcessingWfhRequest}
+                                  >
+                                    <CheckCircle className="h-4 w-4 mr-1" />
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-red-600 border-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                                    onClick={() => {
+                                      setSelectedWfhRequest(request);
+                                      setShowWfhRequestDialog(true);
+                                    }}
+                                    disabled={isProcessingWfhRequest}
+                                  >
+                                    <X className="h-4 w-4 mr-1" />
+                                    Reject
+                                  </Button>
+                                </div>
                               </div>
                             </div>
                           </div>
+                        ))}
+                    </div>
+                    {allWfhRequests.filter((req) => req.status === "pending")
+                      .length > 0 && (
+                        <div className="mt-4">
+                          <Pagination
+                            currentPage={pendingWfhCurrentPage}
+                            totalPages={Math.ceil(
+                              allWfhRequests.filter(
+                                (req) => req.status === "pending",
+                              ).length / pendingWfhItemsPerPage,
+                            )}
+                            totalItems={
+                              allWfhRequests.filter(
+                                (req) => req.status === "pending",
+                              ).length
+                            }
+                            itemsPerPage={pendingWfhItemsPerPage}
+                            onPageChange={setPendingWfhCurrentPage}
+                            onItemsPerPageChange={setPendingWfhItemsPerPage}
+                            showItemsPerPage={true}
+                          />
                         </div>
-                      ))}
+                      )}
+                  </>
+                ) : (
+                  <div className="text-center py-8 text-muted-foreground">
+                    <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                    <p>No pending WFH requests</p>
+                    <p className="text-sm">All requests have been processed</p>
                   </div>
-                  {allWfhRequests.filter((req) => req.status === "pending")
-                    .length > 0 && (
-                      <div className="mt-4">
-                        <Pagination
-                          currentPage={pendingWfhCurrentPage}
-                          totalPages={Math.ceil(
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length / pendingWfhItemsPerPage,
-                          )}
-                          totalItems={
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length
-                          }
-                          itemsPerPage={pendingWfhItemsPerPage}
-                          onPageChange={setPendingWfhCurrentPage}
-                          onItemsPerPageChange={setPendingWfhItemsPerPage}
-                          showItemsPerPage={true}
-                        />
-                      </div>
-                    )}
-                </>
-              ) : (
-                <div className="text-center py-8 text-muted-foreground">
-                  <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                  <p>No pending WFH requests</p>
-                  <p className="text-sm">All requests have been processed</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                )}
+              </>
+            )}
 
-          {/* Recent Decisions Section */}
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-800">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="h-10 w-10 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
-                    <History className="h-5 w-5 text-white" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-xl font-semibold">
-                      Recent Decisions
-                    </CardTitle>
-                    <CardDescription>
-                      Approved and rejected WFH requests
-                    </CardDescription>
-                  </div>
-                </div>
-
-              </div>
-            </CardHeader>
-            <CardContent className="pt-6">
+            {wfhApprovalSubTab === "decisions" && (
               <div className="space-y-4">
                 {/* Filter Controls for Recent Decisions */}
                 <div className="space-y-4">
@@ -4765,7 +4770,7 @@ const AttendanceWithToggle: React.FC = () => {
                           {filteredRecentDecisions.length} of{" "}
                           {
                             allWfhRequests.filter(
-                              (req) => req.status !== "pending",
+                              (req) => req.status === "approved" || req.status === "rejected",
                             ).length
                           }{" "}
                           decisions
@@ -4796,14 +4801,15 @@ const AttendanceWithToggle: React.FC = () => {
                         .map((request) => (
                           <div
                             key={request.id}
-                            className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                            id={`wfh-request-${request.wfhId || request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                           >
-                            <div className="flex items-start justify-between">
+                            <div className="flex items-start justify-between gap-4">
                               <div className="space-y-2 flex-1 min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <div className="flex items-center gap-2">
                                     <User className="h-4 w-4 text-blue-600" />
-                                    <span className="font-medium">
+                                    <span className="font-medium text-black dark:text-white">
                                       {request.submittedBy}
                                     </span>
                                     <Badge
@@ -4815,7 +4821,7 @@ const AttendanceWithToggle: React.FC = () => {
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <Calendar className="h-4 w-4 text-green-600" />
-                                    <span className="text-sm">
+                                    <span className="text-sm text-black dark:text-slate-200">
                                       {formatDateIST(
                                         request.startDate,
                                         "dd MMM yyyy",
@@ -4839,7 +4845,7 @@ const AttendanceWithToggle: React.FC = () => {
                                 <p className="text-[14px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                   {request.reason}
                                 </p>
-                                <div className="flex items-center gap-4 text-[12px] font-bold text-black dark:text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                                <div className="flex items-center gap-4 text-[12px] font-bold text-black dark:text-white flex-wrap" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                   <p className="font-bold text-[12px] text-black dark:text-white">
                                     {request.submittedBy || "N/A"}
                                   </p>
@@ -4872,7 +4878,7 @@ const AttendanceWithToggle: React.FC = () => {
                                   </div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 ml-4">
+                              <div className="flex items-center gap-2 ml-4 shrink-0">
                                 <Badge
                                   variant={
                                     request.status === "approved"
@@ -4881,8 +4887,8 @@ const AttendanceWithToggle: React.FC = () => {
                                   }
                                   className={
                                     request.status === "approved"
-                                      ? "bg-green-500"
-                                      : ""
+                                      ? "bg-green-500 text-white"
+                                      : "text-white"
                                   }
                                 >
                                   {request.status.charAt(0).toUpperCase() +
@@ -4895,7 +4901,7 @@ const AttendanceWithToggle: React.FC = () => {
                     </div>
 
                     {filteredRecentDecisions.length > 0 && (
-                      <div className="mt-6 border-t pt-4">
+                      <div className="mt-6 border-t border-slate-200 dark:border-slate-700 pt-4">
                         <Pagination
                           currentPage={recentDecisionsCurrentPage}
                           totalPages={Math.ceil(
@@ -4925,9 +4931,9 @@ const AttendanceWithToggle: React.FC = () => {
                   </div>
                 )}
               </div>
-            </CardContent>
-          </Card>
-        </>
+            )}
+          </CardContent>
+        </Card>
       ) : (
         <>
           {/* Work From Home Request View */}

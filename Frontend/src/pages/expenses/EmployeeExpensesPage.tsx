@@ -2272,13 +2272,12 @@ export default function EmployeeExpensesPage() {
               <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Status</span>
                 <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${
-                    viewExpense.status === 'Approved'
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${viewExpense.status === 'Approved'
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                       : viewExpense.status === 'Rejected'
                         ? 'bg-rose-100 text-rose-800 border border-rose-300'
                         : 'bg-amber-100 text-amber-800 border border-amber-300'
-                  }`}
+                    }`}
                 >
                   {viewExpense.status}
                 </span>

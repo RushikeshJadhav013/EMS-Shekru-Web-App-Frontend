@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import { Pagination } from "@/components/ui/pagination";
 import {
   Dialog,
@@ -112,22 +113,32 @@ const WFHRequests: React.FC = () => {
   const [wfhRequests, setWfhRequests] = useState<WFHRequest[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<
-    "my-requests" | "pending-approvals" | "recent-decisions"
+    "my-requests" | "approvals"
   >("my-requests");
+  const [approvalSubTab, setApprovalSubTab] = useState<ApprovalSubTab>("pending");
   const [searchParams] = useSearchParams();
+  const isApprover = ["admin", "hr", "manager", "team_lead"].includes(user?.role || "");
 
   // Handle URL parameters for tab navigation and WFH highlighting
   useEffect(() => {
     const tabParam = searchParams.get("tab");
     const wfhId = searchParams.get("wfhId");
 
-    if (tabParam && ["my-requests", "pending-approvals", "recent-decisions"].includes(tabParam)) {
-      setActiveTab(tabParam as any);
-    } else if (wfhId) {
-      const isApprover = ["admin", "hr", "manager", "team_lead"].includes(user?.role || "");
+    if (tabParam === "my-requests") {
+      setActiveTab("my-requests");
+    } else if (tabParam === "approvals" || tabParam === "pending-approvals") {
       if (isApprover) {
-        setActiveTab("pending-approvals");
+        setActiveTab("approvals");
+        setApprovalSubTab("pending");
       }
+    } else if (tabParam === "recent-decisions") {
+      if (isApprover) {
+        setActiveTab("approvals");
+        setApprovalSubTab("decisions");
+      }
+    } else if (wfhId && isApprover) {
+      setActiveTab("approvals");
+      setApprovalSubTab("pending");
     }
 
     if (wfhId) {
@@ -142,7 +153,7 @@ const WFHRequests: React.FC = () => {
         }
       }, 300);
     }
-  }, [searchParams, user?.role]);
+  }, [searchParams, isApprover]);
   const [statusFilter, setStatusFilter] = useState<
     "all" | "pending" | "approved" | "rejected"
   >("all");
@@ -393,6 +404,7 @@ const WFHRequests: React.FC = () => {
     const currentUserRole = user.role.toLowerCase();
 
     return pendingApprovals.filter((req) => {
+      if ((req.status || "pending").toLowerCase() !== "pending") return false;
       const requesterRole = req.requester_role?.toLowerCase() || "employee";
 
       // Rule 1: HR/Manager requests -> Only Admin can act
@@ -524,7 +536,8 @@ const WFHRequests: React.FC = () => {
   const filteredDecisions = useMemo(() => {
     let filtered = recentDecisions.filter(
       (decision) =>
-        decisionFilter === "all" || decision.status === decisionFilter,
+        (decision.status === "approved" || decision.status === "rejected") &&
+        (decisionFilter === "all" || decision.status === decisionFilter),
     );
 
     // Apply role filter
@@ -754,20 +767,20 @@ const WFHRequests: React.FC = () => {
         onValueChange={(value: any) => setActiveTab(value)}
         className="w-full"
       >
-        <TabsList className="grid w-full grid-cols-3 h-14 bg-gradient-to-r from-slate-100 to-gray-100 dark:from-slate-800 dark:to-gray-800 border-2 border-slate-200 dark:border-slate-700 rounded-lg p-1 gap-1 shadow-sm">
+        <TabsList className={`grid w-full ${isApprover ? "grid-cols-2" : "grid-cols-1"} h-14 bg-gradient-to-r from-slate-100 to-gray-100 dark:from-slate-800 dark:to-gray-800 border-2 border-slate-200 dark:border-slate-700 rounded-lg p-1 gap-1 shadow-sm`}>
           <TabsTrigger
             value="my-requests"
             className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold data-[state=inactive]:text-slate-600 dark:data-[state=inactive]:text-slate-300 data-[state=inactive]:hover:bg-slate-200 dark:data-[state=inactive]:hover:bg-slate-700 transition-all duration-300 rounded-md"
           >
             My Requests
           </TabsTrigger>
-          {["admin", "hr", "manager", "team_lead"].includes(user?.role || "") && (
+          {isApprover && (
             <TabsTrigger
-              value="pending-approvals"
+              value="approvals"
               className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold data-[state=inactive]:text-slate-600 dark:data-[state=inactive]:text-slate-300 data-[state=inactive]:hover:bg-slate-200 dark:data-[state=inactive]:hover:bg-slate-700 transition-all duration-300 rounded-md"
             >
               <ClockIcon className="h-4 w-4 mr-2" />
-              Pending Approvals
+              Approvals
               {visiblePendingApprovals.length > 0 && (
                 <Badge className="ml-2 bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-700">
                   {visiblePendingApprovals.length}
@@ -775,13 +788,6 @@ const WFHRequests: React.FC = () => {
               )}
             </TabsTrigger>
           )}
-          <TabsTrigger
-            value="recent-decisions"
-            className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold data-[state=inactive]:text-slate-600 dark:data-[state=inactive]:text-slate-300 data-[state=inactive]:hover:bg-slate-200 dark:data-[state=inactive]:hover:bg-slate-700 transition-all duration-300 rounded-md"
-          >
-            <History className="h-4 w-4 mr-2" />
-            Recent Decisions
-          </TabsTrigger>
         </TabsList>
 
         {/* My Requests Tab */}
@@ -957,323 +963,322 @@ const WFHRequests: React.FC = () => {
           </Card>
         </TabsContent>
 
-        {/* Pending Approvals Tab */}
-        <TabsContent value="pending-approvals" className="space-y-4">
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
-              <CardTitle className="text-xl font-semibold">
-                Pending Approvals
-              </CardTitle>
-              <CardDescription>
-                Review and process work from home requests
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pt-6">
-              {isLoadingPending ? (
-                <div className="flex items-center justify-center py-8">
-                  <ClockIcon className="h-8 w-8 animate-spin text-blue-600" />
-                  <span className="ml-2 text-muted-foreground">
-                    Loading pending requests...
-                  </span>
-                </div>
-              ) : visiblePendingApprovals.length === 0 ? (
-                <div className="text-center py-8">
-                  <CheckCircle className="h-12 w-12 text-gray-300 mx-auto mb-4" />
-                  <p className="text-muted-foreground">
-                    No pending WFH requests to display
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-3 w-full min-w-0">
-                  {paginatedPendingApprovals.map((request) => (
-                    <div
-                      key={request.id}
-                      id={`wfh-request-${request.id}`}
-                      className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors w-full min-w-0 max-w-full overflow-hidden"
-                    >
-                      <div className="flex items-start justify-between gap-4 w-full min-w-0">
-                        <div className="flex-1 min-w-0 space-y-2">
-                          <div className="flex items-center gap-3 flex-wrap">
-                            <span className="font-bold text-lg">
-                              {request.employee_name}
-                            </span>
-                            <Badge variant="secondary" className="capitalize">
-                              {request.requester_role}
-                            </Badge>
-                            <Badge variant="outline">
-                              {request.wfh_type === "full_day"
-                                ? "Full Day"
-                                : "Half Day"}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-2 text-sm">
-                            <Calendar className="h-4 w-4 text-blue-600" />
-                            <span className="font-medium">
-                              {request.start_date} - {request.end_date}
-                            </span>
-                          </div>
-                          <p className="text-sm text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
-                            Reason: {request.reason}
-                          </p>
-
-                          <div className="flex flex-wrap gap-4 mt-2">
-                            {request.manager_approval && (
-                              <div className="flex items-center gap-1.5 text-xs">
-                                <span className="text-muted-foreground">
-                                  Manager:
-                                </span>
-                                <Badge
-                                  variant={
-                                    request.manager_approval === "approved"
-                                      ? "default"
-                                      : "secondary"
-                                  }
-                                  className="text-[10px]"
-                                >
-                                  {request.manager_approval}
-                                </Badge>
-                              </div>
-                            )}
-                            {request.hr_approval && (
-                              <div className="flex items-center gap-1.5 text-xs">
-                                <span className="text-muted-foreground">
-                                  HR:
-                                </span>
-                                <Badge
-                                  variant={
-                                    request.hr_approval === "approved"
-                                      ? "default"
-                                      : "secondary"
-                                  }
-                                  className="text-[10px]"
-                                >
-                                  {request.hr_approval}
-                                </Badge>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col gap-2 shrink-0 flex-shrink-0">
-                          <Button
-                            className="bg-green-600 hover:bg-green-700 text-white"
-                            onClick={() => handleApproveRequest(request.id)}
-                          >
-                            <CheckCircle className="h-4 w-4 mr-2" />
-                            Approve
-                          </Button>
-                          <Button
-                            variant="destructive"
-                            onClick={() => {
-                              const reason = prompt(
-                                "Please enter rejection reason:",
-                              );
-                              if (reason)
-                                handleRejectRequest(request.id, reason);
-                            }}
-                          >
-                            <XCircle className="h-4 w-4 mr-2" />
-                            Reject
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {visiblePendingApprovals.length > 0 && (
-                <div className="mt-6">
-                  <Pagination
-                    currentPage={pendingApprovalsPage}
-                    totalPages={Math.ceil(
-                      visiblePendingApprovals.length / itemsPerPage,
-                    )}
-                    totalItems={visiblePendingApprovals.length}
-                    itemsPerPage={itemsPerPage}
-                    onPageChange={setPendingApprovalsPage}
-                    onItemsPerPageChange={setItemsPerPage}
-                    showItemsPerPage={true}
+        {/* WFH Approval Section (Pending Requests + Recent Decisions Tabs) */}
+        {isApprover && (
+          <TabsContent value="approvals" className="space-y-4">
+            <Card className="border-[1.5px] border-black dark:border-slate-700 rounded-[20px] shadow-lg bg-white dark:bg-slate-900">
+              <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 rounded-t-[20px]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <CardTitle className="text-xl font-bold text-black dark:text-white">
+                      {approvalSubTab === "pending"
+                        ? "WFH Approval Requests"
+                        : "Recent Decisions"}
+                    </CardTitle>
+                    <CardDescription>
+                      {approvalSubTab === "pending"
+                        ? "Review and process work from home requests"
+                        : "View recently approved and rejected WFH requests"}
+                    </CardDescription>
+                  </div>
+                  <ApprovalSubTabs
+                    activeSubTab={approvalSubTab}
+                    onChange={setApprovalSubTab}
+                    pendingCount={visiblePendingApprovals.length}
                   />
                 </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
+              </CardHeader>
+              <CardContent className="pt-6">
+                {approvalSubTab === "pending" && (
+                  <>
+                    {isLoadingPending ? (
+                      <div className="flex items-center justify-center py-8">
+                        <ClockIcon className="h-8 w-8 animate-spin text-blue-600" />
+                        <span className="ml-2 text-muted-foreground">
+                          Loading pending requests...
+                        </span>
+                      </div>
+                    ) : visiblePendingApprovals.length === 0 ? (
+                      <div className="text-center py-8">
+                        <CheckCircle className="h-12 w-12 text-gray-300 dark:text-slate-600 mx-auto mb-4" />
+                        <p className="text-muted-foreground">
+                          No pending WFH requests to display
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 w-full min-w-0">
+                        {paginatedPendingApprovals.map((request) => (
+                          <div
+                            key={request.id}
+                            id={`wfh-request-${request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors w-full min-w-0 max-w-full overflow-hidden"
+                          >
+                            <div className="flex items-start justify-between gap-4 w-full min-w-0">
+                              <div className="flex-1 min-w-0 space-y-2">
+                                <div className="flex items-center gap-3 flex-wrap">
+                                  <span className="font-bold text-lg text-black dark:text-white">
+                                    {request.employee_name}
+                                  </span>
+                                  <Badge variant="secondary" className="capitalize">
+                                    {request.requester_role}
+                                  </Badge>
+                                  <Badge variant="outline">
+                                    {request.wfh_type === "full_day"
+                                      ? "Full Day"
+                                      : "Half Day"}
+                                  </Badge>
+                                </div>
+                                <div className="flex items-center gap-2 text-sm text-black dark:text-slate-200">
+                                  <Calendar className="h-4 w-4 text-blue-600" />
+                                  <span className="font-medium">
+                                    {request.start_date} - {request.end_date}
+                                  </span>
+                                </div>
+                                <p className="text-sm text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
+                                  Reason: {request.reason}
+                                </p>
 
-        {/* Recent Decisions Tab */}
-        <TabsContent value="recent-decisions" className="space-y-4">
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <CardTitle className="text-xl font-semibold">
-                      Recent Decisions
-                    </CardTitle>
-                    {recentDecisions.length > 0 && (
-                      <Badge variant="outline" className="text-sm">
-                        {recentDecisions.length}
-                      </Badge>
+                                <div className="flex flex-wrap gap-4 mt-2">
+                                  {request.manager_approval && (
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                      <span className="text-muted-foreground">
+                                        Manager:
+                                      </span>
+                                      <Badge
+                                        variant={
+                                          request.manager_approval === "approved"
+                                            ? "default"
+                                            : "secondary"
+                                        }
+                                        className="text-[10px]"
+                                      >
+                                        {request.manager_approval}
+                                      </Badge>
+                                    </div>
+                                  )}
+                                  {request.hr_approval && (
+                                    <div className="flex items-center gap-1.5 text-xs">
+                                      <span className="text-muted-foreground">
+                                        HR:
+                                      </span>
+                                      <Badge
+                                        variant={
+                                          request.hr_approval === "approved"
+                                            ? "default"
+                                            : "secondary"
+                                        }
+                                        className="text-[10px]"
+                                      >
+                                        {request.hr_approval}
+                                      </Badge>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col gap-2 shrink-0 flex-shrink-0">
+                                <Button
+                                  className="bg-green-600 hover:bg-green-700 text-white"
+                                  onClick={() => handleApproveRequest(request.id)}
+                                >
+                                  <CheckCircle className="h-4 w-4 mr-2" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  variant="destructive"
+                                  onClick={() => {
+                                    const reason = prompt(
+                                      "Please enter rejection reason:",
+                                    );
+                                    if (reason)
+                                      handleRejectRequest(request.id, reason);
+                                  }}
+                                >
+                                  <XCircle className="h-4 w-4 mr-2" />
+                                  Reject
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {visiblePendingApprovals.length > 0 && (
+                      <div className="mt-6">
+                        <Pagination
+                          currentPage={pendingApprovalsPage}
+                          totalPages={Math.ceil(
+                            visiblePendingApprovals.length / itemsPerPage,
+                          )}
+                          totalItems={visiblePendingApprovals.length}
+                          itemsPerPage={itemsPerPage}
+                          onPageChange={setPendingApprovalsPage}
+                          onItemsPerPageChange={setItemsPerPage}
+                          showItemsPerPage={true}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {approvalSubTab === "decisions" && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center gap-3 pb-2 border-b border-slate-200 dark:border-slate-700">
+                      <Select
+                        value={roleFilter}
+                        onValueChange={(value: any) => setRoleFilter(value)}
+                      >
+                        <SelectTrigger className="w-[150px]">
+                          <SelectValue placeholder="Filter by Role" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Roles</SelectItem>
+                          <SelectItem value="admin">Admin</SelectItem>
+                          <SelectItem value="hr">HR</SelectItem>
+                          <SelectItem value="manager">Manager</SelectItem>
+                          <SelectItem value="team_lead">Team Lead</SelectItem>
+                          <SelectItem value="employee">Employee</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={durationFilter}
+                        onValueChange={(value: any) => {
+                          setDurationFilter(value);
+                          if (value === "custom") {
+                            setIsCustomRangeDialogOpen(true);
+                          }
+                        }}
+                      >
+                        <SelectTrigger className="w-[200px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Duration</SelectItem>
+                          <SelectItem value="current_month">
+                            Current Month
+                          </SelectItem>
+                          <SelectItem value="last_month">Last Month</SelectItem>
+                          <SelectItem value="last_3_months">
+                            Last 3 Months
+                          </SelectItem>
+                          <SelectItem value="last_6_months">
+                            Last 6 Months
+                          </SelectItem>
+                          <SelectItem value="last_year">Last 1 Year</SelectItem>
+                          <SelectItem value="custom">Custom Range</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select
+                        value={decisionFilter}
+                        onValueChange={(value: any) => setDecisionFilter(value)}
+                      >
+                        <SelectTrigger className="w-[180px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Decisions</SelectItem>
+                          <SelectItem value="approved">Approved</SelectItem>
+                          <SelectItem value="rejected">Rejected</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {isLoadingDecisions ? (
+                      <div className="flex items-center justify-center py-8">
+                        <ClockIcon className="h-8 w-8 animate-spin text-blue-600" />
+                        <span className="ml-2 text-muted-foreground">
+                          Loading decisions...
+                        </span>
+                      </div>
+                    ) : filteredDecisions.length === 0 ? (
+                      <div className="text-center py-8">
+                        <History className="h-12 w-12 text-gray-300 dark:text-slate-600 mx-auto mb-4" />
+                        <p className="text-muted-foreground">
+                          {recentDecisions.length === 0
+                            ? "No decisions found yet"
+                            : "No decisions match the selected filters"}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 w-full min-w-0">
+                        {paginatedRecentDecisions.map((decision) => (
+                          <div
+                            key={decision.id}
+                            id={`wfh-request-${decision.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors w-full min-w-0 max-w-full overflow-hidden"
+                          >
+                            <div className="flex items-start justify-between gap-4 w-full min-w-0">
+                              <div className="flex-1 min-w-0 space-y-2">
+                                <div className="flex items-center gap-3 flex-wrap">
+                                  <span className="font-medium text-sm text-black dark:text-white">
+                                    {decision.employee_name}
+                                  </span>
+                                  <Badge variant="outline" className="text-xs">
+                                    {decision.wfh_type === "full_day"
+                                      ? "Full Day"
+                                      : "Half Day"}
+                                  </Badge>
+                                  {getStatusBadge(decision.status)}
+                                </div>
+                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                  <Calendar className="h-4 w-4" />
+                                  <span>
+                                    {decision.start_date} - {decision.end_date}
+                                  </span>
+                                </div>
+                                <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
+                                  {decision.reason}
+                                </p>
+                                <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
+                                  <span>
+                                    Decision:{" "}
+                                    {formatDateTimeIST(
+                                      new Date(decision.updated_at),
+                                      "dd MMM yyyy, hh:mm a",
+                                    )}
+                                  </span>
+                                  {decision.approved_by && (
+                                    <span>By: {decision.approved_by}</span>
+                                  )}
+                                </div>
+                                {decision.rejection_reason && (
+                                  <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2 min-w-0 max-w-full overflow-hidden">
+                                    <p className="text-sm text-red-800 dark:text-red-200 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
+                                      <strong>Rejection Reason:</strong>{" "}
+                                      {decision.rejection_reason}
+                                    </p>
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 flex-shrink-0">
+                                {getStatusIcon(decision.status)}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {filteredDecisions.length > 0 && (
+                      <div className="mt-6">
+                        <Pagination
+                          currentPage={recentDecisionsPage}
+                          totalPages={Math.ceil(
+                            filteredDecisions.length / itemsPerPage,
+                          )}
+                          totalItems={filteredDecisions.length}
+                          itemsPerPage={itemsPerPage}
+                          onPageChange={setRecentDecisionsPage}
+                          onItemsPerPageChange={setItemsPerPage}
+                          showItemsPerPage={true}
+                        />
+                      </div>
                     )}
                   </div>
-                  <CardDescription>
-                    View recently approved and rejected WFH requests
-                  </CardDescription>
-                </div>
-                <div className="flex items-center gap-3">
-                  <Select
-                    value={roleFilter}
-                    onValueChange={(value: any) => setRoleFilter(value)}
-                  >
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Filter by Role" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Roles</SelectItem>
-                      <SelectItem value="admin">Admin</SelectItem>
-                      <SelectItem value="hr">HR</SelectItem>
-                      <SelectItem value="manager">Manager</SelectItem>
-                      <SelectItem value="team_lead">Team Lead</SelectItem>
-                      <SelectItem value="employee">Employee</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={durationFilter}
-                    onValueChange={(value: any) => {
-                      setDurationFilter(value);
-                      if (value === "custom") {
-                        setIsCustomRangeDialogOpen(true);
-                      }
-                    }}
-                  >
-                    <SelectTrigger className="w-[200px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Duration</SelectItem>
-                      <SelectItem value="current_month">
-                        Current Month
-                      </SelectItem>
-                      <SelectItem value="last_month">Last Month</SelectItem>
-                      <SelectItem value="last_3_months">
-                        Last 3 Months
-                      </SelectItem>
-                      <SelectItem value="last_6_months">
-                        Last 6 Months
-                      </SelectItem>
-                      <SelectItem value="last_year">Last 1 Year</SelectItem>
-                      <SelectItem value="custom">Custom Range</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={decisionFilter}
-                    onValueChange={(value: any) => setDecisionFilter(value)}
-                  >
-                    <SelectTrigger className="w-[180px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Decisions</SelectItem>
-                      <SelectItem value="approved">Approved</SelectItem>
-                      <SelectItem value="rejected">Rejected</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-6">
-              {isLoadingDecisions ? (
-                <div className="flex items-center justify-center py-8">
-                  <ClockIcon className="h-8 w-8 animate-spin text-blue-600" />
-                  <span className="ml-2 text-muted-foreground">
-                    Loading decisions...
-                  </span>
-                </div>
-              ) : filteredDecisions.length === 0 ? (
-                <div className="text-center py-8">
-                  <History className="h-12 w-12 text-gray-300 mx-auto mb-4" />
-                  <p className="text-muted-foreground">
-                    {recentDecisions.length === 0
-                      ? "No decisions found yet"
-                      : "No decisions match the selected filters"}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-3 w-full min-w-0">
-                  {paginatedRecentDecisions.map((decision) => (
-                    <div
-                      key={decision.id}
-                      className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors w-full min-w-0 max-w-full overflow-hidden"
-                    >
-                      <div className="flex items-start justify-between gap-4 w-full min-w-0">
-                        <div className="flex-1 min-w-0 space-y-2">
-                          <div className="flex items-center gap-3 flex-wrap">
-                            <span className="font-medium text-sm">
-                              {decision.employee_name}
-                            </span>
-                            <Badge variant="outline" className="text-xs">
-                              {decision.wfh_type === "full_day"
-                                ? "Full Day"
-                                : "Half Day"}
-                            </Badge>
-                            {getStatusBadge(decision.status)}
-                          </div>
-                          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                            <Calendar className="h-4 w-4" />
-                            <span>
-                              {decision.start_date} - {decision.end_date}
-                            </span>
-                          </div>
-                          <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
-                            {decision.reason}
-                          </p>
-                          <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
-                            <span>
-                              Decision:{" "}
-                              {formatDateTimeIST(
-                                new Date(decision.updated_at),
-                                "dd MMM yyyy, hh:mm a",
-                              )}
-                            </span>
-                            {decision.approved_by && (
-                              <span>By: {decision.approved_by}</span>
-                            )}
-                          </div>
-                          {decision.rejection_reason && (
-                            <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2 min-w-0 max-w-full overflow-hidden">
-                              <p className="text-sm text-red-800 dark:text-red-200 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
-                                <strong>Rejection Reason:</strong>{" "}
-                                {decision.rejection_reason}
-                              </p>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0 flex-shrink-0">
-                          {getStatusIcon(decision.status)}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {filteredDecisions.length > 0 && (
-                <div className="mt-6">
-                  <Pagination
-                    currentPage={recentDecisionsPage}
-                    totalPages={Math.ceil(
-                      filteredDecisions.length / itemsPerPage,
-                    )}
-                    totalItems={filteredDecisions.length}
-                    itemsPerPage={itemsPerPage}
-                    onPageChange={setRecentDecisionsPage}
-                    onItemsPerPageChange={setItemsPerPage}
-                    showItemsPerPage={true}
-                  />
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        )}
       </Tabs>
 
       {/* Edit Dialog */}
