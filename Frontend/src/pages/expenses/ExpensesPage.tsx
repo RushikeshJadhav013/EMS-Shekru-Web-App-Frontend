@@ -158,32 +158,9 @@ export const normalizeToYMD = (rawDate: string | undefined | null): string | nul
   return null;
 };
 
-/**
- * Builds numbered page buttons with ellipses for large page counts.
- */
-export const getPaginationPageRange = (
-  totalPages: number,
-  currentPage: number
-): (number | '...')[] => {
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, index) => index + 1);
-  }
-  const safePage = Math.min(Math.max(1, currentPage), totalPages);
-  const pages: (number | '...')[] = [1];
-  if (safePage > 3) {
-    pages.push('...');
-  }
-  const start = Math.max(2, safePage - 1);
-  const end = Math.min(totalPages - 1, safePage + 1);
-  for (let i = start; i <= end; i++) {
-    pages.push(i);
-  }
-  if (safePage < totalPages - 2) {
-    pages.push('...');
-  }
-  pages.push(totalPages);
-  return pages;
-};
+import { getPaginationPageRange, ExpensePagination } from '@/components/expenses/ExpensePagination';
+
+export { getPaginationPageRange };
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 const DELETED_EXPENSES_KEY = 'staffly_deleted_expenses_ids';
@@ -770,9 +747,14 @@ export default function ExpensesPage() {
   const [appliedCustomFromDate, setAppliedCustomFromDate] = useState<string>('');
   const [appliedCustomToDate, setAppliedCustomToDate] = useState<string>('');
 
-  // Admin Expense List Pagination
+  // Admin Expense List Pagination (default 10 records per page)
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const [itemsPerPage, setItemsPerPage] = useState(10);
+
+  const handleItemsPerPageChange = (nextItemsPerPage: number) => {
+    setItemsPerPage(nextItemsPerPage);
+    setCurrentPage(1);
+  };
 
   // Reset pagination to page 1 whenever search or filter criteria change
   useEffect(() => {
@@ -1286,7 +1268,8 @@ export default function ExpensesPage() {
 
   // Admin Expense List Derived Pagination
   const totalPages = Math.ceil(filteredExpenses.length / itemsPerPage) || 1;
-  const startIndex = (currentPage - 1) * itemsPerPage;
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safeCurrentPage - 1) * itemsPerPage;
   const paginatedExpenses = filteredExpenses.slice(startIndex, startIndex + itemsPerPage);
 
   // Auto-adjust page if current page exceeds total pages
@@ -2071,56 +2054,15 @@ export default function ExpensesPage() {
           </div>
 
           {/* Pagination for Admin Expense List */}
-          {filteredExpenses.length > 0 && (
-            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-2 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-              <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                Showing {filteredExpenses.length === 0 ? 0 : startIndex + 1}–{Math.min(startIndex + itemsPerPage, filteredExpenses.length)} of {filteredExpenses.length} expenses
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-                  disabled={currentPage === 1}
-                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  Previous
-                </Button>
-
-                <div className="flex items-center gap-1">
-                  {Array.from({ length: totalPages }, (_, index) => index + 1).map((page) => {
-                    const isSelected = currentPage === page;
-                    return (
-                      <button
-                        key={page}
-                        type="button"
-                        onClick={() => setCurrentPage(page)}
-                        style={isSelected ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                        className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${isSelected
-                          ? 'bg-[#2563EB] text-white shadow-sm'
-                          : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
-                      >
-                        {page}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
-                  disabled={currentPage === totalPages}
-                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                >
-                  Next
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          )}
+          <ExpensePagination
+            currentPage={safeCurrentPage}
+            totalItems={filteredExpenses.length}
+            itemsPerPage={itemsPerPage}
+            onPageChange={setCurrentPage}
+            onItemsPerPageChange={handleItemsPerPageChange}
+            entriesLabel="expenses"
+            keyPrefix="admin-expenses"
+          />
         </div>
       )}
 
