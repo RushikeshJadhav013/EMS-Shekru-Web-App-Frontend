@@ -30,6 +30,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import {
   Calendar,
   Clock,
@@ -285,6 +286,7 @@ const AttendanceManager: React.FC = () => {
   const [wfhItemsPerPage, setWfhItemsPerPage] = useState(10);
   const [pendingWfhCurrentPage, setPendingWfhCurrentPage] = useState(1);
   const [pendingWfhItemsPerPage, setPendingWfhItemsPerPage] = useState(10);
+  const [wfhApprovalSubTab, setWfhApprovalSubTab] = useState<ApprovalSubTab>("pending");
   const [wfhDecisionsDurationFilter, setWfhDecisionsDurationFilter] =
     useState<string>("all");
   const [wfhDecisionsStartDate, setWfhDecisionsStartDate] = useState<
@@ -350,7 +352,9 @@ const AttendanceManager: React.FC = () => {
   };
 
   const filteredRecentDecisions = useMemo(() => {
-    let filtered = allWfhRequests.filter((req) => req.status !== "pending");
+    let filtered = allWfhRequests.filter(
+      (req) => req.status === "approved" || req.status === "rejected",
+    );
 
     // Apply Status Filter
     if (wfhRequestFilter !== "all") {
@@ -762,6 +766,7 @@ const AttendanceManager: React.FC = () => {
     const pendingList = allWfhRequests.filter((req) => req.status === "pending");
     const pendingIdx = pendingList.findIndex((req) => String(req.id) === String(wfhId));
     if (pendingIdx >= 0) {
+      setWfhApprovalSubTab("pending");
       const targetPage = Math.floor(pendingIdx / pendingWfhItemsPerPage) + 1;
       if (targetPage !== pendingWfhCurrentPage) {
         setPendingWfhCurrentPage(targetPage);
@@ -769,6 +774,7 @@ const AttendanceManager: React.FC = () => {
     } else {
       const decisionIdx = filteredRecentDecisions.findIndex((req) => String(req.id) === String(wfhId));
       if (decisionIdx >= 0) {
+        setWfhApprovalSubTab("decisions");
         const targetPage = Math.floor(decisionIdx / wfhItemsPerPage) + 1;
         if (targetPage !== wfhCurrentPage) {
           setWfhCurrentPage(targetPage);
@@ -3627,346 +3633,341 @@ const AttendanceManager: React.FC = () => {
               {officeHoursContent}
             </TabsContent>
             <TabsContent value="wfh-requests" className="space-y-6">
-              {/* Pending WFH Requests Section */}
-              <Card className="border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 rounded-2xl overflow-hidden">
-                <CardHeader className="bg-slate-50/50 dark:bg-slate-800/50 px-6 py-5 border-b-2 border-black">
-                  <CardTitle className="text-xl font-black text-[#000000] dark:text-white tracking-tight font-outfit uppercase flex items-center gap-3">
-                    <FileText className="h-6 w-6 text-blue-600" />
-                    WFH Pending Requests
-                    {getAdminPendingWfhCount() > 0 && (
-                      <Badge className="bg-rose-500 text-white border-0 h-6 px-2 text-[10px] font-black rounded-full">
-                        {getAdminPendingWfhCount()}
-                      </Badge>
-                    )}
-                  </CardTitle>
-                  <CardDescription className="text-xs font-bold text-[#5e5b5b] dark:text-slate-400 tracking-wider mt-1 uppercase">
-                    Review and process recent work from home requests
-                  </CardDescription>
-                </CardHeader>
-                <CardContent className="pt-6">
-                  {isLoadingWfhRequests ? (
-                    <div className="flex items-center justify-center py-8">
-                      <Timer className="h-8 w-8 animate-spin text-purple-600" />
-                      <span className="ml-2 text-muted-foreground">
-                        Loading requests...
-                      </span>
+              <Card className="border-2 border-[#000000] dark:border-slate-700 shadow-xl bg-white dark:bg-slate-900 rounded-2xl overflow-hidden">
+                <CardHeader className="bg-slate-50/50 dark:bg-slate-800/50 px-6 py-5 border-b-2 border-black dark:border-slate-700">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                      <CardTitle className="text-xl font-black text-[#000000] dark:text-white tracking-tight font-outfit uppercase flex items-center gap-3">
+                        {wfhApprovalSubTab === "pending" ? (
+                          <FileText className="h-6 w-6 text-blue-600" />
+                        ) : (
+                          <History className="h-6 w-6 text-blue-600" />
+                        )}
+                        {wfhApprovalSubTab === "pending"
+                          ? "WFH Approval Requests"
+                          : "Recent Decisions"}
+                      </CardTitle>
+                      <CardDescription className="text-xs font-bold text-[#5e5b5b] dark:text-slate-400 tracking-wider mt-1 uppercase">
+                        {wfhApprovalSubTab === "pending"
+                          ? "Review and process pending work from home requests"
+                          : "History of approved and rejected WFH requests"}
+                      </CardDescription>
                     </div>
-                  ) : allWfhRequests.filter((req) => req.status === "pending")
-                    .length > 0 ? (
-                    <>
-                      <div className="space-y-3">
-                        {allWfhRequests
-                          .filter((req) => req.status === "pending")
-                          .slice(
-                            (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
-                            pendingWfhCurrentPage * pendingWfhItemsPerPage,
-                          )
-                          .map((request) => (
-                            <div
-                              key={request.id}
-                              id={`wfh-request-${request.id}`}
-                              className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
-                            >
-                              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                                <div className="space-y-3 flex-1">
-                                  <div className="flex items-center gap-4 flex-wrap">
-                                    <div className="flex items-center gap-2 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 rounded-lg border border-blue-100 dark:border-blue-800">
-                                      <User className="h-4 w-4 text-blue-600" />
-                                      <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
-                                        {request.submittedBy}
-                                      </span>
-                                      <Badge variant="outline" className="text-[10px] font-bold border-blue-200 text-blue-700 bg-white">
-                                        {formatRoleDisplay(request.role)}
-                                      </Badge>
-                                    </div>
-                                    <div className="flex items-center gap-2 px-3 py-1 bg-emerald-50 dark:bg-emerald-900/30 rounded-lg border border-emerald-100 dark:border-emerald-800">
-                                      <Calendar className="h-4 w-4 text-emerald-600" />
-                                      <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
-                                        {formatDateIST(request.startDate, "dd MMM yyyy")} - {formatDateIST(request.endDate, "dd MMM yyyy")}
-                                      </span>
-                                      <Badge variant="outline" className="text-[10px] font-bold border-emerald-200 text-emerald-700 bg-white">
-                                        {request.type === "full_day" ? "Full Day" : "Half Day"}
-                                      </Badge>
-                                    </div>
-                                  </div>
-                                  <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-800 min-w-0 max-w-full overflow-hidden">
-                                    <p className="text-sm font-bold text-slate-700 dark:text-slate-300 leading-relaxed italic break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
-                                      "{request.reason}"
-                                    </p>
-                                  </div>
-                                  <div className="flex items-center gap-4 text-[10px] font-bold text-slate-500 uppercase tracking-widest pl-1">
-                                    <span className="flex items-center gap-1">
-                                      <History className="h-3 w-3" />
-                                      Submitted: {formatRelativeTime(request.submittedAt)}
-                                    </span>
-                                    <span className="flex items-center gap-1">
-                                      <Globe className="h-3 w-3" />
-                                      Dept: {request.department}
-                                    </span>
-                                  </div>
-                                </div>
-                                <div className="flex flex-row lg:flex-col gap-3 min-w-[140px]">
-                                  <Button
-                                    size="lg"
-                                    className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-black font-black text-xs uppercase tracking-widest transition-all active:scale-95 shadow-md !h-[36px] min-h-[36px] lg:w-full"
-                                    onClick={() => handleAdminWfhRequestAction(request.id, "approve")}
-                                    disabled={isProcessingWfhRequest}
-                                  >
-                                    <CheckCircle className="h-4 w-4 mr-2" />
-                                    Approve
-                                  </Button>
-                                  <Button
-                                    size="lg"
-                                    className="!h-[36px] min-h-[36px] px-6 rounded-xl bg-rose-600 hover:bg-rose-700 text-white border-2 border-black font-black text-xs uppercase tracking-widest transition-all active:scale-95 lg:w-full"
-                                    onClick={() => {
-                                      setSelectedWfhRequest(request);
-                                      setShowWfhRequestDialog(true);
-                                    }}
-                                    disabled={isProcessingWfhRequest}
-                                  >
-                                    <XCircle className="h-4 w-4 mr-2 text-white" />
-                                    Reject
-                                  </Button>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                      <div className="mt-4">
-                        <Pagination
-                          currentPage={pendingWfhCurrentPage}
-                          totalPages={Math.ceil(
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length / pendingWfhItemsPerPage,
-                          )}
-                          totalItems={
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length
-                          }
-                          itemsPerPage={pendingWfhItemsPerPage}
-                          onPageChange={setPendingWfhCurrentPage}
-                          onItemsPerPageChange={setPendingWfhItemsPerPage}
-                          showItemsPerPage={true}
-                        />
-                      </div>
-                    </>
-                  ) : (
-                    <div className="text-center py-8 text-muted-foreground">
-                      <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                      <p>No pending WFH requests</p>
-                      <p className="text-sm">All requests have been processed</p>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card className="border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 rounded-2xl overflow-hidden mt-8">
-                <CardHeader className="bg-slate-50/50 dark:bg-slate-800/50 px-6 py-5 border-b-2 border-black">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-4">
-                      <div className="h-12 w-12 rounded-xl bg-[#000000] flex items-center justify-center shadow-lg transition-transform duration-300 hover:scale-110">
-                        <History className="h-6 w-6 text-white" />
-                      </div>
-                      <div>
-                        <CardTitle className="text-xl font-black text-[#000000] dark:text-white tracking-tight font-outfit uppercase">
-                          Recent WFH Decisions
-                        </CardTitle>
-                        <CardDescription className="text-xs font-bold text-[#5e5b5b] dark:text-slate-400 tracking-wider mt-1 uppercase">
-                          History of processed requests
-                        </CardDescription>
-                      </div>
-                    </div>
+                    <ApprovalSubTabs
+                      activeSubTab={wfhApprovalSubTab}
+                      onChange={setWfhApprovalSubTab}
+                      pendingCount={getAdminPendingWfhCount()}
+                    />
                   </div>
                 </CardHeader>
                 <CardContent className="pt-6">
-                  <div className="space-y-4">
-                    {/* Filter Controls for Recent Decisions */}
-                    <div className="bg-slate-50/50 dark:bg-slate-900/50 p-6 border-b-2 border-black rounded-xl">
-                      <div className="flex flex-col xl:flex-row gap-6 items-end w-full">
-                        <div className="flex-1 w-full xl:w-auto flex flex-col gap-2">
-                          <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
-                            Decision Status
-                          </Label>
-                          <Select value={wfhRequestFilter} onValueChange={(value: any) => setWfhRequestFilter(value)}>
-                            <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                              <SelectValue placeholder="All Status" />
-                            </SelectTrigger>
-                            <SelectContent className="border-2 border-black rounded-xl">
-                              <SelectItem value="all">All Decisions</SelectItem>
-                              <SelectItem value="approved">Approved</SelectItem>
-                              <SelectItem value="rejected">Rejected</SelectItem>
-                            </SelectContent>
-                          </Select>
+                  {wfhApprovalSubTab === "pending" && (
+                    <>
+                      {isLoadingWfhRequests ? (
+                        <div className="flex items-center justify-center py-8">
+                          <Timer className="h-8 w-8 animate-spin text-purple-600" />
+                          <span className="ml-2 text-muted-foreground">
+                            Loading requests...
+                          </span>
                         </div>
-
-                        <div className="flex flex-col md:flex-row items-end gap-4 w-full xl:w-auto">
-                          <div className="flex flex-col gap-2 w-full md:w-[200px]">
-                            <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Time Period</Label>
-                            <Select value={wfhDecisionsDurationFilter} onValueChange={handleWfhDecisionsDurationFilter}>
-                              <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                                <Calendar className="h-4 w-4 mr-2 text-blue-500" />
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent className="border-2 border-black rounded-xl">
-                                <SelectItem value="all">All Time</SelectItem>
-                                <SelectItem value="current_month">Current Month</SelectItem>
-                                <SelectItem value="last_month">Last Month</SelectItem>
-                                <SelectItem value="last_3_months">Last 3 Months</SelectItem>
-                                <SelectItem value="last_6_months">Last 6 Months</SelectItem>
-                                <SelectItem value="last_year">Last Year</SelectItem>
-                                <SelectItem value="custom">Custom Range</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-
-                          {wfhDecisionsDurationFilter === 'custom' && (
-                            <div className="flex items-center gap-4 animate-in fade-in slide-in-from-left-2 duration-300 w-full md:w-auto">
-                              <div className="w-full md:w-[130px]">
-                                <DatePicker
-                                  date={wfhDecisionsStartDate}
-                                  onDateChange={setWfhDecisionsStartDate}
-                                  placeholder="Start"
-                                  className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
-                                />
-                              </div>
-                              <div className="w-full md:w-[130px]">
-                                <DatePicker
-                                  date={wfhDecisionsEndDate}
-                                  onDateChange={setWfhDecisionsEndDate}
-                                  fromDate={wfhDecisionsStartDate}
-                                  placeholder="End"
-                                  className="w-full bg-white dark:bg-gray-950 border-2 border-black rounded-xl h-11 text-xs"
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="flex flex-col gap-2 w-full md:w-[180px]">
-                            <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Role Filter</Label>
-                            <Select value={wfhRoleFilter} onValueChange={(value: any) => setWfhRoleFilter(value)}>
-                              <SelectTrigger className="h-11 border-2 border-black rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
-                                <Filter className="h-4 w-4 mr-2 text-blue-500" />
-                                <SelectValue placeholder="All Roles" />
-                              </SelectTrigger>
-                              <SelectContent className="border-2 border-black rounded-xl">
-                                <SelectItem value="all">All Roles</SelectItem>
-                                <SelectItem value="hr">HR</SelectItem>
-                                <SelectItem value="manager">Manager</SelectItem>
-                                <SelectItem value="team_lead">Team Lead</SelectItem>
-                                <SelectItem value="employee">Employee</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-                      </div>
-
-                    </div>
-
-                    {isLoadingWfhRequests ? (
-                      <div className="flex items-center justify-center py-8">
-                        <Timer className="h-8 w-8 animate-spin text-blue-600" />
-                        <span className="ml-2 text-muted-foreground">
-                          Loading decisions...
-                        </span>
-                      </div>
-                    ) : filteredRecentDecisions.length > 0 ? (
-                      <>
-                        <div className="space-y-3">
-                          {filteredRecentDecisions
-                            .slice(
-                              (wfhCurrentPage - 1) * wfhItemsPerPage,
-                              wfhCurrentPage * wfhItemsPerPage,
-                            )
-                            .map((request) => (
-                              <div
-                                key={request.id}
-                                id={`wfh-request-${request.id}`}
-                                className="border-2 border-black rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-300 group shadow-sm hover:shadow-md"
-                              >
-                                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-                                  <div className="space-y-3 flex-1">
-                                    <div className="flex items-center gap-4 flex-wrap">
-                                      <div className="flex items-center gap-2 px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
-                                        <User className="h-3.5 w-3.5 text-slate-500" />
-                                        <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
-                                          {request.submittedBy}
-                                        </span>
-                                        <Badge variant="outline" className="text-[10px] font-bold border-slate-200 text-slate-600 bg-white dark:bg-slate-900">
-                                          {formatRoleDisplay(request.role)}
-                                        </Badge>
+                      ) : allWfhRequests.filter((req) => req.status === "pending")
+                        .length > 0 ? (
+                        <>
+                          <div className="space-y-3">
+                            {allWfhRequests
+                              .filter((req) => req.status === "pending")
+                              .slice(
+                                (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
+                                pendingWfhCurrentPage * pendingWfhItemsPerPage,
+                              )
+                              .map((request) => (
+                                <div
+                                  key={request.id}
+                                  id={`wfh-request-${request.id}`}
+                                  className="border-2 border-black dark:border-slate-700 rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-all duration-300 group shadow-sm hover:shadow-md"
+                                >
+                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                                    <div className="space-y-3 flex-1">
+                                      <div className="flex items-center gap-4 flex-wrap">
+                                        <div className="flex items-center gap-2 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 rounded-lg border border-blue-100 dark:border-blue-800">
+                                          <User className="h-4 w-4 text-blue-600" />
+                                          <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
+                                            {request.submittedBy}
+                                          </span>
+                                          <Badge variant="outline" className="text-[10px] font-bold border-blue-200 text-blue-700 bg-white dark:bg-slate-900 dark:text-blue-300 dark:border-blue-700">
+                                            {formatRoleDisplay(request.role)}
+                                          </Badge>
+                                        </div>
+                                        <div className="flex items-center gap-2 px-3 py-1 bg-emerald-50 dark:bg-emerald-900/30 rounded-lg border border-emerald-100 dark:border-emerald-800">
+                                          <Calendar className="h-4 w-4 text-emerald-600" />
+                                          <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
+                                            {formatDateIST(request.startDate, "dd MMM yyyy")} - {formatDateIST(request.endDate, "dd MMM yyyy")}
+                                          </span>
+                                          <Badge variant="outline" className="text-[10px] font-bold border-emerald-200 text-emerald-700 bg-white dark:bg-slate-900 dark:text-emerald-300 dark:border-emerald-700">
+                                            {request.type === "full_day" ? "Full Day" : "Half Day"}
+                                          </Badge>
+                                        </div>
                                       </div>
-                                      <div className="flex items-center gap-2 px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
-                                        <Calendar className="h-3.5 w-3.5 text-slate-500" />
-                                        <span className="text-[12px] font-bold text-slate-700 dark:text-slate-300">
-                                          {formatDateIST(request.startDate, "dd MMM yyyy")} - {formatDateIST(request.endDate, "dd MMM yyyy")}
-                                        </span>
-                                        <Badge
-                                          className={`text-[10px] font-black rounded-lg border-0 px-2 h-5 flex items-center justify-center ${request.status === "approved"
-                                            ? "bg-emerald-500 text-white"
-                                            : "bg-rose-500 text-white"
-                                            }`}
-                                        >
-                                          {request.status.toUpperCase()}
-                                        </Badge>
-                                      </div>
-                                    </div>
-                                    <div className="p-4 bg-white dark:bg-slate-950 rounded-xl border border-slate-100 dark:border-slate-800 min-w-0 max-w-full overflow-hidden">
-                                      <p className="text-sm font-bold text-slate-600 dark:text-slate-400 italic break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
-                                        {request.reason}
-                                      </p>
-                                    </div>
-                                    {request.rejectionReason && (
-                                      <div className="p-3 bg-rose-50 dark:bg-rose-950/20 border-2 border-rose-100 dark:border-rose-900/50 rounded-xl min-w-0 max-w-full overflow-hidden">
-                                        <p className="text-[12px] font-bold text-rose-700 dark:text-rose-400 break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
-                                          <span className="uppercase tracking-widest mr-2 opacity-70">Rejection Reason:</span>
-                                          {request.rejectionReason}
+                                      <div className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-100 dark:border-slate-800 min-w-0 max-w-full overflow-hidden">
+                                        <p className="text-sm font-bold text-slate-700 dark:text-slate-300 leading-relaxed italic break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
+                                          "{request.reason}"
                                         </p>
                                       </div>
-                                    )}
-                                    <div className="flex items-center gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest pt-1 px-1">
-                                      <span className="flex items-center gap-1.5">
-                                        <History className="h-3 w-3" />
-                                        Submission: {formatDateTimeIST(request.submittedAt, "dd MMM yyyy, hh:mm a")}
-                                      </span>
-                                      <span className="h-1 w-1 rounded-full bg-slate-200" />
-                                      <span className="flex items-center gap-1.5">
-                                        <CheckCircle2 className="h-3 w-3" />
-                                        Decision: {formatDateTimeIST(request.processedAt || request.submittedAt, "dd MMM yyyy, hh:mm a")}
-                                      </span>
+                                      <div className="flex items-center gap-4 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest pl-1">
+                                        <span className="flex items-center gap-1">
+                                          <History className="h-3 w-3" />
+                                          Submitted: {formatRelativeTime(request.submittedAt)}
+                                        </span>
+                                        <span className="flex items-center gap-1">
+                                          <Globe className="h-3 w-3" />
+                                          Dept: {request.department}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <div className="flex flex-row lg:flex-col gap-3 min-w-[140px]">
+                                      <Button
+                                        size="lg"
+                                        className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white border-2 border-black font-black text-xs uppercase tracking-widest transition-all active:scale-95 shadow-md !h-[36px] min-h-[36px] lg:w-full"
+                                        onClick={() => handleAdminWfhRequestAction(request.id, "approve")}
+                                        disabled={isProcessingWfhRequest}
+                                      >
+                                        <CheckCircle className="h-4 w-4 mr-2" />
+                                        Approve
+                                      </Button>
+                                      <Button
+                                        size="lg"
+                                        className="!h-[36px] min-h-[36px] px-6 rounded-xl bg-rose-600 hover:bg-rose-700 text-white border-2 border-black font-black text-xs uppercase tracking-widest transition-all active:scale-95 lg:w-full"
+                                        onClick={() => {
+                                          setSelectedWfhRequest(request);
+                                          setShowWfhRequestDialog(true);
+                                        }}
+                                        disabled={isProcessingWfhRequest}
+                                      >
+                                        <XCircle className="h-4 w-4 mr-2 text-white" />
+                                        Reject
+                                      </Button>
                                     </div>
                                   </div>
                                 </div>
+                              ))}
+                          </div>
+                          <div className="mt-4">
+                            <Pagination
+                              currentPage={pendingWfhCurrentPage}
+                              totalPages={Math.ceil(
+                                allWfhRequests.filter(
+                                  (req) => req.status === "pending",
+                                ).length / pendingWfhItemsPerPage,
+                              )}
+                              totalItems={
+                                allWfhRequests.filter(
+                                  (req) => req.status === "pending",
+                                ).length
+                              }
+                              itemsPerPage={pendingWfhItemsPerPage}
+                              onPageChange={setPendingWfhCurrentPage}
+                              onItemsPerPageChange={setPendingWfhItemsPerPage}
+                              showItemsPerPage={true}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-center py-8 text-muted-foreground">
+                          <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                          <p>No pending WFH requests</p>
+                          <p className="text-sm">All requests have been processed</p>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {wfhApprovalSubTab === "decisions" && (
+                    <div className="space-y-4">
+                      {/* Filter Controls for Recent Decisions */}
+                      <div className="bg-slate-50/50 dark:bg-slate-900/50 p-6 border-b-2 border-black dark:border-slate-700 rounded-xl">
+                        <div className="flex flex-col xl:flex-row gap-6 items-end w-full">
+                          <div className="flex-1 w-full xl:w-auto flex flex-col gap-2">
+                            <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">
+                              Decision Status
+                            </Label>
+                            <Select value={wfhRequestFilter} onValueChange={(value: any) => setWfhRequestFilter(value)}>
+                              <SelectTrigger className="h-11 border-2 border-black dark:border-slate-700 rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                                <SelectValue placeholder="All Status" />
+                              </SelectTrigger>
+                              <SelectContent className="border-2 border-black dark:border-slate-700 rounded-xl">
+                                <SelectItem value="all">All Decisions</SelectItem>
+                                <SelectItem value="approved">Approved</SelectItem>
+                                <SelectItem value="rejected">Rejected</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+
+                          <div className="flex flex-col md:flex-row items-end gap-4 w-full xl:w-auto">
+                            <div className="flex flex-col gap-2 w-full md:w-[200px]">
+                              <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Time Period</Label>
+                              <Select value={wfhDecisionsDurationFilter} onValueChange={handleWfhDecisionsDurationFilter}>
+                                <SelectTrigger className="h-11 border-2 border-black dark:border-slate-700 rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                                  <Calendar className="h-4 w-4 mr-2 text-blue-500" />
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent className="border-2 border-black dark:border-slate-700 rounded-xl">
+                                  <SelectItem value="all">All Time</SelectItem>
+                                  <SelectItem value="current_month">Current Month</SelectItem>
+                                  <SelectItem value="last_month">Last Month</SelectItem>
+                                  <SelectItem value="last_3_months">Last 3 Months</SelectItem>
+                                  <SelectItem value="last_6_months">Last 6 Months</SelectItem>
+                                  <SelectItem value="last_year">Last Year</SelectItem>
+                                  <SelectItem value="custom">Custom Range</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+
+                            {wfhDecisionsDurationFilter === 'custom' && (
+                              <div className="flex items-center gap-4 animate-in fade-in slide-in-from-left-2 duration-300 w-full md:w-auto">
+                                <div className="w-full md:w-[130px]">
+                                  <DatePicker
+                                    date={wfhDecisionsStartDate}
+                                    onDateChange={setWfhDecisionsStartDate}
+                                    placeholder="Start"
+                                    className="w-full bg-white dark:bg-gray-950 border-2 border-black dark:border-slate-700 rounded-xl h-11 text-xs"
+                                  />
+                                </div>
+                                <div className="w-full md:w-[130px]">
+                                  <DatePicker
+                                    date={wfhDecisionsEndDate}
+                                    onDateChange={setWfhDecisionsEndDate}
+                                    fromDate={wfhDecisionsStartDate}
+                                    placeholder="End"
+                                    className="w-full bg-white dark:bg-gray-950 border-2 border-black dark:border-slate-700 rounded-xl h-11 text-xs"
+                                  />
+                                </div>
                               </div>
-                            ))}
-                        </div>
-                        <div className="mt-4">
-                          <Pagination
-                            currentPage={wfhCurrentPage}
-                            totalPages={Math.ceil(
-                              filteredRecentDecisions.length / wfhItemsPerPage,
                             )}
-                            totalItems={filteredRecentDecisions.length}
-                            itemsPerPage={wfhItemsPerPage}
-                            onPageChange={setWfhCurrentPage}
-                            onItemsPerPageChange={setWfhItemsPerPage}
-                            showItemsPerPage={true}
-                          />
+
+                            <div className="flex flex-col gap-2 w-full md:w-[180px]">
+                              <Label className="text-[10px] font-black text-black dark:text-white uppercase tracking-widest ml-1">Role Filter</Label>
+                              <Select value={wfhRoleFilter} onValueChange={(value: any) => setWfhRoleFilter(value)}>
+                                <SelectTrigger className="h-11 border-2 border-black dark:border-slate-700 rounded-xl bg-white dark:bg-gray-950 font-bold text-sm">
+                                  <Filter className="h-4 w-4 mr-2 text-blue-500" />
+                                  <SelectValue placeholder="All Roles" />
+                                </SelectTrigger>
+                                <SelectContent className="border-2 border-black dark:border-slate-700 rounded-xl">
+                                  <SelectItem value="all">All Roles</SelectItem>
+                                  <SelectItem value="hr">HR</SelectItem>
+                                  <SelectItem value="manager">Manager</SelectItem>
+                                  <SelectItem value="team_lead">Team Lead</SelectItem>
+                                  <SelectItem value="employee">Employee</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          </div>
                         </div>
-                      </>
-                    ) : (
-                      <div className="text-center py-8 text-muted-foreground">
-                        <History className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                        <p>No decisions yet</p>
-                        <p className="text-sm">
-                          {wfhRequestFilter === "all"
-                            ? "No requests have been approved or rejected"
-                            : `No ${wfhRequestFilter} requests`}
-                        </p>
                       </div>
-                    )}
-                  </div>
+
+                      {isLoadingWfhRequests ? (
+                        <div className="flex items-center justify-center py-8">
+                          <Timer className="h-8 w-8 animate-spin text-blue-600" />
+                          <span className="ml-2 text-muted-foreground">
+                            Loading decisions...
+                          </span>
+                        </div>
+                      ) : filteredRecentDecisions.length > 0 ? (
+                        <>
+                          <div className="space-y-3">
+                            {filteredRecentDecisions
+                              .slice(
+                                (wfhCurrentPage - 1) * wfhItemsPerPage,
+                                wfhCurrentPage * wfhItemsPerPage,
+                              )
+                              .map((request) => (
+                                <div
+                                  key={request.id}
+                                  id={`wfh-request-${request.id}`}
+                                  className="border-2 border-black dark:border-slate-700 rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-all duration-300 group shadow-sm hover:shadow-md"
+                                >
+                                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                                    <div className="space-y-3 flex-1">
+                                      <div className="flex items-center gap-4 flex-wrap">
+                                        <div className="flex items-center gap-2 px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                                          <User className="h-3.5 w-3.5 text-slate-500" />
+                                          <span className="text-sm font-black text-black dark:text-white uppercase tracking-tight">
+                                            {request.submittedBy}
+                                          </span>
+                                          <Badge variant="outline" className="text-[10px] font-bold border-slate-200 text-slate-600 bg-white dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700">
+                                            {formatRoleDisplay(request.role)}
+                                          </Badge>
+                                        </div>
+                                        <div className="flex items-center gap-2 px-3 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                                          <Calendar className="h-3.5 w-3.5 text-slate-500" />
+                                          <span className="text-[12px] font-bold text-slate-700 dark:text-slate-300">
+                                            {formatDateIST(request.startDate, "dd MMM yyyy")} - {formatDateIST(request.endDate, "dd MMM yyyy")}
+                                          </span>
+                                          <Badge
+                                            className={`text-[10px] font-black rounded-lg border-0 px-2 h-5 flex items-center justify-center ${request.status === "approved"
+                                              ? "bg-emerald-500 text-white"
+                                              : "bg-rose-500 text-white"
+                                              }`}
+                                          >
+                                            {request.status.toUpperCase()}
+                                          </Badge>
+                                        </div>
+                                      </div>
+                                      <div className="p-4 bg-white dark:bg-slate-950 rounded-xl border border-slate-100 dark:border-slate-800 min-w-0 max-w-full overflow-hidden">
+                                        <p className="text-sm font-bold text-slate-600 dark:text-slate-400 italic break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
+                                          {request.reason}
+                                        </p>
+                                      </div>
+                                      {request.rejectionReason && (
+                                        <div className="p-3 bg-rose-50 dark:bg-rose-950/20 border-2 border-rose-100 dark:border-rose-900/50 rounded-xl min-w-0 max-w-full overflow-hidden">
+                                          <p className="text-[12px] font-bold text-rose-700 dark:text-rose-400 break-words [overflow-wrap:anywhere] break-all w-full min-w-0">
+                                            <span className="uppercase tracking-widest mr-2 opacity-70">Rejection Reason:</span>
+                                            {request.rejectionReason}
+                                          </p>
+                                        </div>
+                                      )}
+                                      <div className="flex items-center gap-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest pt-1 px-1">
+                                        <span className="flex items-center gap-1.5">
+                                          <History className="h-3 w-3" />
+                                          Submission: {formatDateTimeIST(request.submittedAt, "dd MMM yyyy, hh:mm a")}
+                                        </span>
+                                        <span className="h-1 w-1 rounded-full bg-slate-200 dark:bg-slate-700" />
+                                        <span className="flex items-center gap-1.5">
+                                          <CheckCircle2 className="h-3 w-3" />
+                                          Decision: {formatDateTimeIST(request.processedAt || request.submittedAt, "dd MMM yyyy, hh:mm a")}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                          <div className="mt-4">
+                            <Pagination
+                              currentPage={wfhCurrentPage}
+                              totalPages={Math.ceil(
+                                filteredRecentDecisions.length / wfhItemsPerPage,
+                              )}
+                              totalItems={filteredRecentDecisions.length}
+                              itemsPerPage={wfhItemsPerPage}
+                              onPageChange={setWfhCurrentPage}
+                              onItemsPerPageChange={setWfhItemsPerPage}
+                              showItemsPerPage={true}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-center py-8 text-muted-foreground">
+                          <History className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                          <p>No decisions yet</p>
+                          <p className="text-sm">
+                            {wfhRequestFilter === "all"
+                              ? "No requests have been approved or rejected"
+                              : `No ${wfhRequestFilter} requests`}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             </TabsContent>

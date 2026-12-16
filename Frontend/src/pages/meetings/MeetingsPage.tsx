@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import {
     Video,
     Plus,
@@ -13,7 +13,9 @@ import {
     CalendarDays,
     Edit2,
     ExternalLink,
-    Users
+    Users,
+    Loader2,
+    X
 } from 'lucide-react';
 import SummaryCard from "@/components/ui/SummaryCard";
 import { useAuth } from '@/contexts/AuthContext';
@@ -80,6 +82,7 @@ const MeetingsPage: React.FC = () => {
     const isHR = userRoleRaw === "hr" || userRoleRaw.includes("hr");
     const isManager = userRoleRaw === "manager" || userRoleRaw.includes("manager");
     const isTeamLead = userRoleRaw === "team_lead" || userRoleRaw === "teamlead" || userRoleRaw === "team lead" || userRoleRaw.includes("team") && userRoleRaw.includes("lead");
+    const isEmployee = !isAdmin && !isHR && !isManager && !isTeamLead;
 
 
 
@@ -91,6 +94,9 @@ const MeetingsPage: React.FC = () => {
     const [meetings, setMeetings] = useState<Meeting[]>([]);
     const [myMeetings, setMyMeetings] = useState<Meeting[]>([]);
     const [employees, setEmployees] = useState<any[]>([]);
+    const [employeeProjectMembers, setEmployeeProjectMembers] = useState<any[]>([]);
+    const [projectMembersLoading, setProjectMembersLoading] = useState(false);
+    const [projectMembersError, setProjectMembersError] = useState<string | null>(null);
     const [projects, setProjects] = useState<any[]>([]);
     const [departments, setDepartments] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -206,6 +212,159 @@ const MeetingsPage: React.FC = () => {
         };
     };
 
+    const loadEmployeeProjectMembers = async (sourceProjects?: any[]) => {
+        const currentUserId = Number(user?.id ?? (user as any)?.user_id);
+        const currentEmployeeCode = String((user as any)?.employee_id || "").trim().toLowerCase();
+
+        if (!currentUserId && !currentEmployeeCode) {
+            setEmployeeProjectMembers([]);
+            return;
+        }
+
+        setProjectMembersLoading(true);
+        setProjectMembersError(null);
+
+        try {
+            let projectList = sourceProjects;
+            if (!projectList) {
+                const projsData = await apiService.getProjects();
+                projectList = Array.isArray(projsData)
+                    ? projsData
+                    : (projsData as any)?.projects || (projsData as any)?.data || [];
+                setProjects(projectList);
+            }
+
+            if (!Array.isArray(projectList) || projectList.length === 0) {
+                setEmployeeProjectMembers([]);
+                return;
+            }
+
+            const projectsWithMembers = await Promise.all(
+                projectList.map(async (proj: any) => {
+                    const pid = Number(proj?.project_id ?? proj?.id ?? proj?.projectId);
+                    const embeddedMembers = Array.isArray(proj?.members)
+                        ? proj.members
+                        : Array.isArray(proj?.project_members)
+                            ? proj.project_members
+                            : [];
+
+                    let memberList = embeddedMembers;
+                    if (pid && !Number.isNaN(pid) && memberList.length === 0) {
+                        try {
+                            const membersRes = await apiService.getProjectMembers(pid);
+                            memberList = Array.isArray(membersRes)
+                                ? membersRes
+                                : membersRes?.members || membersRes?.data || [];
+                        } catch {
+                            memberList = [];
+                        }
+                    }
+
+                    return { proj, pid, memberList };
+                })
+            );
+
+            // Include only projects assigned to the logged-in employee
+            const assignedProjects = projectsWithMembers.filter(({ proj, memberList }) => {
+                const ownerIds = [
+                    proj?.owner_id,
+                    proj?.ownerId,
+                    proj?.lead_id,
+                    proj?.leadId,
+                    proj?.team_lead_id,
+                    proj?.manager_id,
+                    proj?.managerId,
+                    proj?.created_by_id,
+                    proj?.created_by,
+                    proj?.user_id,
+                ]
+                    .map((v) => Number(v))
+                    .filter((v) => !Number.isNaN(v) && v > 0);
+
+                if (currentUserId && ownerIds.includes(currentUserId)) {
+                    return true;
+                }
+
+                if (proj?.is_member === true || proj?.assigned === true) {
+                    return true;
+                }
+
+                const rawMemberIds = Array.isArray(proj?.member_ids)
+                    ? proj.member_ids
+                    : Array.isArray(proj?.user_ids)
+                        ? proj.user_ids
+                        : [];
+                if (currentUserId && rawMemberIds.some((id: any) => Number(id) === currentUserId)) {
+                    return true;
+                }
+
+                return (memberList || []).some((m: any) => {
+                    const mUserId = Number(m?.user_id ?? m?.userId ?? m?.id);
+                    const mEmpCode = String(m?.employee_id ?? m?.employeeId ?? "").trim().toLowerCase();
+                    return (
+                        (currentUserId && !Number.isNaN(mUserId) && mUserId === currentUserId) ||
+                        (currentEmployeeCode && mEmpCode === currentEmployeeCode)
+                    );
+                });
+            });
+
+            // Deduplicate project members across all assigned projects
+            const uniqueMembersMap = new Map<number, any>();
+            assignedProjects.forEach(({ proj, memberList }) => {
+                const projName = proj?.name || proj?.project_name || "";
+                (memberList || []).forEach((m: any) => {
+                    const memberId = Number(m?.user_id ?? m?.userId ?? m?.id);
+                    if (!memberId || Number.isNaN(memberId)) return;
+                    if (currentUserId && memberId === currentUserId) return;
+
+                    const memberName =
+                        m?.name ||
+                        m?.user_name ||
+                        m?.full_name ||
+                        m?.employee_name ||
+                        m?.display_name ||
+                        (m?.first_name
+                            ? `${m.first_name}${m.last_name ? ` ${m.last_name}` : ""}`.trim()
+                            : "") ||
+                        m?.email ||
+                        `Member #${memberId}`;
+
+                    const existing = uniqueMembersMap.get(memberId);
+                    const existingProjects: string[] = existing?.projectNames || [];
+                    const updatedProjects =
+                        projName && !existingProjects.includes(projName)
+                            ? [...existingProjects, projName]
+                            : existingProjects;
+
+                    uniqueMembersMap.set(memberId, {
+                        ...existing,
+                        ...m,
+                        id: memberId,
+                        user_id: memberId,
+                        name:
+                            existing?.name && !String(existing.name).startsWith("Member #")
+                                ? existing.name
+                                : memberName,
+                        role: m?.role || m?.user_role || m?.member_role || existing?.role || "",
+                        department: m?.department || m?.department_name || m?.branch || existing?.department || "",
+                        projectNames: updatedProjects,
+                    });
+                });
+            });
+
+            const sortedMembers = Array.from(uniqueMembersMap.values()).sort((a, b) =>
+                String(a.name || "").localeCompare(String(b.name || ""))
+            );
+            setEmployeeProjectMembers(sortedMembers);
+        } catch (error: any) {
+            console.error("Failed to fetch assigned project members:", error);
+            setProjectMembersError(error?.message || "Failed to load project members.");
+            setEmployeeProjectMembers([]);
+        } finally {
+            setProjectMembersLoading(false);
+        }
+    };
+
     const fetchData = async () => {
         try {
             setLoading(true);
@@ -216,8 +375,8 @@ const MeetingsPage: React.FC = () => {
                 apiService.getMeetings({ type: 'team' }).catch(() => []),
                 apiService.getBranchs().catch(() => []),
                 apiService.getProjects().catch(() => []),
-                apiService.getEmployees().catch(() => []),
-                apiService.getBranchManagers().catch(() => [])
+                isEmployee ? Promise.resolve([]) : apiService.getEmployees().catch(() => []),
+                isEmployee ? Promise.resolve([]) : apiService.getBranchManagers().catch(() => [])
             ]);
 
             const extractMeetings = (res: any) => {
@@ -265,9 +424,14 @@ const MeetingsPage: React.FC = () => {
             }
             setDepartments(finalDepts);
 
-            setProjects(Array.isArray(projsData) ? projsData : (projsData as any)?.projects || (projsData as any)?.data || []);
+            const normalizedProjects = Array.isArray(projsData) ? projsData : (projsData as any)?.projects || (projsData as any)?.data || [];
+            setProjects(normalizedProjects);
 
-            // Merge employees and managers for a complete list
+            if (isEmployee) {
+                await loadEmployeeProjectMembers(normalizedProjects);
+            }
+
+            // Merge employees and managers for a complete list (Admin/HR/Manager/TL)
             let allEmployees = Array.isArray(empsData) ? empsData : (empsData as any)?.employees || (empsData as any)?.data || [];
             const allManagers = Array.isArray(managersData) ? managersData : (managersData as any)?.managers || (managersData as any)?.data || [];
 
@@ -298,814 +462,898 @@ const MeetingsPage: React.FC = () => {
 
     useEffect(() => {
         fetchData();
-    }, []);
+}, [user?.id, isEmployee]);
+
+useEffect(() => {
+    if (isCreateDialogOpen && isEmployee) {
+        loadEmployeeProjectMembers(projects.length > 0 ? projects : undefined);
+    }
+}, [isCreateDialogOpen, isEmployee]);
 
 
 
-    const [dateFilter, setDateFilter] = useState("");
+const [dateFilter, setDateFilter] = useState("");
 
-    useEffect(() => {
-        setAllPage(1);
-        setMyPage(1);
-    }, [searchQuery, dateFilter]);
+useEffect(() => {
+    setAllPage(1);
+    setMyPage(1);
+}, [searchQuery, dateFilter]);
 
-    const activeMeetings = mainTab === "my" ? myMeetings : meetings;
+const activeMeetings = mainTab === "my" ? myMeetings : meetings;
 
-    // Reset pages when tab or filter changes
-    const handleMainTabChange = (tab: "all" | "my") => {
-        setMainTab(tab);
-        setAllPage(1);
-        setMyPage(1);
-    };
-    const handleTypeFilterChange = (val: string) => {
-        setTypeFilter(val);
-        setAllPage(1);
-        setMyPage(1);
-    };
+// Reset pages when tab or filter changes
+const handleMainTabChange = (tab: "all" | "my") => {
+    setMainTab(tab);
+    setAllPage(1);
+    setMyPage(1);
+};
+const handleTypeFilterChange = (val: string) => {
+    setTypeFilter(val);
+    setAllPage(1);
+    setMyPage(1);
+};
 
-    const filteredMeetings = activeMeetings.filter((m) => {
-        if (!m || !m.title) return false;
-        const matchesSearch =
-            m.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (m.description?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-            (m.team_name?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
-            (m.project_name?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false);
+const filteredMeetings = activeMeetings.filter((m) => {
+    if (!m || !m.title) return false;
+    const matchesSearch =
+        m.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (m.description?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
+        (m.team_name?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false) ||
+        (m.project_name?.toLowerCase().includes(searchQuery.toLowerCase()) ?? false);
 
-        let matchesDate = true;
-        if (dateFilter && m.start_time) {
-            matchesDate = m.start_time.startsWith(dateFilter);
+    let matchesDate = true;
+    if (dateFilter && m.start_time) {
+        matchesDate = m.start_time.startsWith(dateFilter);
+    }
+
+    const mType = (m.type || "one-to-one").toLowerCase();
+    let matchesType = (typeFilter === "all" || mType === typeFilter);
+
+    return matchesSearch && matchesDate && matchesType;
+});
+
+// Pagination helpers
+const currentPage = mainTab === "my" ? myPage : allPage;
+const setCurrentPage = mainTab === "my" ? setMyPage : setAllPage;
+const totalPages = Math.max(1, Math.ceil(filteredMeetings.length / ITEMS_PER_PAGE));
+const paginatedMeetings = filteredMeetings.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
+
+const PaginationBar = ({ page, total, onChange }: { page: number; total: number; onChange: (p: number) => void }) => {
+    if (total <= 1) return null;
+    return (
+        <div className="flex items-center justify-center gap-2 mt-8">
+            <button
+                onClick={() => onChange(Math.max(1, page - 1))}
+                disabled={page === 1}
+                className="h-9 w-9 rounded-xl border-2 border-[#000000] bg-white flex items-center justify-center font-bold text-sm disabled:opacity-30 hover:bg-slate-100 transition-all"
+            >&lt;</button>
+            {Array.from({ length: total }, (_, i) => i + 1).map(p => (
+                <button
+                    key={p}
+                    onClick={() => onChange(p)}
+                    className={`h-9 w-9 rounded-xl border-2 font-bold text-sm transition-all ${p === page
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white border-[#000000] hover:bg-slate-100'
+                        }`}
+                >{p}</button>
+            ))}
+            <button
+                onClick={() => onChange(Math.min(total, page + 1))}
+                disabled={page === total}
+                className="h-9 w-9 rounded-xl border-2 border-[#000000] bg-white flex items-center justify-center font-bold text-sm disabled:opacity-30 hover:bg-slate-100 transition-all"
+            >&gt;</button>
+        </div>
+    );
+};
+
+const handleCreateMeeting = async () => {
+    if (!formData.title || !formData.meeting_url || !formData.start_time || !formData.end_time) {
+        toast({
+            title: "Missing Information",
+            description: "Please fill in all required fields.",
+            variant: "destructive",
+        });
+        return;
+    }
+
+    try {
+        setIsSubmitting(true);
+        const startDate = new Date(formData.start_time);
+        const endDate = new Date(formData.end_time);
+
+        const payload: any = {
+            title: formData.title,
+            description: formData.description,
+            meeting_url: formData.meeting_url,
+            start_time: format(startDate, "yyyy-MM-dd HH:mm:ss"),
+            end_time: format(endDate, "yyyy-MM-dd HH:mm:ss"),
+            participant_ids: Array.from(
+                new Set(
+                    formData.participant_ids
+                        .map((id) => Number(id))
+                        .filter((id) => !Number.isNaN(id) && id > 0)
+                )
+            ),
+            type: formData.type,
+        };
+
+        if (formData.type === 'team' && formData.team_id) {
+            payload.team_id = formData.team_id;
+            payload.department_id = formData.team_id;
+            const dept = departments.find((d: any) => d.id === formData.team_id);
+            if (dept) payload.team_name = dept.name;
+        }
+        if (formData.type === 'project' && formData.project_id) {
+            payload.project_id = formData.project_id;
         }
 
-        const mType = (m.type || "one-to-one").toLowerCase();
-        let matchesType = (typeFilter === "all" || mType === typeFilter);
+        if (selectedMeeting) {
+            if (formData.type === "project" && formData.project_id) {
+                await apiService.updateProjectMeeting(formData.project_id, selectedMeeting.id, payload);
+            } else {
+                await apiService.updateMeeting(selectedMeeting.id, payload);
+            }
+            toast({ title: "Meeting Updated", description: "The meeting has been successfully updated." });
+        } else {
+            if (formData.type === "project" && formData.project_id) {
+                await apiService.createProjectMeeting(formData.project_id, payload);
+            } else {
+                await apiService.createMeeting(payload);
+            }
+            toast({ title: "Meeting Scheduled", description: "The meeting has been successfully created." });
+        }
 
-        return matchesSearch && matchesDate && matchesType;
+        setIsCreateDialogOpen(false);
+        setTypeFilter(formData.type);
+        resetForm();
+        fetchData();
+    } catch (error: any) {
+        console.error("Operation failed:", error);
+        toast({
+            title: "Error",
+            description: error.message || "Failed to save the meeting.",
+            variant: "destructive",
+        });
+    } finally {
+        setIsSubmitting(false);
+    }
+};
+
+const resetForm = () => {
+    setFormData({
+        title: "",
+        description: "",
+        meeting_url: "",
+        start_time: "",
+        end_time: "",
+        participant_ids: [],
+        type: "one-to-one",
+        team_id: undefined,
+        project_id: undefined,
     });
+    setSelectedMeeting(null);
+    setParticipantSearchQuery("");
+};
 
-    // Pagination helpers
-    const currentPage = mainTab === "my" ? myPage : allPage;
-    const setCurrentPage = mainTab === "my" ? setMyPage : setAllPage;
-    const totalPages = Math.max(1, Math.ceil(filteredMeetings.length / ITEMS_PER_PAGE));
-    const paginatedMeetings = filteredMeetings.slice((currentPage - 1) * ITEMS_PER_PAGE, currentPage * ITEMS_PER_PAGE);
+const openEditDialog = (meeting: Meeting) => {
+    setSelectedMeeting(meeting);
+    setFormData({
+        title: meeting.title,
+        description: meeting.description || "",
+        meeting_url: meeting.meeting_url,
+        start_time: meeting.start_time ? format(new Date(meeting.start_time), "yyyy-MM-dd'T'HH:mm") : "",
+        end_time: meeting.end_time ? format(new Date(meeting.end_time), "yyyy-MM-dd'T'HH:mm") : "",
+        participant_ids: Array.from(
+            new Set(
+                (meeting.participants || [])
+                    .map((p) => Number(p.user_id ?? (p as any).id))
+                    .filter((id) => !Number.isNaN(id) && id > 0)
+            )
+        ),
+        type: (meeting.type || "one-to-one") as any,
+        team_id: meeting.team_id,
+        project_id: meeting.project_id,
+    });
+    setIsCreateDialogOpen(true);
+};
 
-    const PaginationBar = ({ page, total, onChange }: { page: number; total: number; onChange: (p: number) => void }) => {
-        if (total <= 1) return null;
-        return (
-            <div className="flex items-center justify-center gap-2 mt-8">
-                <button
-                    onClick={() => onChange(Math.max(1, page - 1))}
-                    disabled={page === 1}
-                    className="h-9 w-9 rounded-xl border-2 border-[#000000] bg-white flex items-center justify-center font-bold text-sm disabled:opacity-30 hover:bg-slate-100 transition-all"
-                >&lt;</button>
-                {Array.from({ length: total }, (_, i) => i + 1).map(p => (
-                    <button
-                        key={p}
-                        onClick={() => onChange(p)}
-                        className={`h-9 w-9 rounded-xl border-2 font-bold text-sm transition-all ${p === page
-                            ? 'bg-slate-900 text-white border-slate-900'
-                            : 'bg-white border-[#000000] hover:bg-slate-100'
-                            }`}
-                    >{p}</button>
-                ))}
-                <button
-                    onClick={() => onChange(Math.min(total, page + 1))}
-                    disabled={page === total}
-                    className="h-9 w-9 rounded-xl border-2 border-[#000000] bg-white flex items-center justify-center font-bold text-sm disabled:opacity-30 hover:bg-slate-100 transition-all"
-                >&gt;</button>
-            </div>
-        );
-    };
-
-    const handleCreateMeeting = async () => {
-        if (!formData.title || !formData.meeting_url || !formData.start_time || !formData.end_time) {
-            toast({
-                title: "Missing Information",
-                description: "Please fill in all required fields.",
-                variant: "destructive",
-            });
-            return;
+const handleDeleteMeeting = async (meeting: Meeting) => {
+    if (!confirm("Are you sure you want to delete this meeting?")) return;
+    try {
+        if (meeting.type === "project" && meeting.project_id) {
+            await apiService.deleteProjectMeeting(meeting.project_id, meeting.id);
+        } else {
+            await apiService.deleteMeeting(meeting.id);
         }
-
-        try {
-            setIsSubmitting(true);
-            const startDate = new Date(formData.start_time);
-            const endDate = new Date(formData.end_time);
-
-            const payload: any = {
-                title: formData.title,
-                description: formData.description,
-                meeting_url: formData.meeting_url,
-                start_time: format(startDate, "yyyy-MM-dd HH:mm:ss"),
-                end_time: format(endDate, "yyyy-MM-dd HH:mm:ss"),
-                participant_ids: formData.participant_ids,
-                type: formData.type,
-            };
-
-            if (formData.type === 'team' && formData.team_id) {
-                payload.team_id = formData.team_id;
-                payload.department_id = formData.team_id;
-                const dept = departments.find((d: any) => d.id === formData.team_id);
-                if (dept) payload.team_name = dept.name;
-            }
-            if (formData.type === 'project' && formData.project_id) {
-                payload.project_id = formData.project_id;
-            }
-
-            if (selectedMeeting) {
-                if (formData.type === "project" && formData.project_id) {
-                    await apiService.updateProjectMeeting(formData.project_id, selectedMeeting.id, payload);
-                } else {
-                    await apiService.updateMeeting(selectedMeeting.id, payload);
-                }
-                toast({ title: "Meeting Updated", description: "The meeting has been successfully updated." });
-            } else {
-                if (formData.type === "project" && formData.project_id) {
-                    await apiService.createProjectMeeting(formData.project_id, payload);
-                } else {
-                    await apiService.createMeeting(payload);
-                }
-                toast({ title: "Meeting Scheduled", description: "The meeting has been successfully created." });
-            }
-
-            setIsCreateDialogOpen(false);
-            setTypeFilter(formData.type);
-            resetForm();
-            fetchData();
-        } catch (error: any) {
-            console.error("Operation failed:", error);
-            toast({
-                title: "Error",
-                description: error.message || "Failed to save the meeting.",
-                variant: "destructive",
-            });
-        } finally {
-            setIsSubmitting(false);
-        }
-    };
-
-    const resetForm = () => {
-        setFormData({
-            title: "",
-            description: "",
-            meeting_url: "",
-            start_time: "",
-            end_time: "",
-            participant_ids: [],
-            type: "one-to-one",
-            team_id: undefined,
-            project_id: undefined,
+        toast({ title: "Meeting Deleted", description: "The meeting has been removed." });
+        fetchData();
+    } catch (error: any) {
+        toast({
+            title: "Error",
+            description: error.message || "Failed to delete the meeting.",
+            variant: "destructive",
         });
-        setSelectedMeeting(null);
-        setParticipantSearchQuery("");
-    };
+    }
+};
 
-    const openEditDialog = (meeting: Meeting) => {
-        setSelectedMeeting(meeting);
-        setFormData({
-            title: meeting.title,
-            description: meeting.description || "",
-            meeting_url: meeting.meeting_url,
-            start_time: meeting.start_time ? format(new Date(meeting.start_time), "yyyy-MM-dd'T'HH:mm") : "",
-            end_time: meeting.end_time ? format(new Date(meeting.end_time), "yyyy-MM-dd'T'HH:mm") : "",
-            participant_ids: meeting.participants?.map((p) => p.user_id) || [],
-            type: (meeting.type || "one-to-one") as any,
-            team_id: meeting.team_id,
-            project_id: meeting.project_id,
-        });
-        setIsCreateDialogOpen(true);
-    };
+const getBadgeColor = (type?: string) => {
+    const t = (type || "").toLowerCase();
+    switch (t) {
+        case "company": return "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400";
+        case "team": return "bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400";
+        case "project": return "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400";
+        case "one-to-one": return "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400";
+        default: return "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+    }
+};
 
-    const handleDeleteMeeting = async (meeting: Meeting) => {
-        if (!confirm("Are you sure you want to delete this meeting?")) return;
-        try {
-            if (meeting.type === "project" && meeting.project_id) {
-                await apiService.deleteProjectMeeting(meeting.project_id, meeting.id);
-            } else {
-                await apiService.deleteMeeting(meeting.id);
-            }
-            toast({ title: "Meeting Deleted", description: "The meeting has been removed." });
-            fetchData();
-        } catch (error: any) {
-            toast({
-                title: "Error",
-                description: error.message || "Failed to delete the meeting.",
-                variant: "destructive",
-            });
-        }
-    };
+const getDisplayName = (type?: string) => {
+    const t = (type || "").toLowerCase();
+    switch (t) {
+        case "company": return "Townhall meeting";
+        case "team": return "Team meeting";
+        case "project": return "Project meeting";
+        case "one-to-one": return "1:1 meeting";
+        default: return "General meeting";
+    }
+};
 
-    const getBadgeColor = (type?: string) => {
-        const t = (type || "").toLowerCase();
-        switch (t) {
-            case "company": return "bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400";
-            case "team": return "bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400";
-            case "project": return "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400";
-            case "one-to-one": return "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400";
-            default: return "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
-        }
-    };
+const toggleParticipant = (userId: number) => {
+    setFormData((prev) => {
+        const id = Number(userId);
+        if (isNaN(id)) return prev;
+        const isSingleSelect = prev.type === "one-to-one" && !isEmployee;
+        const has = prev.participant_ids.includes(id);
+        let newIds = has
+            ? prev.participant_ids.filter((item) => item !== id)
+            : Array.from(new Set([...prev.participant_ids, id]));
+        if (isSingleSelect) newIds = has ? [] : [id];
+        return { ...prev, participant_ids: newIds };
+    });
+};
 
-    const getDisplayName = (type?: string) => {
-        const t = (type || "").toLowerCase();
-        switch (t) {
-            case "company": return "Townhall meeting";
-            case "team": return "Team meeting";
-            case "project": return "Project meeting";
-            case "one-to-one": return "1:1 meeting";
-            default: return "General meeting";
-        }
-    };
+    const availableParticipantsSource = isEmployee ? employeeProjectMembers : employees;
 
-    const toggleParticipant = (userId: number) => {
-        setFormData((prev) => {
-            const id = Number(userId);
-            if (isNaN(id)) return prev;
-            const isOneToOne = prev.type === "one-to-one";
-            const has = prev.participant_ids.includes(id);
-            let newIds = has ? prev.participant_ids.filter((item) => item !== id) : [...prev.participant_ids, id];
-            if (isOneToOne) newIds = has ? [] : [id];
-            return { ...prev, participant_ids: newIds };
-        });
-    };
-
-    const selectAllParticipants = async () => {
+    const filteredParticipants = useMemo(() => {
         const query = participantSearchQuery.toLowerCase().trim();
-        const filtered = employees.filter(emp => {
-            // Respect existing Team logic
-            if (formData.type === 'team' && formData.team_id) {
-                const dept = departments.find((d: any) => String(d.id) === String(formData.team_id));
-                const targetDeptName = (dept?.name || "").toLowerCase().trim();
-                const targetClean = targetDeptName.replace(/[^\p{L}\p{N}]/gu, "");
+                const currentUserId = Number(user?.id ?? (user as any)?.user_id);
 
-                const empDeptId = emp.department_id || emp.departmentId || emp.branch_id || emp.branchId || (emp as any).department?.id;
-                const empDeptStr = (emp.department || emp.department_name || emp.branch || emp.branches || emp.designation || "").toLowerCase();
-                const empDepts = empDeptStr.split(/[,/]+/).map(d => d.trim().toLowerCase()).filter(Boolean);
-                const empDeptsClean = empDepts.map(d => d.replace(/[^\p{L}\p{N}]/gu, ""));
+                return availableParticipantsSource.filter((emp: any) => {
+                    const empId = Number(emp.user_id ?? emp.id);
+                    if (!empId || Number.isNaN(empId) || empId === currentUserId) return false;
 
-                const matchesId = empDeptId && String(empDeptId) === String(formData.team_id);
-                const matchesName = targetDeptName && (
-                    empDepts.some(ed => ed.includes(targetDeptName) || targetDeptName.includes(ed)) ||
-                    (targetClean && empDeptsClean.some(ed => ed.includes(targetClean) || targetClean.includes(ed)))
+                    if (!isEmployee && formData.type === 'team' && formData.team_id) {
+                        const dept = departments.find((d: any) => String(d.id) === String(formData.team_id));
+                        const targetDeptName = (dept?.name || "").toLowerCase().trim();
+                        const targetClean = targetDeptName.replace(/[^\p{L}\p{N}]/gu, "");
+
+                        const empDeptId = emp.department_id || emp.departmentId || emp.branch_id || emp.branchId || (emp as any).department?.id;
+                        const empDeptStr = (emp.department || emp.department_name || emp.branch || emp.branches || emp.designation || "").toLowerCase();
+                        const empDepts = empDeptStr.split(/[,/|]+/).map((d: string) => d.trim().toLowerCase()).filter(Boolean);
+                        const empDeptsClean = empDepts.map((d: string) => d.replace(/[^\p{L}\p{N}]/gu, ""));
+
+                        const matchesId = empDeptId && String(empDeptId) === String(formData.team_id);
+                        const matchesName = targetDeptName && (
+                    empDepts.some((ed: string) => ed.includes(targetDeptName) || targetDeptName.includes(ed)) ||
+                            (targetClean && empDeptsClean.some((ed: string) => ed.includes(targetClean) || targetClean.includes(ed)))
                 );
 
                 if (!matchesId && !matchesName) return false;
             }
 
-            // Respect Search Query
             if (query) {
                 const name = (emp.name || "").toLowerCase();
-                const dept = (emp.department || emp.department_name || emp.branch || "").toLowerCase();
-                if (!name.includes(query) && !dept.includes(query)) return false;
+                const deptStr = (emp.department || emp.department_name || emp.branch || emp.branches || "").toLowerCase();
+                const projectStr = Array.isArray(emp.projectNames) ? emp.projectNames.join(" ").toLowerCase() : "";
+                if (!name.includes(query) && !deptStr.includes(query) && !projectStr.includes(query)) return false;
             }
 
-            return Number(emp.user_id || emp.id) !== Number(user?.id);
+            return true;
         });
+    }, [availableParticipantsSource, participantSearchQuery, user?.id, isEmployee, formData.type, formData.team_id, departments]);
 
-        if (formData.type === 'project' && formData.project_id) {
-            try {
-                const members = await apiService.getProjectMembers(formData.project_id);
-                const memberList = Array.isArray(members) ? members : (members?.members || []);
-                const memberIds = memberList.map((m: any) => {
-                    const mId = m.user_id || m.userId || m.id || m.employee_id;
-                    return Number(mId);
-                }).filter((id: number) => !isNaN(id));
-                setFormData(prev => ({ ...prev, participant_ids: memberIds }));
-            } catch (error) { console.error('Failed to fetch project members:', error); }
+        const selectedParticipantItems = useMemo(() => {
+            const byId = new Map<number, any>();
+            availableParticipantsSource.forEach((emp: any) => {
+                const id = Number(emp.user_id ?? emp.id);
+                if (id && !Number.isNaN(id)) byId.set(id, emp);
+            });
+            (selectedMeeting?.participants || []).forEach((p: any) => {
+                const id = Number(p.user_id ?? p.id);
+                if (id && !Number.isNaN(id) && !byId.has(id)) {
+                    byId.set(id, { user_id: id, id, name: p.user_name || p.name || `Member #${id}` });
+                }
+            });
+            return formData.participant_ids
+                .map((id) => byId.get(Number(id)))
+                .filter(Boolean);
+        }, [availableParticipantsSource, selectedMeeting, formData.participant_ids]);
 
-        } else {
-            const ids = filtered.map(emp => Number(emp.user_id || emp.id)).filter(id => !isNaN(id));
-            setFormData(prev => ({ ...prev, participant_ids: ids }));
-        }
-    };
+        const selectAllParticipants = async () => {
+            if (!isEmployee && formData.type === 'project' && formData.project_id) {
+                try {
+                    const members = await apiService.getProjectMembers(formData.project_id);
+                    const memberList = Array.isArray(members) ? members : (members?.members || []);
+                    const memberIds = Array.from(
+                        new Set<number>(
+                            memberList.map((m: any) => {
+                                const mId = m.user_id || m.userId || m.id || m.employee_id;
+                                return Number(mId);
+                            }).filter((id: number) => !isNaN(id))
+                        )
+                    );
+                    setFormData(prev => ({ ...prev, participant_ids: memberIds }));
+                } catch (error) { console.error('Failed to fetch project members:', error); }
+            } else {
+                const ids = Array.from(
+                    new Set(
+                        filteredParticipants
+                            .map((emp: any) => Number(emp.user_id ?? emp.id))
+                            .filter((id: number) => !isNaN(id))
+                    )
+                );
+                setFormData(prev => ({
+                    ...prev,
+                    participant_ids: Array.from(new Set([...prev.participant_ids, ...ids])),
+                }));
+            }
+        };
 
-    const deselectAll = () => setFormData((prev) => ({ ...prev, participant_ids: [] }));
+        const deselectAll = () => setFormData((prev) => ({ ...prev, participant_ids: [] }));
 
-    return (
-        <div className="flex-1 flex flex-col h-full bg-[#f8fafc] dark:bg-[#020617] overflow-hidden">
-            <div className="relative overflow-hidden flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 p-8 rounded-3xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-sm mt-1">
-                <div className="absolute top-0 right-0 -mr-16 -mt-16 h-64 w-64 bg-blue-500/5 rounded-full blur-3xl pointer-events-none" />
-                <div className="absolute bottom-0 left-0 -ml-16 -mb-16 h-64 w-64 bg-indigo-500/5 rounded-full blur-3xl pointer-events-none" />
-                <div className="flex items-center gap-6">
-                    <div className="h-16 w-16 bg-blue-600 rounded-3xl flex items-center justify-center text-white shadow-xl shadow-blue-500/20">
-                        <Video className="h-8 w-8" />
-                    </div>
-                    <div>
-                        <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }}>Meetings</h1>
-                        <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Schedule and manage your meetings</p>
-                    </div>
-                </div>
-                <Button
-                    onClick={() => { resetForm(); setIsCreateDialogOpen(true); }}
-                    className="relative z-10 h-14 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-lg shadow-blue-500/10 transition-all active:scale-95"
-                >
-                    <Plus className="h-5 w-5 mr-2 pointer-events-none" />
-                    Schedule Meeting
-                </Button>
-
-                <Dialog open={isCreateDialogOpen} onOpenChange={(open) => { setIsCreateDialogOpen(open); if (!open) resetForm(); }}>
-                    <DialogContent className="w-[95vw] sm:max-w-[650px] max-h-[90vh] flex flex-col rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden [&>button]:text-white [&>button:hover]:bg-white/20">
-                        <div className="dialog-header shrink-0 bg-gradient-to-br from-blue-600 to-indigo-700 px-6 py-5 pr-14 text-white">
-                            <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-white">
-                                {selectedMeeting ? 'Edit Meeting' : 'Schedule Meeting'}
-                            </DialogTitle>
-                            <DialogDescription className="!text-blue-100 font-medium opacity-80 uppercase text-[10px] tracking-widest mt-1">
-                                {selectedMeeting ? 'Update meeting details.' : 'Create a new meeting.'}
-                            </DialogDescription>
+        return (
+            <div className="flex-1 flex flex-col h-full bg-[#f8fafc] dark:bg-[#020617] overflow-hidden">
+                <div className="relative overflow-hidden flex flex-col sm:flex-row justify-between items-start sm:items-center gap-6 p-8 rounded-3xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-sm mt-1">
+                    <div className="absolute top-0 right-0 -mr-16 -mt-16 h-64 w-64 bg-blue-500/5 rounded-full blur-3xl pointer-events-none" />
+                    <div className="absolute bottom-0 left-0 -ml-16 -mb-16 h-64 w-64 bg-indigo-500/5 rounded-full blur-3xl pointer-events-none" />
+                    <div className="flex items-center gap-6">
+                        <div className="h-16 w-16 bg-blue-600 rounded-3xl flex items-center justify-center text-white shadow-xl shadow-blue-500/20">
+                            <Video className="h-8 w-8" />
                         </div>
+                        <div>
+                            <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }}>Meetings</h1>
+                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Schedule and manage your meetings</p>
+                        </div>
+                    </div>
+                    <Button
+                        onClick={() => { resetForm(); setIsCreateDialogOpen(true); }}
+                        className="relative z-10 h-14 px-8 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-bold shadow-lg shadow-blue-500/10 transition-all active:scale-95"
+                    >
+                        <Plus className="h-5 w-5 mr-2 pointer-events-none" />
+                        Schedule Meeting
+                    </Button>
 
-                        <div className="!p-6 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                                <div className="grid gap-2 min-w-0">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Type</Label>
-                                    <Select
-                                        value={formData.type || "one-to-one"}
-                                        onValueChange={(v: any) => {
-                                            const newFormData = { ...formData, type: v, team_id: undefined, project_id: undefined, participant_ids: [] };
+                    <Dialog open={isCreateDialogOpen} onOpenChange={(open) => { setIsCreateDialogOpen(open); if (!open) resetForm(); }}>
+                        <DialogContent className="w-[95vw] sm:max-w-[650px] max-h-[90vh] flex flex-col rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden [&>button]:text-white [&>button:hover]:bg-white/20">
+                            <div className="dialog-header shrink-0 bg-gradient-to-br from-blue-600 to-indigo-700 px-6 py-5 pr-14 text-white">
+                                <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-white">
+                                    {selectedMeeting ? 'Edit Meeting' : 'Schedule Meeting'}
+                                </DialogTitle>
+                                <DialogDescription className="!text-blue-100 font-medium opacity-80 uppercase text-[10px] tracking-widest mt-1">
+                                    {selectedMeeting ? 'Update meeting details.' : 'Create a new meeting.'}
+                                </DialogDescription>
+                            </div>
 
-                                            if (v === 'company') {
-                                                newFormData.participant_ids = employees.map(emp => Number(emp.user_id || emp.id)).filter(id => !isNaN(id));
-                                            } else if (v === 'team' && (isTeamLead || isManager) && user?.department) {
-                                                // Handle multi-department strings (e.g., "Engineering, HR" or "Engineering / HR")
-                                                const userDepts = (user.department || "").split(/[,/]+/).map(d => d.trim().toLowerCase()).filter(Boolean);
-                                                const myDept = departments.find(d => {
-                                                    const deptName = (d.name || "").toLowerCase().trim();
-                                                    const deptClean = deptName.replace(/[^\p{L}\p{N}]/gu, "");
-                                                    return userDepts.some(ud => {
-                                                        if (!ud) return false;
-                                                        const udClean = ud.replace(/[^\p{L}\p{N}]/gu, "");
-                                                        return deptName.includes(ud) || ud.includes(deptName) || (udClean && deptClean && (deptClean.includes(udClean) || udClean.includes(deptClean)));
-                                                    }) || ((user as any).department_id && String(d.id) === String((user as any).department_id));
-                                                });
+                            <div className="!p-6 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                    <div className="grid gap-2 min-w-0">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Type</Label>
+                                        <Select
+                                            value={formData.type || "one-to-one"}
+                                            onValueChange={(v: any) => {
+                                                const newFormData = { ...formData, type: v, team_id: undefined, project_id: undefined, participant_ids: [] };
 
-                                                if (myDept) {
-                                                    newFormData.team_id = myDept.id;
+                                                if (v === 'company') {
+                                                    newFormData.participant_ids = employees.map(emp => Number(emp.user_id || emp.id)).filter(id => !isNaN(id));
+                                                } else if (v === 'team' && (isTeamLead || isManager) && user?.department) {
+                                                    // Handle multi-department strings (e.g., "Engineering, HR" or "Engineering / HR")
+                                                    const userDepts = (user.department || "").split(/[,/]+/).map(d => d.trim().toLowerCase()).filter(Boolean);
+                                                    const myDept = departments.find(d => {
+                                                        const deptName = (d.name || "").toLowerCase().trim();
+                                                        const deptClean = deptName.replace(/[^\p{L}\p{N}]/gu, "");
+                                                        return userDepts.some(ud => {
+                                                            if (!ud) return false;
+                                                            const udClean = ud.replace(/[^\p{L}\p{N}]/gu, "");
+                                                            return deptName.includes(ud) || ud.includes(deptName) || (udClean && deptClean && (deptClean.includes(udClean) || udClean.includes(deptClean)));
+                                                        }) || ((user as any).department_id && String(d.id) === String((user as any).department_id));
+                                                    });
+
+                                                    if (myDept) {
+                                                        newFormData.team_id = myDept.id;
+                                                    }
                                                 }
-                                            }
-                                            setFormData(newFormData);
-                                        }}
+                                                setFormData(newFormData);
+                                            }}
 
-                                    >
-                                        <SelectTrigger className="rounded-xl h-11 border-slate-200">
-                                            <SelectValue placeholder="Select type" />
-                                        </SelectTrigger>
-                                        <SelectContent className="rounded-xl">
-                                            {canCreateCompany && <SelectItem value="company">Townhall meeting</SelectItem>}
-                                            {canCreateTeam && <SelectItem value="team">Team meeting</SelectItem>}
-                                            {canCreateProject && <SelectItem value="project">Project meeting</SelectItem>}
-                                            {canCreateOneToOne && <SelectItem value="one-to-one">1:1 meeting</SelectItem>}
-                                        </SelectContent>
-                                    </Select>
-                                </div>
-                                <div className="grid gap-2 min-w-0">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Title</Label>
-                                    <Input placeholder="Meeting title" className="rounded-xl h-11 w-full" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                                <div className="grid gap-2 min-w-0">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Start Time</Label>
-                                    <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
-                                </div>
-                                <div className="grid gap-2 min-w-0">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">End Time</Label>
-                                    <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
-                                </div>
-                            </div>
-
-                            {formData.type === 'team' && !isTeamLead && (
-                                <div className="grid gap-2">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Department</Label>
-                                    <Select value={formData.team_id?.toString() || ""} onValueChange={(v) => {
-                                        const tId = v ? parseInt(v) : undefined;
-                                        setFormData({ ...formData, team_id: tId, participant_ids: [] });
-                                    }}>
-                                        <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Department" /></SelectTrigger>
-                                        <SelectContent>
-                                            {departments.map((d: any) => <SelectItem key={d.id} value={d.id?.toString()}>{d.name || "Unnamed"}</SelectItem>)}
-                                        </SelectContent>
-                                    </Select>
-                                </div>
-                            )}
-
-                            {formData.type === 'project' && (
-                                <div className="grid gap-2">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Project</Label>
-                                    <Select
-                                        value={formData.project_id?.toString() || ""}
-                                        onValueChange={async (v) => {
-                                            const pId = v ? parseInt(v) : undefined;
-                                            const newFormData = { ...formData, project_id: pId, participant_ids: [] };
-                                            if (pId) {
-                                                try {
-                                                    const members = await apiService.getProjectMembers(pId);
-                                                    const memberList = Array.isArray(members) ? members : (members?.members || []);
-                                                    newFormData.participant_ids = memberList.map((m: any) => {
-                                                        const mId = m.user_id || m.userId || m.id || m.employee_id;
-                                                        return Number(mId);
-                                                    }).filter((id: number) => !isNaN(id));
-                                                } catch (e) { console.error('Project member fetch error:', e); }
-                                            }
-
-                                            setFormData(newFormData);
-                                        }}
-                                    >
-                                        <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Project" /></SelectTrigger>
-                                        <SelectContent>
-                                            {projects.map((p: any) => <SelectItem key={p.project_id || p.id} value={(p.project_id || p.id)?.toString()}>{p.name}</SelectItem>)}
-                                        </SelectContent>
-                                    </Select>
-                                </div>
-                            )}
-
-                            <div className="grid gap-2">
-                                <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting URL</Label>
-                                <Input placeholder="https://..." className="rounded-xl h-11" value={formData.meeting_url} onChange={(e) => setFormData({ ...formData, meeting_url: e.target.value })} />
-                            </div>
-
-                            <div className="grid gap-2">
-                                <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Agenda</Label>
-                                <Textarea placeholder="Agenda..." className="rounded-xl" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
-                            </div>
-
-                            <div className="space-y-3">
-                                <div className="flex items-center justify-between gap-2">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
-                                        Participants
-                                    </Label>
-                                    <div className="flex items-center gap-3">
-                                        <span className="text-xs uppercase text-blue-600 font-bold tracking-wide">{formData.participant_ids.length} selected</span>
-                                        {formData.type !== 'one-to-one' && (
-                                            <div className="flex gap-2">
-                                                <button type="button" onClick={selectAllParticipants} className="text-xs uppercase font-bold text-blue-600 hover:underline">Select All</button>
-                                                <button type="button" onClick={deselectAll} className="text-xs uppercase font-bold text-rose-600 hover:underline">Clear</button>
-                                            </div>
-                                        )}
+                                        >
+                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                                <SelectValue placeholder="Select type" />
+                                            </SelectTrigger>
+                                            <SelectContent className="rounded-xl">
+                                                {canCreateCompany && <SelectItem value="company">Townhall meeting</SelectItem>}
+                                                {canCreateTeam && <SelectItem value="team">Team meeting</SelectItem>}
+                                                {canCreateProject && <SelectItem value="project">Project meeting</SelectItem>}
+                                                {canCreateOneToOne && <SelectItem value="one-to-one">1:1 meeting</SelectItem>}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                    <div className="grid gap-2 min-w-0">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Title</Label>
+                                        <Input placeholder="Meeting title" className="rounded-xl h-11 w-full" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
                                     </div>
                                 </div>
-                                <div className="relative">
-                                    <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                                    <Input
-                                        placeholder="Filter by name or department..."
-                                        className="pl-10 h-11 rounded-xl text-sm"
-                                        value={participantSearchQuery}
-                                        onChange={(e) => setParticipantSearchQuery(e.target.value)}
-                                    />
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                    <div className="grid gap-2 min-w-0">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Start Time</Label>
+                                        <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
+                                    </div>
+                                    <div className="grid gap-2 min-w-0">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">End Time</Label>
+                                        <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
+                                    </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[200px] overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
-                                    {employees.filter(emp => {
-                                        const query = participantSearchQuery.toLowerCase().trim();
-                                        const name = (emp.name || "").toLowerCase();
-                                        const deptStr = (emp.department || emp.department_name || emp.branch || emp.branches || "").toLowerCase();
+                                {formData.type === 'team' && !isTeamLead && (
+                                    <div className="grid gap-2">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Department</Label>
+                                        <Select value={formData.team_id?.toString() || ""} onValueChange={(v) => {
+                                            const tId = v ? parseInt(v) : undefined;
+                                            setFormData({ ...formData, team_id: tId, participant_ids: [] });
+                                        }}>
+                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Department" /></SelectTrigger>
+                                            <SelectContent>
+                                                {departments.map((d: any) => <SelectItem key={d.id} value={d.id?.toString()}>{d.name || "Unnamed"}</SelectItem>)}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                )}
 
-                                        // Apply search query match
-                                        if (query && !name.includes(query) && !deptStr.includes(query)) return false;
+                                {formData.type === 'project' && (
+                                    <div className="grid gap-2">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Project</Label>
+                                        <Select
+                                            value={formData.project_id?.toString() || ""}
+                                            onValueChange={async (v) => {
+                                                const pId = v ? parseInt(v) : undefined;
+                                                const newFormData = { ...formData, project_id: pId, participant_ids: [] };
+                                                if (pId) {
+                                                    try {
+                                                        const members = await apiService.getProjectMembers(pId);
+                                                        const memberList = Array.isArray(members) ? members : (members?.members || []);
+                                                        newFormData.participant_ids = memberList.map((m: any) => {
+                                                            const mId = m.user_id || m.userId || m.id || m.employee_id;
+                                                            return Number(mId);
+                                                        }).filter((id: number) => !isNaN(id));
+                                                    } catch (e) { console.error('Project member fetch error:', e); }
+                                                }
 
-                                        if (formData.type === 'team' && formData.team_id) {
-                                            const dept = departments.find((d: any) => String(d.id) === String(formData.team_id));
-                                            const targetDeptName = (dept?.name || "").toLowerCase().trim();
-                                            const targetClean = targetDeptName.replace(/[^\p{L}\p{N}]/gu, "");
+                                                setFormData(newFormData);
+                                            }}
+                                        >
+                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Project" /></SelectTrigger>
+                                            <SelectContent>
+                                                {projects.map((p: any) => <SelectItem key={p.project_id || p.id} value={(p.project_id || p.id)?.toString()}>{p.name}</SelectItem>)}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+                                )}
 
-                                            const empDeptId = emp.department_id || emp.departmentId || emp.branch_id || emp.branchId || (emp as any).department?.id;
-                                            const empDeptStr = (emp.department || emp.department_name || emp.branch || emp.branches || emp.designation || "").toLowerCase();
+                                <div className="grid gap-2">
+                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting URL</Label>
+                                    <Input placeholder="https://..." className="rounded-xl h-11" value={formData.meeting_url} onChange={(e) => setFormData({ ...formData, meeting_url: e.target.value })} />
+                                </div>
 
-                                            // Split by common separators and check for matches
-                                            const empDepts = empDeptStr.split(/[,/|]+/).map(d => d.trim().toLowerCase()).filter(Boolean);
-                                            const empDeptsClean = empDepts.map(d => d.replace(/[^\p{L}\p{N}]/gu, ""));
+                                <div className="grid gap-2">
+                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Agenda</Label>
+                                    <Textarea placeholder="Agenda..." className="rounded-xl" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
+                                </div>
 
-                                            const matchesId = empDeptId && String(empDeptId) === String(formData.team_id);
-                                            const matchesName = targetDeptName && (
-                                                empDepts.some(ed => ed.includes(targetDeptName) || targetDeptName.includes(ed)) ||
-                                                (targetClean && empDeptsClean.some(ed => ed.includes(targetClean) || targetClean.includes(ed)))
-                                            );
-
-                                            if (!matchesId && !matchesName) return false;
-                                        }
-
-                                        return Number(emp.user_id || emp.id) !== Number(user?.id);
-                                    }).map((emp: any) => {
-
-
-                                        const empId = Number(emp.user_id || emp.id);
-                                        const isSelected = formData.participant_ids.includes(empId);
-                                        return (
-                                            <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border min-w-0 transition-colors ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
-                                                <Checkbox checked={isSelected} className="pointer-events-none shrink-0" />
-                                                <div className="flex flex-col min-w-0 flex-1">
-                                                    <span className="text-sm font-semibold text-slate-900 truncate">{emp.name}</span>
-                                                    {emp.role && <span className="text-xs text-slate-500 uppercase font-medium truncate">{emp.role.replace(/_/g, ' ')}</span>}
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Participants
+                                        </Label>
+                                        <div className="flex items-center gap-3">
+                                            <span className="text-xs uppercase text-blue-600 font-bold tracking-wide">{formData.participant_ids.length} selected</span>
+                                            {(isEmployee || formData.type !== 'one-to-one') && (
+                                                <div className="flex gap-2">
+                                                    <button type="button" onClick={selectAllParticipants} className="text-xs uppercase font-bold text-blue-600 hover:underline">Select All</button>
+                                                    <button type="button" onClick={deselectAll} className="text-xs uppercase font-bold text-rose-600 hover:underline">Clear</button>
                                                 </div>
-                                            </div>
+                                            )}
+                                        </div>
+                                    </div>
 
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        </div>
-
-                        <DialogFooter className="shrink-0 !px-6 !py-4 bg-slate-50 dark:bg-slate-900/50 flex justify-end gap-3 border-t">
-                            <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-sm">Cancel</Button>
-                            <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-bold text-sm px-8">
-                                {isSubmitting ? "Saving..." : selectedMeeting ? "Update Meeting" : "Schedule Meeting"}
-                            </Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-            </div>
-
-            <div className="flex-1 overflow-y-auto w-full custom-scrollbar">
-                <div className="max-w-7xl mx-auto px-6 py-8">
-                    <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-10">
-                        <SummaryCard
-                            title="All Meetings"
-                            value={activeMeetings.length}
-                            icon={Video}
-                            iconColor="text-slate-600"
-                            iconBg="bg-slate-50"
-                            onClick={() => setTypeFilter('all')}
-                        />
-                        <SummaryCard
-                            title="1:1 meeting"
-                            value={activeMeetings.filter(m => m.type === 'one-to-one').length}
-                            icon={Users}
-                            iconColor="text-amber-600"
-                            iconBg="bg-amber-50"
-                            onClick={() => setTypeFilter('one-to-one')}
-                        />
-                        <SummaryCard
-                            title="Townhall meeting"
-                            value={activeMeetings.filter(m => m.type === 'company').length}
-                            icon={Briefcase}
-                            iconColor="text-indigo-600"
-                            iconBg="bg-indigo-50"
-                            onClick={() => setTypeFilter('company')}
-                        />
-                        <SummaryCard
-                            title="Project meeting"
-                            value={activeMeetings.filter(m => m.type === 'project').length}
-                            icon={FolderKanban}
-                            iconColor="text-blue-600"
-                            iconBg="bg-blue-50"
-                            onClick={() => setTypeFilter('project')}
-                        />
-                        <SummaryCard
-                            title="Team meeting"
-                            value={activeMeetings.filter(m => m.type === 'team').length}
-                            icon={Users2}
-                            iconColor="text-rose-600"
-                            iconBg="bg-rose-50"
-                            onClick={() => setTypeFilter('team')}
-                        />
-                    </div>
-
-                    <div className="flex items-center justify-center gap-2 mb-6">
-                        <button onClick={() => handleMainTabChange("all")} className={`h-10 px-6 rounded-2xl transition-all ${mainTab === "all" ? "bg-slate-900 text-white" : "bg-white text-slate-500 shadow-sm"}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All meetings</button>
-                        <button onClick={() => handleMainTabChange("my")} className={`h-10 px-6 rounded-2xl transition-all ${mainTab === "my" ? "bg-slate-900 text-white" : "bg-white text-slate-500 shadow-sm"}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>My meetings {myMeetings.length > 0 && <span className="ml-2 bg-blue-600 text-white px-2 rounded-full">{myMeetings.length}</span>}</button>
-                    </div>
-
-                    <Tabs value={typeFilter} onValueChange={handleTypeFilterChange} className="w-full">
-                        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-8">
-                            <TabsList className="h-auto min-h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto xl:mx-0 flex-wrap justify-center">
-                                <TabsTrigger value="all" className="rounded-2xl px-5 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
-                                <TabsTrigger value="one-to-one" className="rounded-2xl px-5 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
-                                <TabsTrigger value="company" className="rounded-2xl px-5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
-                                <TabsTrigger value="project" className="rounded-2xl px-5 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
-                                <TabsTrigger value="team" className="rounded-2xl px-5 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
-                            </TabsList>
-                            <div className="flex flex-wrap items-center justify-center xl:justify-end gap-3 shrink-0">
-                                <div className="relative">
-                                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                                    <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm w-[200px] sm:w-[220px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
-                                </div>
-                                <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
-                            </div>
-                        </div>
-
-                        <TabsContent value={typeFilter}>
-                            {loading ? (
-                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                    {[1, 2, 3].map(i => <div key={i} className="h-64 rounded-[2.5rem] bg-slate-100 animate-pulse" />)}
-                                </div>
-                            ) : filteredMeetings.length === 0 ? (
-                                <div className="flex flex-col items-center justify-center py-24 bg-white dark:bg-slate-900 rounded-[3rem] border-2 border-[#000000]">
-                                    <Video className="h-10 w-10 text-slate-200 mb-6" />
-                                    <h3 className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>No Meetings Found</h3>
-                                </div>
-                            ) : (
-                                <div className="space-y-12">
-                                    {typeFilter === 'all' ? (
-                                        <>
-                                            {(['company', 'team', 'project', 'one-to-one'] as const).map(type => {
-                                                const grouped = paginatedMeetings.filter(m => m.type === type);
-                                                if (grouped.length === 0) return null;
+                                    {selectedParticipantItems.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5 max-h-[72px] overflow-y-auto custom-scrollbar">
+                                            {selectedParticipantItems.map((emp: any) => {
+                                                const empId = Number(emp.user_id ?? emp.id);
                                                 return (
-                                                    <div key={type} className="space-y-6">
-                                                        <div className="flex items-center gap-4">
-                                                            <h2 className="text-sm font-black text-slate-400">{getDisplayName(type)}s</h2>
-                                                            <div className="h-px bg-slate-200 dark:bg-slate-800 flex-1 opacity-50" />
-                                                            <Badge variant="outline" className="rounded-full px-3 py-0.5 text-[9px] font-black opacity-50">{filteredMeetings.filter(m => m.type === type).length}</Badge>
+                                                    <span
+                                                        key={`selected-chip-${empId}`}
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[10px] font-bold"
+                                                    >
+                                                        <span className="truncate max-w-[140px]">{emp.name}</span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => toggleParticipant(empId)}
+                                                            className="hover:text-rose-600 focus:outline-none"
+                                                            aria-label={`Remove ${emp.name}`}
+                                                        >
+                                                            <X className="h-3 w-3" />
+                                                        </button>
+                                                    </span>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+
+                                    <div className="relative">
+                                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
+                                        <Input
+                                            placeholder={isEmployee ? "Filter project members by name..." : "Filter by name or department..."}
+                                            className="pl-10 h-11 rounded-xl text-sm"
+                                            value={participantSearchQuery}
+                                            onChange={(e) => setParticipantSearchQuery(e.target.value)}
+                                        />
+                                    </div>
+
+                                {
+                                                    isEmployee && projectMembersLoading && employeeProjectMembers.length === 0 ? (
+                                                        <div className="flex items-center justify-center gap-2 py-8 text-xs font-semibold text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+                                                            <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                                                            <span>Loading project members...</span>
                                                         </div>
-                                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                                                            {grouped.map((meeting) => {
-                                                                const isSelfCreated = Number(meeting.created_by_id) === Number(user?.id);
-                                                                return (
-                                                                    <Card key={meeting.id} className="group relative border-2 border-[#000000] shadow-sm bg-white dark:bg-slate-900 rounded-[2.5rem] overflow-hidden min-w-0 w-full">
-                                                                        <div className={`absolute top-0 left-0 right-0 h-1.5 ${getBadgeColor(meeting.type).split(' ')[0]}`}></div>
-                                                                        <CardHeader className="p-8 pb-4 min-w-0">
-                                                                            <div className="flex justify-between items-start mb-6 gap-2">
-                                                                                <Badge className={`rounded-full px-4 py-1 shrink-0 ${getBadgeColor(meeting.type)}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{getDisplayName(meeting.type)}</Badge>
-                                                                                <DropdownMenu>
-                                                                                    <DropdownMenuTrigger asChild><div className="h-10 w-10 rounded-2xl bg-slate-50 flex items-center justify-center text-slate-400 cursor-pointer shrink-0"><MoreVertical className="h-4 w-4" /></div></DropdownMenuTrigger>
-                                                                                    <DropdownMenuContent align="end" className="rounded-xl">
-                                                                                        <DropdownMenuItem onClick={() => setViewMeeting(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><ExternalLink className="h-3.5 w-3.5" /> View</DropdownMenuItem>
-                                                                                        {isSelfCreated && (
-                                                                                            <>
-                                                                                                <DropdownMenuItem onClick={() => openEditDialog(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><Edit2 className="h-3.5 w-3.5" /> Edit</DropdownMenuItem>
-                                                                                                <DropdownMenuItem onClick={() => handleDeleteMeeting(meeting)} className="gap-2 font-bold text-xs uppercase py-3 text-destructive"><Trash2 className="h-3.5 w-3.5" /> Delete</DropdownMenuItem>
-                                                                                            </>
-                                                                                        )}
-                                                                                    </DropdownMenuContent>
-                                                                                </DropdownMenu>
-                                                                            </div>
-                                                                            <CardTitle className="mb-2 break-words [overflow-wrap:anywhere] min-w-0 line-clamp-2 leading-snug" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>{meeting.title}</CardTitle>
-                                                                            <CardDescription className="line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{meeting.description}</CardDescription>
-                                                                        </CardHeader>
-                                                                        <CardContent className="p-8 pt-0 space-y-6 min-w-0">
-                                                                            <div className="space-y-3">
-                                                                                <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
-                                                                                <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
-                                                                                {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
-                                                                                {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
-                                                                                {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
-                                                                            </div>
-                                                                            <div className="pt-6 border-t flex items-center justify-between">
-                                                                                <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                                {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
-                                                                                    <Button disabled className="rounded-2xl bg-slate-200 px-6 h-11 cursor-not-allowed" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>Expired</Button>
-                                                                                ) : (
-                                                                                    <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
-                                                                                        <a href={meeting.meeting_url} target="_blank" rel="noopener noreferrer">Join Meeting <ExternalLink className="ml-2 h-3.5 w-3.5" /></a>
-                                                                                    </Button>
-                                                                                )}
-                                                                            </div>
-                                                                        </CardContent>
-                                                                    </Card>
-                                                                );
-                                                            })}
+                                                    ) : isEmployee && projectMembersError ? (
+                                                        <div className="flex flex-col items-center justify-center gap-2 py-6 px-4 text-center border border-rose-200 bg-rose-50/50 rounded-2xl">
+                                                            <p className="text-xs font-semibold text-rose-600">{projectMembersError}</p>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => loadEmployeeProjectMembers()}
+                                                                className="text-[10px] font-black uppercase text-blue-600 hover:underline"
+                                                            >
+                                                                Retry
+                                                            </button>
+                                                        </div>
+                                                    ) : filteredParticipants.length === 0 ? (
+                                                        <div className="py-6 px-4 text-center text-xs font-semibold text-slate-500 border border-dashed border-slate-200 rounded-2xl">
+                                                            {participantSearchQuery.trim()
+                                                                ? isEmployee
+                                                                    ? "No matching project members found."
+                                                                    : "No matching participants found."
+                                                                : isEmployee
+                                                                    ? "No members found in your assigned projects."
+                                                                    : "No participants available."}
+                                                        </div>
+                                                    ) : (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[200px] overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
+                                            {filteredParticipants.map((emp: any) => {
+                                                const empId = Number(emp.user_id ?? emp.id);
+                                                const isSelected = formData.participant_ids.includes(empId);
+                                                return (
+                                                    <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border min-w-0 transition-colors ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
+                                                        <Checkbox checked={isSelected} className="pointer-events-none shrink-0" />
+                                                        <div className="flex flex-col min-w-0 flex-1">
+                                                            <span className="text-sm font-semibold text-slate-900 truncate">{emp.name}</span>
+                                                            {isEmployee && Array.isArray(emp.projectNames) && emp.projectNames.length > 0 ? (
+                                                                <span className="text-xs text-slate-500 truncate font-medium">
+                                                                    {emp.projectNames.join(', ')}
+                                                                </span>
+                                                            ) : (
+                                                                emp.role && <span className="text-xs text-slate-500 uppercase font-medium truncate">{emp.role.replace(/_/g, ' ')}</span>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 );
                                             })}
-                                            <PaginationBar page={currentPage} total={totalPages} onChange={setCurrentPage} />
-                                        </>
-                                    ) : (
-                                        <>
-                                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                                                {paginatedMeetings.map((meeting) => {
-                                                    const isSelfCreated = Number(meeting.created_by_id) === Number(user?.id);
-                                                    return (
-                                                        <Card key={meeting.id} className="group relative border-2 border-[#000000] shadow-sm bg-white dark:bg-slate-900 rounded-[2.5rem] overflow-hidden min-w-0 w-full">
-                                                            <div className={`absolute top-0 left-0 right-0 h-1.5 ${getBadgeColor(meeting.type).split(' ')[0]}`}></div>
-                                                            <CardHeader className="p-8 pb-4 min-w-0">
-                                                                <div className="flex justify-between items-start mb-6 gap-2">
-                                                                    <Badge className={`rounded-full px-4 py-1 shrink-0 font-black text-[9px] ${getBadgeColor(meeting.type)}`}>{getDisplayName(meeting.type)}</Badge>
-                                                                    <DropdownMenu>
-                                                                        <DropdownMenuTrigger asChild><div className="h-10 w-10 rounded-2xl bg-slate-50 flex items-center justify-center text-slate-400 cursor-pointer shrink-0"><MoreVertical className="h-4 w-4" /></div></DropdownMenuTrigger>
-                                                                        <DropdownMenuContent align="end" className="rounded-xl">
-                                                                            <DropdownMenuItem onClick={() => setViewMeeting(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><ExternalLink className="h-3.5 w-3.5" /> View</DropdownMenuItem>
-                                                                            {isSelfCreated && (
-                                                                                <>
-                                                                                    <DropdownMenuItem onClick={() => openEditDialog(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><Edit2 className="h-3.5 w-3.5" /> Edit</DropdownMenuItem>
-                                                                                    <DropdownMenuItem onClick={() => handleDeleteMeeting(meeting)} className="gap-2 font-bold text-xs uppercase py-3 text-destructive"><Trash2 className="h-3.5 w-3.5" /> Delete</DropdownMenuItem>
-                                                                                </>
-                                                                            )}
-                                                                        </DropdownMenuContent>
-                                                                    </DropdownMenu>
-                                                                </div>
-                                                                <CardTitle className="text-xl font-black mb-2 break-words [overflow-wrap:anywhere] min-w-0 line-clamp-2 leading-snug">{meeting.title}</CardTitle>
-                                                                <CardDescription className="line-clamp-2 text-sm break-words [overflow-wrap:anywhere] min-w-0">{meeting.description}</CardDescription>
-                                                            </CardHeader>
-                                                            <CardContent className="p-8 pt-0 space-y-6 min-w-0">
-                                                                <div className="space-y-3">
-                                                                    <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="text-xs font-black uppercase">{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
-                                                                    <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span className="text-xs font-black">{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
-                                                                    {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
-                                                                    {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
-                                                                    {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
-                                                                </div>
-                                                                <div className="pt-6 border-t flex items-center justify-between">
-                                                                    <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                    {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
-                                                                        <Button disabled className="rounded-2xl bg-slate-200 text-slate-500 font-black text-[10px] uppercase px-6 h-11 cursor-not-allowed">Expired</Button>
-                                                                    ) : (
-                                                                        <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
-                                                                            <a href={meeting.meeting_url} target="_blank" rel="noopener noreferrer">Join Meeting <ExternalLink className="ml-2 h-3.5 w-3.5" /></a>
-                                                                        </Button>
-                                                                    )}
-                                                                </div>
-                                                            </CardContent>
-                                                        </Card>
-                                                    );
-                                                })}
-                                            </div>
-                                            <PaginationBar page={currentPage} total={totalPages} onChange={setCurrentPage} />
-                                        </>
+                                        </div>
                                     )}
                                 </div>
-                            )}
-                        </TabsContent>
-                    </Tabs>
-                </div>
-            </div>
+                            </div>
 
-            {/* View Meeting Dialog */}
-            <Dialog open={!!viewMeeting} onOpenChange={(open) => { if (!open) setViewMeeting(null); }}>
-                <DialogContent className="w-[calc(100%-2rem)] sm:w-full sm:max-w-[540px] max-h-[90vh] rounded-[2rem] border-none shadow-2xl p-0 flex flex-col overflow-hidden min-w-0">
-                    <DialogHeader className="pr-12 min-w-0 shrink-0">
-                        <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-slate-900 break-words [overflow-wrap:anywhere] min-w-0">Meeting Details</DialogTitle>
-                        <DialogDescription className="!text-slate-700 font-semibold opacity-90 uppercase text-[10px] tracking-widest mt-1">Full meeting information</DialogDescription>
-                    </DialogHeader>
-                    {viewMeeting && (
-                        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto max-h-[calc(90vh-140px)] custom-scrollbar min-w-0 w-full">
-                            <div className="flex items-center gap-3 min-w-0">
-                                <Badge className={`rounded-full px-4 py-1 shrink-0 ${getBadgeColor(viewMeeting.type)}`} style={{ fontSize: "12px", fontWeight: "bold" }}>
-                                    {getDisplayName(viewMeeting.type)}
-                                </Badge>
+                            <DialogFooter className="shrink-0 !px-6 !py-4 bg-slate-50 dark:bg-slate-900/50 flex justify-end gap-3 border-t">
+                                <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-sm">Cancel</Button>
+                                <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-bold text-sm px-8">
+                                    {isSubmitting ? "Saving..." : selectedMeeting ? "Update Meeting" : "Schedule Meeting"}
+                                </Button>
+                            </DialogFooter>
+                        </DialogContent>
+                    </Dialog>
+                </div>
+
+                <div className="flex-1 overflow-y-auto w-full custom-scrollbar">
+                    <div className="max-w-7xl mx-auto px-6 py-8">
+                        <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-10">
+                            <SummaryCard
+                                title="All Meetings"
+                                value={activeMeetings.length}
+                                icon={Video}
+                                iconColor="text-slate-600"
+                                iconBg="bg-slate-50"
+                                onClick={() => setTypeFilter('all')}
+                            />
+                            <SummaryCard
+                                title="1:1 meeting"
+                                value={activeMeetings.filter(m => m.type === 'one-to-one').length}
+                                icon={Users}
+                                iconColor="text-amber-600"
+                                iconBg="bg-amber-50"
+                                onClick={() => setTypeFilter('one-to-one')}
+                            />
+                            <SummaryCard
+                                title="Townhall meeting"
+                                value={activeMeetings.filter(m => m.type === 'company').length}
+                                icon={Briefcase}
+                                iconColor="text-indigo-600"
+                                iconBg="bg-indigo-50"
+                                onClick={() => setTypeFilter('company')}
+                            />
+                            <SummaryCard
+                                title="Project meeting"
+                                value={activeMeetings.filter(m => m.type === 'project').length}
+                                icon={FolderKanban}
+                                iconColor="text-blue-600"
+                                iconBg="bg-blue-50"
+                                onClick={() => setTypeFilter('project')}
+                            />
+                            <SummaryCard
+                                title="Team meeting"
+                                value={activeMeetings.filter(m => m.type === 'team').length}
+                                icon={Users2}
+                                iconColor="text-rose-600"
+                                iconBg="bg-rose-50"
+                                onClick={() => setTypeFilter('team')}
+                            />
+                        </div>
+
+                        <div className="flex items-center justify-center gap-2 mb-6">
+                            <button onClick={() => handleMainTabChange("all")} className={`h-10 px-6 rounded-2xl transition-all ${mainTab === "all" ? "bg-slate-900 text-white" : "bg-white text-slate-500 shadow-sm"}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All meetings</button>
+                            <button onClick={() => handleMainTabChange("my")} className={`h-10 px-6 rounded-2xl transition-all ${mainTab === "my" ? "bg-slate-900 text-white" : "bg-white text-slate-500 shadow-sm"}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>My meetings {myMeetings.length > 0 && <span className="ml-2 bg-blue-600 text-white px-2 rounded-full">{myMeetings.length}</span>}</button>
+                        </div>
+
+                        <Tabs value={typeFilter} onValueChange={handleTypeFilterChange} className="w-full">
+                            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-8">
+                                <TabsList className="h-auto min-h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto xl:mx-0 flex-wrap justify-center">
+                                    <TabsTrigger value="all" className="rounded-2xl px-5 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
+                                    <TabsTrigger value="one-to-one" className="rounded-2xl px-5 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
+                                    <TabsTrigger value="company" className="rounded-2xl px-5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
+                                    <TabsTrigger value="project" className="rounded-2xl px-5 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
+                                    <TabsTrigger value="team" className="rounded-2xl px-5 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
+                                </TabsList>
+                                <div className="flex flex-wrap items-center justify-center xl:justify-end gap-3 shrink-0">
+                                    <div className="relative">
+                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                                        <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm w-[200px] sm:w-[220px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+                                    </div>
+                                    <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+                                </div>
                             </div>
-                            <div className="min-w-0 w-full">
-                                <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Title</p>
-                                <p className="font-bold text-base text-slate-900 break-words [overflow-wrap:anywhere] leading-snug min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                    {viewMeeting.title}
-                                </p>
-                            </div>
-                            {viewMeeting.description && (
+
+                            <TabsContent value={typeFilter}>
+                                {loading ? (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                        {[1, 2, 3].map(i => <div key={i} className="h-64 rounded-[2.5rem] bg-slate-100 animate-pulse" />)}
+                                    </div>
+                                ) : filteredMeetings.length === 0 ? (
+                                    <div className="flex flex-col items-center justify-center py-24 bg-white dark:bg-slate-900 rounded-[3rem] border-2 border-[#000000]">
+                                        <Video className="h-10 w-10 text-slate-200 mb-6" />
+                                        <h3 className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>No Meetings Found</h3>
+                                    </div>
+                                ) : (
+                                    <div className="space-y-12">
+                                        {typeFilter === 'all' ? (
+                                            <>
+                                                {(['company', 'team', 'project', 'one-to-one'] as const).map(type => {
+                                                    const grouped = paginatedMeetings.filter(m => m.type === type);
+                                                    if (grouped.length === 0) return null;
+                                                    return (
+                                                        <div key={type} className="space-y-6">
+                                                            <div className="flex items-center gap-4">
+                                                                <h2 className="text-sm font-black text-slate-400">{getDisplayName(type)}s</h2>
+                                                                <div className="h-px bg-slate-200 dark:bg-slate-800 flex-1 opacity-50" />
+                                                                <Badge variant="outline" className="rounded-full px-3 py-0.5 text-[9px] font-black opacity-50">{filteredMeetings.filter(m => m.type === type).length}</Badge>
+                                                            </div>
+                                                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                                                                {grouped.map((meeting) => {
+                                                                    const isSelfCreated = Number(meeting.created_by_id) === Number(user?.id);
+                                                                    return (
+                                                                        <Card key={meeting.id} className="group relative border-2 border-[#000000] shadow-sm bg-white dark:bg-slate-900 rounded-[2.5rem] overflow-hidden min-w-0 w-full">
+                                                                            <div className={`absolute top-0 left-0 right-0 h-1.5 ${getBadgeColor(meeting.type).split(' ')[0]}`}></div>
+                                                                            <CardHeader className="p-8 pb-4 min-w-0">
+                                                                                <div className="flex justify-between items-start mb-6 gap-2">
+                                                                                    <Badge className={`rounded-full px-4 py-1 shrink-0 ${getBadgeColor(meeting.type)}`} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{getDisplayName(meeting.type)}</Badge>
+                                                                                    <DropdownMenu>
+                                                                                        <DropdownMenuTrigger asChild><div className="h-10 w-10 rounded-2xl bg-slate-50 flex items-center justify-center text-slate-400 cursor-pointer shrink-0"><MoreVertical className="h-4 w-4" /></div></DropdownMenuTrigger>
+                                                                                        <DropdownMenuContent align="end" className="rounded-xl">
+                                                                                            <DropdownMenuItem onClick={() => setViewMeeting(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><ExternalLink className="h-3.5 w-3.5" /> View</DropdownMenuItem>
+                                                                                            {isSelfCreated && (
+                                                                                                <>
+                                                                                                    <DropdownMenuItem onClick={() => openEditDialog(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><Edit2 className="h-3.5 w-3.5" /> Edit</DropdownMenuItem>
+                                                                                                    <DropdownMenuItem onClick={() => handleDeleteMeeting(meeting)} className="gap-2 font-bold text-xs uppercase py-3 text-destructive"><Trash2 className="h-3.5 w-3.5" /> Delete</DropdownMenuItem>
+                                                                                                </>
+                                                                                            )}
+                                                                                        </DropdownMenuContent>
+                                                                                    </DropdownMenu>
+                                                                                </div>
+                                                                                <CardTitle className="mb-2 break-words [overflow-wrap:anywhere] min-w-0 line-clamp-2 leading-snug" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>{meeting.title}</CardTitle>
+                                                                                <CardDescription className="line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{meeting.description}</CardDescription>
+                                                                            </CardHeader>
+                                                                            <CardContent className="p-8 pt-0 space-y-6 min-w-0">
+                                                                                <div className="space-y-3">
+                                                                                    <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
+                                                                                    <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
+                                                                                    {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
+                                                                                    {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
+                                                                                    {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
+                                                                                </div>
+                                                                                <div className="pt-6 border-t flex items-center justify-between">
+                                                                                    <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
+                                                                                    {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
+                                                                                        <Button disabled className="rounded-2xl bg-slate-200 px-6 h-11 cursor-not-allowed" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>Expired</Button>
+                                                                                    ) : (
+                                                                                        <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
+                                                                                            <a href={meeting.meeting_url} target="_blank" rel="noopener noreferrer">Join Meeting <ExternalLink className="ml-2 h-3.5 w-3.5" /></a>
+                                                                                        </Button>
+                                                                                    )}
+                                                                                </div>
+                                                                            </CardContent>
+                                                                        </Card>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                                <PaginationBar page={currentPage} total={totalPages} onChange={setCurrentPage} />
+                                            </>
+                                        ) : (
+                                            <>
+                                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
+                                                    {paginatedMeetings.map((meeting) => {
+                                                        const isSelfCreated = Number(meeting.created_by_id) === Number(user?.id);
+                                                        return (
+                                                            <Card key={meeting.id} className="group relative border-2 border-[#000000] shadow-sm bg-white dark:bg-slate-900 rounded-[2.5rem] overflow-hidden min-w-0 w-full">
+                                                                <div className={`absolute top-0 left-0 right-0 h-1.5 ${getBadgeColor(meeting.type).split(' ')[0]}`}></div>
+                                                                <CardHeader className="p-8 pb-4 min-w-0">
+                                                                    <div className="flex justify-between items-start mb-6 gap-2">
+                                                                        <Badge className={`rounded-full px-4 py-1 shrink-0 font-black text-[9px] ${getBadgeColor(meeting.type)}`}>{getDisplayName(meeting.type)}</Badge>
+                                                                        <DropdownMenu>
+                                                                            <DropdownMenuTrigger asChild><div className="h-10 w-10 rounded-2xl bg-slate-50 flex items-center justify-center text-slate-400 cursor-pointer shrink-0"><MoreVertical className="h-4 w-4" /></div></DropdownMenuTrigger>
+                                                                            <DropdownMenuContent align="end" className="rounded-xl">
+                                                                                <DropdownMenuItem onClick={() => setViewMeeting(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><ExternalLink className="h-3.5 w-3.5" /> View</DropdownMenuItem>
+                                                                                {isSelfCreated && (
+                                                                                    <>
+                                                                                        <DropdownMenuItem onClick={() => openEditDialog(meeting)} className="gap-2 uppercase py-3" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}><Edit2 className="h-3.5 w-3.5" /> Edit</DropdownMenuItem>
+                                                                                        <DropdownMenuItem onClick={() => handleDeleteMeeting(meeting)} className="gap-2 font-bold text-xs uppercase py-3 text-destructive"><Trash2 className="h-3.5 w-3.5" /> Delete</DropdownMenuItem>
+                                                                                    </>
+                                                                                )}
+                                                                            </DropdownMenuContent>
+                                                                        </DropdownMenu>
+                                                                    </div>
+                                                                    <CardTitle className="text-xl font-black mb-2 break-words [overflow-wrap:anywhere] min-w-0 line-clamp-2 leading-snug">{meeting.title}</CardTitle>
+                                                                    <CardDescription className="line-clamp-2 text-sm break-words [overflow-wrap:anywhere] min-w-0">{meeting.description}</CardDescription>
+                                                                </CardHeader>
+                                                                <CardContent className="p-8 pt-0 space-y-6 min-w-0">
+                                                                    <div className="space-y-3">
+                                                                        <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="text-xs font-black uppercase">{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
+                                                                        <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span className="text-xs font-black">{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
+                                                                        {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
+                                                                        {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
+                                                                        {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
+                                                                    </div>
+                                                                    <div className="pt-6 border-t flex items-center justify-between">
+                                                                        <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
+                                                                        {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
+                                                                            <Button disabled className="rounded-2xl bg-slate-200 text-slate-500 font-black text-[10px] uppercase px-6 h-11 cursor-not-allowed">Expired</Button>
+                                                                        ) : (
+                                                                            <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
+                                                                                <a href={meeting.meeting_url} target="_blank" rel="noopener noreferrer">Join Meeting <ExternalLink className="ml-2 h-3.5 w-3.5" /></a>
+                                                                            </Button>
+                                                                        )}
+                                                                    </div>
+                                                                </CardContent>
+                                                            </Card>
+                                                        );
+                                                    })}
+                                                </div>
+                                                <PaginationBar page={currentPage} total={totalPages} onChange={setCurrentPage} />
+                                            </>
+                                        )}
+                                    </div>
+                                )}
+                            </TabsContent>
+                        </Tabs>
+                    </div>
+                </div>
+
+                {/* View Meeting Dialog */}
+                <Dialog open={!!viewMeeting} onOpenChange={(open) => { if (!open) setViewMeeting(null); }}>
+                    <DialogContent className="w-[calc(100%-2rem)] sm:w-full sm:max-w-[540px] max-h-[90vh] rounded-[2rem] border-none shadow-2xl p-0 flex flex-col overflow-hidden min-w-0">
+                        <DialogHeader className="pr-12 min-w-0 shrink-0">
+                            <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-slate-900 break-words [overflow-wrap:anywhere] min-w-0">Meeting Details</DialogTitle>
+                            <DialogDescription className="!text-slate-700 font-semibold opacity-90 uppercase text-[10px] tracking-widest mt-1">Full meeting information</DialogDescription>
+                        </DialogHeader>
+                        {viewMeeting && (
+                            <div className="p-5 sm:p-6 space-y-4 overflow-y-auto max-h-[calc(90vh-140px)] custom-scrollbar min-w-0 w-full">
+                                <div className="flex items-center gap-3 min-w-0">
+                                    <Badge className={`rounded-full px-4 py-1 shrink-0 ${getBadgeColor(viewMeeting.type)}`} style={{ fontSize: "12px", fontWeight: "bold" }}>
+                                        {getDisplayName(viewMeeting.type)}
+                                    </Badge>
+                                </div>
                                 <div className="min-w-0 w-full">
-                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Agenda</p>
-                                    <p className="text-sm text-slate-700 break-words [overflow-wrap:anywhere] whitespace-pre-wrap leading-relaxed min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                        {viewMeeting.description}
+                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Title</p>
+                                    <p className="font-bold text-base text-slate-900 break-words [overflow-wrap:anywhere] leading-snug min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
+                                        {viewMeeting.title}
                                     </p>
                                 </div>
-                            )}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full p-3 sm:p-3.5 bg-slate-50/80 dark:bg-slate-800/40 rounded-2xl border border-slate-100 dark:border-slate-800">
-                                <div className="min-w-0">
-                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Start Time</p>
-                                    <p className="font-bold text-sm text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                        {viewMeeting.start_time ? format(new Date(viewMeeting.start_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
-                                    </p>
-                                </div>
-                                <div className="min-w-0">
-                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">End Time</p>
-                                    <p className="font-bold text-sm text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                        {viewMeeting.end_time ? format(new Date(viewMeeting.end_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
-                                    </p>
-                                </div>
-                            </div>
-                            <div className="min-w-0 w-full">
-                                <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Created By</p>
-                                <p className="font-bold text-sm text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                    {viewMeeting.created_by_name || 'Unknown'}
-                                </p>
-                            </div>
-                            {viewMeeting.meeting_url && (
-                                <div className="min-w-0 w-full">
-                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Meeting URL</p>
-                                    <a
-                                        href={viewMeeting.meeting_url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-block text-blue-600 hover:text-blue-700 font-bold text-sm underline break-all [overflow-wrap:anywhere] max-w-full"
-                                    >
-                                        {viewMeeting.meeting_url}
-                                    </a>
-                                </div>
-                            )}
-                            {viewMeeting.participants && viewMeeting.participants.length > 0 && (
-                                <div className="min-w-0 w-full">
-                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-2">Participants ({viewMeeting.participants.length})</p>
-                                    <div className="flex flex-wrap gap-1.5 sm:gap-2 max-w-full min-w-0">
-                                        {viewMeeting.participants.map((p, i) => (
-                                            <span
-                                                key={i}
-                                                className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl px-3 py-1 text-xs font-bold break-words [overflow-wrap:anywhere] max-w-full"
-                                            >
-                                                {p.user_name || p.name || 'Unknown'}
-                                            </span>
-                                        ))}
+                                {viewMeeting.description && (
+                                    <div className="min-w-0 w-full">
+                                        <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Agenda</p>
+                                        <p className="text-sm text-slate-700 break-words [overflow-wrap:anywhere] whitespace-pre-wrap leading-relaxed min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
+                                            {viewMeeting.description}
+                                        </p>
+                                    </div>
+                                )}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full p-3 sm:p-3.5 bg-slate-50/80 dark:bg-slate-800/40 rounded-2xl border border-slate-100 dark:border-slate-800">
+                                    <div className="min-w-0">
+                                        <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Start Time</p>
+                                        <p className="font-bold text-sm text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
+                                            {viewMeeting.start_time ? format(new Date(viewMeeting.start_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
+                                        </p>
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">End Time</p>
+                                        <p className="font-bold text-sm text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
+                                            {viewMeeting.end_time ? format(new Date(viewMeeting.end_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
+                                        </p>
                                     </div>
                                 </div>
-                            )}
+                                <div className="min-w-0 w-full">
+                                    <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Created By</p>
+                                    <p className="font-bold text-sm text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
+                                        {viewMeeting.created_by_name || 'Unknown'}
+                                    </p>
+                                </div>
+                                {viewMeeting.meeting_url && (
+                                    <div className="min-w-0 w-full">
+                                        <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Meeting URL</p>
+                                        <a
+                                            href={viewMeeting.meeting_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="inline-block text-blue-600 hover:text-blue-700 font-bold text-sm underline break-all [overflow-wrap:anywhere] max-w-full"
+                                        >
+                                            {viewMeeting.meeting_url}
+                                        </a>
+                                    </div>
+                                )}
+                                {viewMeeting.participants && viewMeeting.participants.length > 0 && (
+                                    <div className="min-w-0 w-full">
+                                        <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-2">Participants ({viewMeeting.participants.length})</p>
+                                        <div className="flex flex-wrap gap-1.5 sm:gap-2 max-w-full min-w-0">
+                                            {viewMeeting.participants.map((p, i) => (
+                                                <span
+                                                    key={i}
+                                                    className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-xl px-3 py-1 text-xs font-bold break-words [overflow-wrap:anywhere] max-w-full"
+                                                >
+                                                    {p.user_name || p.name || 'Unknown'}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                        <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-900/50 border-t flex justify-end shrink-0 w-full">
+                            <Button variant="ghost" onClick={() => setViewMeeting(null)} className="rounded-xl h-10 sm:h-11 px-6 font-bold text-xs">Close</Button>
                         </div>
-                    )}
-                    <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-900/50 border-t flex justify-end shrink-0 w-full">
-                        <Button variant="ghost" onClick={() => setViewMeeting(null)} className="rounded-xl h-10 sm:h-11 px-6 font-bold text-xs">Close</Button>
-                    </div>
-                </DialogContent>
-            </Dialog>
+                    </DialogContent>
+                </Dialog>
 
-            <style dangerouslySetInnerHTML={{ __html: `.custom-scrollbar::-webkit-scrollbar { width: 6px; } .custom-scrollbar::-webkit-scrollbar-track { background: transparent; } .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }` }} />
-        </div>
-    );
-};
+                <style dangerouslySetInnerHTML={{ __html: `.custom-scrollbar::-webkit-scrollbar { width: 6px; } .custom-scrollbar::-webkit-scrollbar-track { background: transparent; } .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }` }} />
+            </div>
+        );
+    };
 
-export default MeetingsPage;
+    export default MeetingsPage;

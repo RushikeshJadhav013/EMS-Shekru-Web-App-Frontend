@@ -560,7 +560,7 @@ const TaskManagement: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
   const [projectViewMode, setProjectViewMode] = useState<"list" | "grid">("list");
-  
+
   const [taskOwnershipFilter, setTaskOwnershipFilter] = useState<
     "all" | "received" | "created"
   >("received");
@@ -1176,7 +1176,7 @@ const TaskManagement: React.FC = () => {
       }
 
       // Sort tasks by status priority first, then by deadline within each status
-      
+
       const sortedTasks = [...updatedConverted].sort((a: any, b: any) => {
         const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
         const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
@@ -2124,8 +2124,8 @@ const TaskManagement: React.FC = () => {
 
     const scopedProjects = targetProjectId
       ? projects.filter(
-          (p) => normalizeProjectIdValue(p.project_id ?? p.id) === targetProjectId,
-        )
+        (p) => normalizeProjectIdValue(p.project_id ?? p.id) === targetProjectId,
+      )
       : projects;
 
     return scopedProjects
@@ -4320,15 +4320,15 @@ const TaskManagement: React.FC = () => {
                                         ...prev,
                                         assignedTo:
                                           emp.userId !== userId &&
-                                          prev.assignedTo.length === 1 &&
-                                          prev.assignedTo[0] === userId
+                                            prev.assignedTo.length === 1 &&
+                                            prev.assignedTo[0] === userId
                                             ? [emp.userId]
                                             : Array.from(
-                                                new Set([
-                                                  ...prev.assignedTo,
-                                                  emp.userId,
-                                                ]),
-                                              ),
+                                              new Set([
+                                                ...prev.assignedTo,
+                                                emp.userId,
+                                              ]),
+                                            ),
                                       }));
                                     } else {
                                       setNewTask((prev) => ({
@@ -4438,7 +4438,7 @@ const TaskManagement: React.FC = () => {
 
         <TabsContent value="all" className="space-y-6 mt-6">
           {/* Stats Cards - Clickable Filters */}
-          <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6 items-stretch">
+          <div className="grid gap-3 grid-cols-2 md:grid-cols-3 lg:grid-cols-6">
             {[
               {
                 title: "Total Tasks",
@@ -4519,16 +4519,16 @@ const TaskManagement: React.FC = () => {
                   </CardTitle>
                 </div>
 
-                <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
-                  <div className="flex flex-wrap items-end gap-3 sm:gap-4 flex-1 min-w-0">
-                    <div className="flex flex-col gap-2 flex-1 min-w-[240px] sm:max-w-[300px]">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex flex-col gap-2">
                       <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>
                         Search
                       </Label>
-                      <div className="relative w-full">
+                      <div className="relative">
                         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
                         <Input
-                          className="pl-9 w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium focus:ring-1 focus:ring-black rounded-lg shadow-sm"
+                          className="pl-9 w-full sm:w-[260px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium focus:ring-1 focus:ring-black rounded-lg shadow-sm"
                           placeholder="Search tasks, assigner, assignee..."
                           style={{}}
                           value={searchQuery}
@@ -4613,7 +4613,7 @@ const TaskManagement: React.FC = () => {
                         value={selectedProjectFilter}
                         onValueChange={handleProjectFilterChange}
                       >
-                        <SelectTrigger className="w-full sm:w-[180px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 rounded-lg shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
+                        <SelectTrigger className="w-full sm:w-[190px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 rounded-lg shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                           <SelectValue placeholder="All Projects" />
                         </SelectTrigger>
                         <SelectContent>
@@ -4631,7 +4631,7 @@ const TaskManagement: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-end gap-3 shrink-0">
+                  <div className="flex items-end gap-3">
                     <div className="flex flex-col gap-2">
                       <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>View Mode</Label>
                       <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border-2 border-black/10 dark:border-white/10 shadow-inner h-11">
@@ -4692,17 +4692,17 @@ const TaskManagement: React.FC = () => {
                 <div className="space-y-6">
                   <div className="rounded-xl border-2 border-[#000000] shadow-lg overflow-hidden bg-white dark:bg-gray-950">
                     <div className="w-full overflow-x-auto pb-4 [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
-                      <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
+                      <Table>
                         <TableHeader className="bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 border-b-2 border-black/10">
                           <TableRow className="hover:bg-transparent">
-                            <TableHead className="w-[19%] px-2.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>TASK</TableHead>
-                            <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>ASSIGNED BY</TableHead>
-                            <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>ASSIGNED TO</TableHead>
-                            <TableHead className="w-[9%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>PRIORITY</TableHead>
-                            <TableHead className="w-[11%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>DEADLINE</TableHead>
-                            <TableHead className="w-[13%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>STATUS</TableHead>
-                            <TableHead className="w-[10%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>PASS</TableHead>
-                            <TableHead className="w-[14%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight" style={{}}>ACTIONS</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>TASK</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>ASSIGNED BY</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>ASSIGNED TO</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>PRIORITY</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>DEADLINE</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>STATUS</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>PASS</TableHead>
+                            <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>ACTIONS</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -4775,21 +4775,23 @@ const TaskManagement: React.FC = () => {
                                   className="hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
                                 >
                                   <TableCell
-                                    className="w-[19%] px-2.5 py-3 text-center cursor-pointer group hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                                    className="cursor-pointer group hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
                                     onClick={() => setSelectedTask(task)}
                                   >
-                                    <div className="flex flex-col items-center justify-center text-center w-full min-w-0 py-1 gap-1">
-                                      <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
-                                      <span
-                                        className="w-full min-w-0 text-[13px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
-                                        style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                        title={task.title}
-                                      >
-                                        {task.title}
-                                      </span>
+                                    <div className="max-w-[320px] py-1">
+                                      <div className="mb-1 flex items-start gap-2">
+                                        <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0 mt-0.5">#{task.id}</span>
+                                        <span
+                                          className="text-[14px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
+                                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                          title={task.title}
+                                        >
+                                          {task.title}
+                                        </span>
+                                      </div>
                                       {task.description && (
                                         <p
-                                          className="w-full min-w-0 text-[12px] text-black dark:text-slate-400 font-medium leading-snug line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                          className="text-[12px] text-black dark:text-slate-400 font-medium leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
                                           style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
                                           title={task.description}
                                         >
@@ -4798,113 +4800,107 @@ const TaskManagement: React.FC = () => {
                                       )}
                                     </div>
                                   </TableCell>
-                                  <TableCell className="w-[12%] px-2 py-3 text-center">
-                                    <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
-                                      <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
-                                        <UserCheck className="h-3.5 w-3.5 shrink-0 text-black dark:text-white" />
-                                        <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]" style={{}}>
+                                  <TableCell>
+                                    <div className="flex items-center gap-2">
+                                      <UserCheck className="h-4 w-4 text-black dark:text-white" />
+                                      <div className="flex flex-col">
+                                        <span className="text-[14px] font-bold text-black dark:text-white" style={{}}>
                                           {assignedByInfo.name}
                                         </span>
+                                        {assignedByInfo.roleLabel ? (
+                                          <span className="text-[12px] text-black dark:text-slate-400 font-medium mt-0.5" style={{}}>
+                                            {assignedByInfo.roleLabel}
+                                          </span>
+                                        ) : null}
                                       </div>
-                                      {assignedByInfo.roleLabel ? (
-                                        <span className="text-[11px] text-black dark:text-slate-400 font-medium" style={{}}>
-                                          {assignedByInfo.roleLabel}
-                                        </span>
-                                      ) : null}
                                     </div>
                                   </TableCell>
-                                  <TableCell className="w-[12%] px-2 py-3 text-center">
-                                    <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
-                                      <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
-                                        <User className="h-3.5 w-3.5 shrink-0 text-black dark:text-white" />
-                                        <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]" style={{}}>
+                                  <TableCell>
+                                    <div className="flex items-center gap-2">
+                                      <User className="h-4 w-4 text-black dark:text-white" />
+                                      <div className="flex flex-col">
+                                        <span className="text-[14px] font-bold text-black dark:text-white" style={{}}>
                                           {assignedToInfo.name}
                                         </span>
+                                        {assignedToInfo.roleLabel ? (
+                                          <span className="text-[12px] text-black dark:text-slate-400 font-medium mt-0.5" style={{}}>
+                                            {assignedToInfo.roleLabel}
+                                          </span>
+                                        ) : null}
                                       </div>
-                                      {assignedToInfo.roleLabel ? (
-                                        <span className="text-[11px] text-black dark:text-slate-400 font-medium" style={{}}>
-                                          {assignedToInfo.roleLabel}
-                                        </span>
-                                      ) : null}
                                     </div>
                                   </TableCell>
-                                  <TableCell className="w-[9%] px-1.5 py-3 text-center">
-                                    <div className="flex justify-center">
-                                      <Badge
-                                        className={cn(getPriorityColor(task.priority), "text-[11px] font-bold uppercase tracking-wider border-0 shadow-sm")}
-                                        style={{}}
-                                      >
-                                        {capitalizePriority(task.priority)}
-                                      </Badge>
-                                    </div>
+                                  <TableCell>
+                                    <Badge
+                                      className={cn(getPriorityColor(task.priority), "text-[12px] font-bold uppercase tracking-wider border-0 shadow-sm")}
+                                      style={{}}
+                                    >
+                                      {capitalizePriority(task.priority)}
+                                    </Badge>
                                   </TableCell>
-                                  <TableCell className="w-[11%] px-2 py-3 text-center">
-                                    <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
-                                      <Calendar className="h-3.5 w-3.5 shrink-0" />
-                                      <span className="text-[12px] sm:text-[13px] font-bold leading-tight" style={{}}>
+                                  <TableCell>
+                                    <div className="flex items-center gap-2 text-black dark:text-white">
+                                      <Calendar className="h-4 w-4" />
+                                      <span className="text-[14px] font-bold" style={{}}>
                                         {formatDisplayDate(task.deadline)}
                                       </span>
                                     </div>
                                   </TableCell>
-                                  <TableCell className="w-[13%] px-2 py-3 text-center">
-                                    <div className="flex justify-center w-full min-w-0">
-                                      <Select
-                                        value={task.status}
-                                        onValueChange={(value: BaseTask["status"]) =>
-                                          updateTaskStatus(task.id, value)
-                                        }
-                                        disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
+                                  <TableCell>
+                                    <Select
+                                      value={task.status}
+                                      onValueChange={(value: BaseTask["status"]) =>
+                                        updateTaskStatus(task.id, value)
+                                      }
+                                      disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
+                                    >
+                                      <SelectTrigger
+                                        className={`w-[170px] h-10 border-2 bg-white dark:bg-gray-950 px-3 transition-all text-[14px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
+                                        style={{}}
                                       >
-                                        <SelectTrigger
-                                          className={`w-full max-w-[140px] h-9 border-2 bg-white dark:bg-gray-950 px-2.5 transition-all text-[12px] sm:text-[13px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
-                                          style={{}}
-                                        >
-                                          <div className="flex items-center gap-1.5 min-w-0 truncate">
-                                            <div className={`h-2 w-2 rounded-full shrink-0 ${getStatusColor(task.status)} shadow-sm`} />
-                                            <SelectValue />
-                                          </div>
-                                        </SelectTrigger>
-                                        <SelectContent className="border-2 shadow-xl">
-                                          <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
-                                          <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
-                                          <SelectItem value="overdue" disabled>Overdue</SelectItem>
-                                          <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
-                                          <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
+                                        <div className="flex items-center gap-2">
+                                          <div className={`h-2.5 w-2.5 rounded-full ${getStatusColor(task.status)} shadow-sm`} />
+                                          <SelectValue />
+                                        </div>
+                                      </SelectTrigger>
+                                      <SelectContent className="border-2 shadow-xl">
+                                        <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
+                                        <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
+                                        <SelectItem value="overdue" disabled>Overdue</SelectItem>
+                                        <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
+                                        <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
+                                      </SelectContent>
+                                    </Select>
                                   </TableCell>
-                                  <TableCell className="w-[10%] px-1.5 py-3 text-center">
-                                    <div className="flex justify-center">
-                                      {task.lastPassedBy && task.lastPassedTo ? (
-                                        <Button
-                                          variant="outline"
-                                          size="sm"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            openPassHistoryDialog(task);
-                                          }}
-                                          className="h-8 px-2 gap-1 text-[11px] font-bold text-black dark:text-white border-black/15 dark:border-white/15 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all whitespace-nowrap"
-                                          style={{}}
-                                        >
-                                          <Share2 className="h-3 w-3 shrink-0" />
-                                          <span>History</span>
-                                        </Button>
-                                      ) : (
-                                        <span className="text-xs text-muted-foreground">
-                                          —
-                                        </span>
-                                      )}
-                                    </div>
+                                  <TableCell>
+                                    {task.lastPassedBy && task.lastPassedTo ? (
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openPassHistoryDialog(task);
+                                        }}
+                                        className="h-8 px-3 gap-2 text-[14px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-slate-900 transition-all"
+                                        style={{}}
+                                      >
+                                        <Share2 className="h-3.5 w-3.5" />
+                                        View History
+                                      </Button>
+                                    ) : (
+                                      <span className="text-xs text-muted-foreground">
+                                        —
+                                      </span>
+                                    )}
                                   </TableCell>
-                                  <TableCell className="w-[14%] px-1.5 py-3 text-center">
-                                    <div className="flex flex-row items-center justify-center gap-0.5 flex-nowrap">
+                                  <TableCell>
+                                    <div className="flex flex-row items-center justify-start gap-1 flex-nowrap shrink-0">
                                       {/* View Button - for everyone involved */}
                                       <Button
                                         variant="ghost"
                                         size="icon"
                                         onClick={() => setSelectedTask(task)}
-                                        className="h-7 w-7 shrink-0 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        className="h-8 w-8 shrink-0 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
                                         title="View task details"
                                       >
                                         <Eye className="h-4 w-4" />
@@ -4916,7 +4912,7 @@ const TaskManagement: React.FC = () => {
                                           variant="ghost"
                                           size="icon"
                                           onClick={() => openPassDialog(task)}
-                                          className="h-7 w-7 shrink-0 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                                          className="h-8 w-8 shrink-0 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
                                           title="Pass task"
                                         >
                                           <Share2 className="h-4 w-4" />
@@ -4931,7 +4927,7 @@ const TaskManagement: React.FC = () => {
                                             variant="ghost"
                                             size="icon"
                                             onClick={() => handleEditClick(task)}
-                                            className="h-7 w-7 shrink-0 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                                            className="h-8 w-8 shrink-0 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                                             title="Edit task"
                                           >
                                             <Pencil className="h-4 w-4" />
@@ -4944,7 +4940,7 @@ const TaskManagement: React.FC = () => {
                                           variant="ghost"
                                           size="icon"
                                           onClick={() => handleReassignClick(task)}
-                                          className="h-7 w-7 shrink-0 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
+                                          className="h-8 w-8 shrink-0 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
                                           title="Reassign task"
                                         >
                                           <RefreshCcw className="h-4 w-4" />
@@ -4958,7 +4954,7 @@ const TaskManagement: React.FC = () => {
                                           size="icon"
                                           onClick={() => handleDeleteTask(task.id)}
                                           disabled={deletingTaskId === task.id}
-                                          className="h-7 w-7 shrink-0 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-50"
+                                          className="h-8 w-8 shrink-0 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-50"
                                           title="Delete task"
                                         >
                                           {deletingTaskId === task.id ? (
@@ -5386,23 +5382,22 @@ const TaskManagement: React.FC = () => {
 
             <Card className="border-2 border-[#000000] shadow-lg rounded-xl overflow-hidden">
               <CardHeader className="border-b-2 border-[#000000] bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 pb-6">
-                <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-6 min-w-0">
                   <div className="flex items-center gap-2 border-b border-black/5 dark:border-white/5 pb-4">
-                    <div className="h-10 w-10 rounded-lg bg-[#4F46E5] dark:bg-[#4F46E5] flex items-center justify-center">
+                    <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-600 flex items-center justify-center shrink-0">
                       <Filter className="h-5 w-5 text-white" />
                     </div>
                     <CardTitle className="text-[20px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>Filter Projects</CardTitle>
                   </div>
 
-                  <div className="flex flex-col gap-4">
-                    {/* Row 1: Search, Status, and Ownership */}
-                    <div className="flex flex-wrap items-end gap-4">
-                      <div className="flex flex-col gap-2 w-full sm:w-auto">
+                  <div className="flex flex-wrap xl:flex-nowrap items-end justify-between gap-3 2xl:gap-4 w-full min-w-0">
+                    <div className="flex flex-wrap xl:flex-nowrap items-end gap-3 2xl:gap-4 min-w-0 flex-1">
+                      <div className="flex flex-col gap-2 w-full sm:w-[220px] xl:flex-1 xl:min-w-[130px] xl:max-w-[260px]">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
-                        <div className="relative">
+                        <div className="relative w-full min-w-0">
                           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
                           <Input
-                            className="pl-9 w-full sm:w-[260px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm text-[14px] text-black dark:text-white font-medium"
+                            className="pl-9 w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium focus:ring-1 focus:ring-black rounded-lg shadow-sm"
                             placeholder="Search projects, tasks, assignees..."
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
@@ -5410,10 +5405,10 @@ const TaskManagement: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex flex-col gap-2 w-full sm:w-auto">
+                      <div className="flex flex-col gap-2 w-full sm:w-[145px] xl:w-[130px] 2xl:w-[150px] shrink-0 min-w-0">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
                         <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
-                          <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}><SelectValue /></SelectTrigger>
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="all">All Status</SelectItem>
                             <SelectItem value="todo">To Do</SelectItem>
@@ -5425,7 +5420,7 @@ const TaskManagement: React.FC = () => {
                         </Select>
                       </div>
 
-                      <div className="flex flex-col gap-2 w-full sm:w-auto">
+                      <div className="flex flex-col gap-2 w-full sm:w-[150px] xl:w-[135px] 2xl:w-[150px] shrink-0 min-w-0">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
                         <Select
                           value={taskOwnershipFilter}
@@ -5433,7 +5428,7 @@ const TaskManagement: React.FC = () => {
                             setTaskOwnershipFilter(value)
                           }
                         >
-                          <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}>
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -5443,17 +5438,14 @@ const TaskManagement: React.FC = () => {
                           </SelectContent>
                         </Select>
                       </div>
-                    </div>
 
-                    {/* Row 2: Project on left, View Mode & Actions aligned on right */}
-                    <div className="flex flex-wrap items-end justify-between gap-4">
-                      <div className="flex flex-col gap-2 w-full sm:w-auto">
+                      <div className="flex flex-col gap-2 w-full sm:w-[170px] xl:w-[155px] 2xl:w-[190px] shrink-0 min-w-0">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Project</Label>
                         <Select
                           value={selectedProjectFilter}
                           onValueChange={handleProjectFilterChange}
                         >
-                          <SelectTrigger className="w-full sm:w-[190px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}>
                             <SelectValue placeholder="All Projects" />
                           </SelectTrigger>
                           <SelectContent>
@@ -5469,74 +5461,74 @@ const TaskManagement: React.FC = () => {
                           </SelectContent>
                         </Select>
                       </div>
+                    </div>
 
-                      <div className="flex flex-wrap items-end gap-3">
-                        <div className="flex flex-col gap-2">
-                          <Label className="text-[14px] font-black text-black dark:text-white">View Mode</Label>
-                          <div className="flex h-11 rounded-xl border-2 border-black/10 bg-slate-100 p-1 shadow-inner dark:border-white/10 dark:bg-slate-800">
-                            <Button
-                              variant={projectViewMode === "list" ? "default" : "ghost"}
-                              size="sm"
-                              onClick={() => setProjectViewMode("list")}
-                              className={cn(
-                                "h-full rounded-lg px-4 transition-all duration-200",
-                                projectViewMode === "list"
-                                  ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
-                                  : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
-                              )}
-                            >
-                              <ListTodo className="mr-2 h-4 w-4" />
-                              List
-                            </Button>
-                            <Button
-                              variant={projectViewMode === "grid" ? "default" : "ghost"}
-                              size="sm"
-                              onClick={() => setProjectViewMode("grid")}
-                              className={cn(
-                                "h-full rounded-lg px-4 transition-all duration-200",
-                                projectViewMode === "grid"
-                                  ? "border border-blue-600 bg-blue-600 font-black text-white shadow-md"
-                                  : "text-slate-500 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
-                              )}
-                            >
-                              <Grid3x3 className="mr-2 h-4 w-4" />
-                              Grid
-                            </Button>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col gap-2">
-                          <Label className="text-[14px] font-black text-black dark:text-white">Actions</Label>
+                    <div className="flex flex-wrap sm:flex-nowrap items-end gap-3 shrink-0 min-w-0">
+                      <div className="flex flex-col gap-2 shrink-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>View Mode</Label>
+                        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border-2 border-black/10 dark:border-white/10 shadow-inner h-11">
                           <Button
-                            type="button"
-                            variant="outline"
+                            variant={projectViewMode === "list" ? "default" : "ghost"}
                             size="sm"
-                            onClick={handleProjectExport}
-                            disabled={isProjectExporting || filteredProjects.length === 0}
-                            title={
-                              filteredProjects.length === 0
-                                ? "No projects available to export"
-                                : expandedProjectsForExport.length === 1
-                                ? `Export PDF report for ${expandedProjectsForExport[0].name}`
-                                : expandedProjectsForExport.length > 1
-                                ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
-                                : "Export PDF report for all projects"
-                            }
-                            className="h-11 gap-2 rounded-lg border-2 border-black/20 bg-white px-6 text-[14px] font-black text-black shadow-sm transition-all duration-200 hover:border-blue-600 hover:bg-blue-600 hover:text-white dark:border-white/20 dark:bg-gray-950 dark:text-white dark:hover:border-blue-600 dark:hover:bg-blue-600 disabled:opacity-50"
-                          >
-                            {isProjectExporting ? (
-                              <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                                Exporting...
-                              </>
-                            ) : (
-                              <>
-                                <Download className="h-4 w-4" />
-                                Export PDF
-                              </>
+                            onClick={() => setProjectViewMode("list")}
+                            className={cn(
+                              "rounded-lg h-full px-3 2xl:px-4 whitespace-nowrap transition-all duration-200",
+                              projectViewMode === "list"
+                                ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                                : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
                             )}
+                          >
+                            <ListTodo className="h-4 w-4 mr-2" />
+                            List
+                          </Button>
+                          <Button
+                            variant={projectViewMode === "grid" ? "default" : "ghost"}
+                            size="sm"
+                            onClick={() => setProjectViewMode("grid")}
+                            className={cn(
+                              "rounded-lg h-full px-3 2xl:px-4 whitespace-nowrap transition-all duration-200",
+                              projectViewMode === "grid"
+                                ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                                : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                            )}
+                          >
+                            <Grid3x3 className="h-4 w-4 mr-2" />
+                            Grid
                           </Button>
                         </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2 shrink-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Actions</Label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleProjectExport}
+                          disabled={isProjectExporting || filteredProjects.length === 0}
+                          title={
+                            filteredProjects.length === 0
+                              ? "No projects available to export"
+                              : expandedProjectsForExport.length === 1
+                                ? `Export PDF report for ${expandedProjectsForExport[0].name}`
+                                : expandedProjectsForExport.length > 1
+                                  ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
+                                  : "Export PDF report for all projects"
+                          }
+                          className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-4 2xl:px-6 whitespace-nowrap disabled:opacity-50"
+                        >
+                          {isProjectExporting ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Exporting...
+                            </>
+                          ) : (
+                            <>
+                              <Download className="h-4 w-4" />
+                              Export PDF
+                            </>
+                          )}
+                        </Button>
                       </div>
                     </div>
                   </div>
@@ -5600,114 +5592,114 @@ const TaskManagement: React.FC = () => {
                             <div className="px-3 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
                               <div className="bg-white dark:bg-gray-950 rounded-2xl border-2 border-[#000000] overflow-hidden shadow-xl">
                                 <div className="w-full overflow-x-auto [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
-                                <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
-                                  <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
-                                    <TableRow>
-                                      <TableHead className="w-[19%] px-2.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">TASK</TableHead>
-                                      <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED BY</TableHead>
-                                      <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED TO</TableHead>
-                                      <TableHead className="w-[9%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PRIORITY</TableHead>
-                                      <TableHead className="w-[11%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">DEADLINE</TableHead>
-                                      <TableHead className="w-[13%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">STATUS</TableHead>
-                                      <TableHead className="w-[10%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PASS</TableHead>
-                                      <TableHead className="w-[14%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ACTIONS</TableHead>
-                                    </TableRow>
-                                  </TableHeader>
-                                  <TableBody>
-                                    {project.filteredTasks && project.filteredTasks.length > 0 ? (
-                                      project.taskPagination.paginatedTasks.map((task: any) => {
-                                        const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
-                                        const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
-                                        const isCreator = task.assignedBy === userId;
-                                        const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
-                                        const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
-                                        const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
-                                          task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
+                                          <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
+                                            <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
+                                              <TableRow>
+                                                <TableHead className="w-[19%] px-2.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">TASK</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED BY</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED TO</TableHead>
+                                                <TableHead className="w-[9%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PRIORITY</TableHead>
+                                                <TableHead className="w-[11%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">DEADLINE</TableHead>
+                                                <TableHead className="w-[13%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">STATUS</TableHead>
+                                                <TableHead className="w-[10%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PASS</TableHead>
+                                                <TableHead className="w-[14%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ACTIONS</TableHead>
+                                              </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                              {project.filteredTasks && project.filteredTasks.length > 0 ? (
+                                                project.taskPagination.paginatedTasks.map((task: any) => {
+                                                  const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
+                                                  const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
+                                                  const isCreator = task.assignedBy === userId;
+                                                  const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
+                                                  const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
+                                                  const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
+                                                    task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
 
-                                        return (
-                                          <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
-                                            <TableCell className="w-[19%] px-2.5 py-3 text-center">
-                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-1">
-                                                <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
-                                                <span
-                                                  className="w-full min-w-0 text-[13px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
-                                                  style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                                  title={task.title}
-                                                >
-                                                  {task.title}
-                                                </span>
-                                                {task.description && (
-                                                  <span
-                                                    className="w-full min-w-0 text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
-                                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                                    title={task.description}
-                                                  >
-                                                    {task.description}
-                                                  </span>
-                                                )}
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[12%] px-2 py-3 text-center">
-                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
-                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
-                                                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-black/40" />
-                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedByInfo.name}</span>
-                                                </div>
-                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[12%] px-2 py-3 text-center">
-                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
-                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
-                                                  <User className="h-3.5 w-3.5 shrink-0 text-black/40" />
-                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedToInfo.name}</span>
-                                                </div>
-                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[9%] px-1.5 py-3 text-center">
-                                              <div className="flex justify-center">
-                                                <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[11px] font-black uppercase tracking-widest border-0 shadow-sm")}>
-                                                  {task.priority || 'Medium'}
-                                                </Badge>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[11%] px-2 py-3 text-center">
-                                              <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
-                                                <Calendar className="h-3.5 w-3.5 shrink-0 text-black/40" />
-                                                <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[13%] px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
-                                              <div className="flex justify-center w-full min-w-0">
-                                                <Select
-                                                  value={task.status}
-                                                  onValueChange={(value: BaseTask["status"]) =>
-                                                    updateTaskStatus(task.id, value)
-                                                  }
-                                                  disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
-                                                >
-                                                  <SelectTrigger
-                                                    className={`w-full max-w-[140px] h-9 border-2 bg-white dark:bg-gray-950 px-2.5 transition-all text-[12px] sm:text-[13px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
-                                                  >
-                                                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                                                      <div className={`h-2 w-2 rounded-full shrink-0 ${getStatusColor(task.status)} shadow-sm`} />
-                                                      <SelectValue />
-                                                    </div>
-                                                  </SelectTrigger>
-                                                  <SelectContent className="border-2 shadow-xl">
-                                                    <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
-                                                    <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
-                                                    <SelectItem value="overdue" disabled>Overdue</SelectItem>
-                                                    <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
-                                                    <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
-                                                  </SelectContent>
-                                                </Select>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell className="w-[10%] px-1.5 py-3 text-center">
-                                              <div className="flex justify-center">
-                                                {task.lastPassedBy ? (
+                                                          return (
+                                                          <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
+                                                            <TableCell className="w-[19%] px-2.5 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-1">
+                                                                <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
+                                                                <span
+                                                                  className="w-full min-w-0 text-[13px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                  style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                  title={task.title}
+                                                                >
+                                                                  {task.title}
+                                                                </span>
+                                                                {task.description && (
+                                                                  <span
+                                                                    className="w-full min-w-0 text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                    title={task.description}
+                                                                  >
+                                                                    {task.description}
+                                                                  </span>
+                                                                )}
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedByInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <User className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedToInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[9%] px-1.5 py-3 text-center">
+                                                              <div className="flex justify-center">
+                                                                <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[11px] font-black uppercase tracking-widest border-0 shadow-sm")}>
+                                                                  {task.priority || 'Medium'}
+                                                                </Badge>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[11%] px-2 py-3 text-center">
+                                                            <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
+                                                              <Calendar className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                              <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[13%] px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                                            <div className="flex justify-center w-full min-w-0">
+                                                              <Select
+                                                                value={task.status}
+                                                                onValueChange={(value: BaseTask["status"]) =>
+                                                                  updateTaskStatus(task.id, value)
+                                                                }
+                                                                disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
+                                                              >
+                                                                <SelectTrigger
+                                                                  className={`w-full max-w-[140px] h-9 border-2 bg-white dark:bg-gray-950 px-2.5 transition-all text-[12px] sm:text-[13px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
+                                                                >
+                                                                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                                                                      <div className={`h-2 w-2 rounded-full shrink-0 ${getStatusColor(task.status)} shadow-sm`} />
+                                                                      <SelectValue />
+                                                                    </div>
+                                                                </SelectTrigger>
+                                                                <SelectContent className="border-2 shadow-xl">
+                                                                  <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
+                                                                  <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
+                                                                  <SelectItem value="overdue" disabled>Overdue</SelectItem>
+                                                                  <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
+                                                                  <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
+                                                                </SelectContent>
+                                                              </Select>
+                                                        </div>
+                                                      </TableCell>
+                                                      <TableCell className="w-[10%] px-1.5 py-3 text-center">
+                                                        <div className="flex justify-center">
+                                                          {task.lastPassedBy ? (
                                                   <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); openPassHistoryDialog(task); }} className="h-8 px-2 gap-1 text-[11px] font-black text-blue-600 border-blue-100 hover:bg-blue-50 transition-all uppercase tracking-wider shadow-sm whitespace-nowrap">
                                                     <Share2 className="h-3 w-3 shrink-0" />
                                                     <span>History</span>
@@ -5785,18 +5777,18 @@ const TaskManagement: React.FC = () => {
                                                     )}
                                                   </Button>
                                                 )}
-                                              </div>
-                                            </TableCell>
-                                          </TableRow>
-                                        );
-                                      })
-                                    ) : (
-                                      <TableRow>
-                                        <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
-                                      </TableRow>
-                                    )}
-                                  </TableBody>
-                                </Table>
+                                                      </div>
+                                                    </TableCell>
+                                            </TableRow>
+                                            );
+                                        })
+                                            ) : (
+                                            <TableRow>
+                                              <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
+                                            </TableRow>
+                                      )}
+                                          </TableBody>
+                                  </Table>
                                 </div>
                                 {project.filteredTasks.length > 0 && (
                                   <div className="flex flex-col gap-3 border-t border-black/10 px-4 py-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">

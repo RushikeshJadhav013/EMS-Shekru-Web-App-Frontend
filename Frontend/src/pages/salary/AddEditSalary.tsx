@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useForm, Controller } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -29,65 +29,208 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-// Helper to handle numbers with spaces
-const preprocessNumber = (val: unknown) => {
+// Parse optional numeric inputs: blank/whitespace defaults to 0, while invalid formats (e.g. "12..3") remain unparsed so Zod flags them
+const parseOptionalNumber = (val: unknown) => {
+    if (val === '' || val === null || val === undefined) return 0;
+    if (typeof val === 'number') return Number.isNaN(val) ? val : val;
     if (typeof val === 'string') {
         const cleaned = val.replace(/\s/g, '');
         if (cleaned === '') return 0;
         const num = Number(cleaned);
-        return isNaN(num) ? 0 : num;
+        return Number.isNaN(num) ? val : num;
     }
-    return Number(val) || 0;
+    return val;
 };
 
-// Validation Schema with stricter rules
-const salarySchema = z.object({
-    userId: z.string().min(1, 'Employee is required'),
-    annualCtc: z.preprocess(preprocessNumber, z.number().min(0, 'CTC must be a positive number')),
-    variablePayType: z.enum(['none', 'percentage', 'fixed']),
-    variablePayValue: z.preprocess(preprocessNumber, z.number().min(0).default(0)),
-    workingDays: z.preprocess(preprocessNumber, z.number().min(1).max(31).default(22)),
-    pfType: z.enum(['none', 'fixed', 'percentage']).default('none'),
-    pfValue: z.preprocess(preprocessNumber, z.number().optional().default(0)),
-    // Bank & Statutory Details
-    uanNumber: z.string().optional().or(z.literal('')).default(''),
-    pfNo: z.string().optional().or(z.literal('')).default(''),
-    bankName: z.string().optional().or(z.literal('')).default(''),
-    bankAccount: z.string().optional().or(z.literal('')).default(''),
-    ifscCode: z.string().optional().or(z.literal('')).default(''),
-    paymentMode: z.string().default('Bank Transfer'),
-    // Manual Entry Fields (Annual)
-    basicAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    hraAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    specialAllowanceAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    conveyanceAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    medicalAllowanceAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    otherAllowanceAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    professionalTaxAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    otherDeductionAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    pfAnnual: z.preprocess(preprocessNumber, z.number().optional().default(0)),
-    variablePayAnnual: z.preprocess(preprocessNumber, z.number().min(0).optional()),
-    // Decoupled Manual Mode Fields
-    manualWorkingDays: z.preprocess(preprocessNumber, z.number().min(1).max(31).default(22)),
-    manualPfType: z.enum(['none', 'fixed', 'percentage']).default('none'),
-    manualPfValue: z.preprocess(preprocessNumber, z.number().optional().default(0)),
-    manualVariablePayType: z.enum(['none', 'percentage', 'fixed']).default('none'),
-    manualVariablePayValue: z.preprocess(preprocessNumber, z.number().min(0).default(0)),
-}).refine((data) => {
-    // Only validate variable pay rules for 'auto' mode if ctc is present
-    if (data.annualCtc > 0) {
-        if (data.variablePayType === 'percentage' && data.variablePayValue > 50) {
-            return false;
-        }
-        if (data.variablePayType === 'fixed' && data.variablePayValue > data.annualCtc * 0.5) {
-            return false;
-        }
+// Parse required numeric inputs: blank/whitespace stays undefined so required validation catches empty fields
+const parseRequiredNumber = (val: unknown) => {
+    if (val === '' || val === null || val === undefined) return undefined;
+    if (typeof val === 'number') return Number.isNaN(val) ? undefined : val;
+    if (typeof val === 'string') {
+        const cleaned = val.replace(/\s/g, '');
+        if (cleaned === '') return undefined;
+        const num = Number(cleaned);
+        return Number.isNaN(num) ? val : num;
     }
-    return true;
-}, {
-    message: "Variable pay cannot exceed 50% of CTC",
-    path: ["variablePayValue"],
-});
+    return val;
+};
+
+const optionalNonNegativeNumber = (label: string) =>
+    z.preprocess(
+        parseOptionalNumber,
+        z.number({ invalid_type_error: `Enter a valid number for ${label}` })
+            .min(0, `${label} cannot be negative`)
+            .optional()
+            .default(0)
+    );
+
+// Mode-aware validation schema so inactive tab fields never block active tab submission
+const createSalarySchema = (getActiveTab: () => 'auto' | 'manual') =>
+    z.object({
+        userId: z.string().min(1, 'Employee selection is required'),
+        annualCtc: z.preprocess(
+            parseRequiredNumber,
+            z.number({ invalid_type_error: 'Enter a valid numeric Annual CTC' }).optional()
+        ),
+        variablePayType: z.enum(['none', 'percentage', 'fixed']),
+        variablePayValue: optionalNonNegativeNumber('Variable Pay'),
+        workingDays: z.preprocess(
+            parseRequiredNumber,
+            z.number({ invalid_type_error: 'Enter a valid number for Working Days' }).optional()
+        ),
+        pfType: z.enum(['none', 'fixed', 'percentage']).default('none'),
+        pfValue: optionalNonNegativeNumber('PF Value'),
+        // Bank & Statutory Details (optional)
+        uanNumber: z.string().optional().or(z.literal('')).default(''),
+        pfNo: z.string().optional().or(z.literal('')).default(''),
+        bankName: z.string().optional().or(z.literal('')).default(''),
+        bankAccount: z.string().optional().or(z.literal('')).default(''),
+        ifscCode: z.string().optional().or(z.literal('')).default(''),
+        paymentMode: z.string().default('Bank Transfer'),
+        // Manual Entry Fields (Annual)
+        basicAnnual: z.preprocess(
+            parseRequiredNumber,
+            z.number({ invalid_type_error: 'Enter a valid numeric Basic Annual amount' }).optional()
+        ),
+        hraAnnual: optionalNonNegativeNumber('HRA Annual'),
+        specialAllowanceAnnual: optionalNonNegativeNumber('Special Allowance'),
+        conveyanceAnnual: optionalNonNegativeNumber('Conveyance'),
+        medicalAllowanceAnnual: optionalNonNegativeNumber('Medical Allowance'),
+        otherAllowanceAnnual: optionalNonNegativeNumber('Other Allowance'),
+        professionalTaxAnnual: optionalNonNegativeNumber('Professional Tax'),
+        otherDeductionAnnual: optionalNonNegativeNumber('Other Deduction'),
+        pfAnnual: optionalNonNegativeNumber('PF Annual'),
+        variablePayAnnual: optionalNonNegativeNumber('Variable Pay Annual'),
+        // Decoupled Manual Mode Fields
+        manualWorkingDays: z.preprocess(
+            parseRequiredNumber,
+            z.number({ invalid_type_error: 'Enter a valid number for Working Days' }).optional()
+        ),
+        manualPfType: z.enum(['none', 'fixed', 'percentage']).default('none'),
+        manualPfValue: optionalNonNegativeNumber('PF Value'),
+        manualVariablePayType: z.enum(['none', 'percentage', 'fixed']).default('none'),
+        manualVariablePayValue: optionalNonNegativeNumber('Variable Pay'),
+    }).superRefine((data, ctx) => {
+        const mode = getActiveTab();
+
+        if (mode === 'auto') {
+            if (data.annualCtc === undefined) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['annualCtc'],
+                    message: 'Annual CTC is required',
+                });
+            } else if (data.annualCtc <= 0) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['annualCtc'],
+                    message: 'Annual CTC must be greater than 0',
+                });
+            }
+
+            if (data.workingDays === undefined) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['workingDays'],
+                    message: 'Working Days is required',
+                });
+            } else if (data.workingDays < 1) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['workingDays'],
+                    message: 'Working Days must be at least 1',
+                });
+            } else if (data.workingDays > 31) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['workingDays'],
+                    message: 'Working Days cannot exceed 31',
+                });
+            }
+
+            if (data.pfType === 'percentage' && data.pfValue > 100) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['pfValue'],
+                    message: 'PF percentage cannot exceed 100%',
+                });
+            }
+
+            if (data.annualCtc !== undefined && data.annualCtc > 0) {
+                if (data.variablePayType === 'percentage' && data.variablePayValue > 50) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        path: ['variablePayValue'],
+                        message: 'Variable pay cannot exceed 50% of CTC',
+                    });
+                }
+                if (data.variablePayType === 'fixed' && data.variablePayValue > data.annualCtc * 0.5) {
+                    ctx.addIssue({
+                        code: z.ZodIssueCode.custom,
+                        path: ['variablePayValue'],
+                        message: 'Variable pay cannot exceed 50% of CTC',
+                    });
+                }
+            }
+        } else {
+            if (data.basicAnnual === undefined) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['basicAnnual'],
+                    message: 'Basic Annual is required',
+                });
+            } else if (data.basicAnnual <= 0) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['basicAnnual'],
+                    message: 'Basic Annual must be greater than 0',
+                });
+            }
+
+            if (data.manualWorkingDays === undefined) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['manualWorkingDays'],
+                    message: 'Working Days is required',
+                });
+            } else if (data.manualWorkingDays < 1) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['manualWorkingDays'],
+                    message: 'Working Days must be at least 1',
+                });
+            } else if (data.manualWorkingDays > 31) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['manualWorkingDays'],
+                    message: 'Working Days cannot exceed 31',
+                });
+            }
+
+            if (data.manualPfType === 'percentage' && data.manualPfValue > 100) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['manualPfValue'],
+                    message: 'PF percentage cannot exceed 100%',
+                });
+            }
+
+            if (data.manualVariablePayType === 'percentage' && data.manualVariablePayValue > 100) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['manualVariablePayValue'],
+                    message: 'Variable pay percentage cannot exceed 100%',
+                });
+            }
+        }
+    });
+
+const REQUIRED_NUMERIC_FIELDS = new Set<string>([
+    'annualCtc',
+    'workingDays',
+    'basicAnnual',
+    'manualWorkingDays',
+]);
 
 // Helper for component logic
 const parseNumber = (val: any) => {
@@ -100,7 +243,7 @@ const parseNumber = (val: any) => {
     return 0;
 };
 
-type SalaryFormValues = z.infer<typeof salarySchema>;
+type SalaryFormValues = z.infer<ReturnType<typeof createSalarySchema>>;
 
 // ── Controlled numeric input ──────────────────────────────────────────────────
 // Keeps the raw string visible while the user types (so they can type "1800"
@@ -172,8 +315,15 @@ const AddEditSalary = () => {
     const [isCalculating, setIsCalculating] = useState(false);
     const [existingSalary, setExistingSalary] = useState<SalaryStructure | null>(null);
     const [activeTab, setActiveTab] = useState<"auto" | "manual">("auto");
+    const activeTabRef = useRef<"auto" | "manual">(activeTab);
+    activeTabRef.current = activeTab;
 
-    // Helper to clear 0 on focus and restore on blur if empty
+    const salarySchema = useMemo(
+        () => createSalarySchema(() => activeTabRef.current),
+        []
+    );
+
+    // Helper to clear 0 on focus; keep empty required fields unmasked and restore 0 for optional fields
     const handleNumericFocus = (e: React.FocusEvent<HTMLInputElement>) => {
         if (e.target.value === '0') {
             e.target.value = '';
@@ -181,19 +331,22 @@ const AddEditSalary = () => {
     };
 
     const handleNumericBlur = (e: React.FocusEvent<HTMLInputElement>, fieldName: keyof SalaryFormValues) => {
-        if (e.target.value === '') {
-            e.target.value = '0';
-            form.setValue(fieldName, 0, { shouldValidate: true });
+        if (e.target.value.trim() === '') {
+            if (REQUIRED_NUMERIC_FIELDS.has(fieldName)) {
+                form.trigger(fieldName);
+            } else {
+                e.target.value = '0';
+                form.setValue(fieldName, 0, { shouldValidate: true });
+            }
+        } else {
+            form.trigger(fieldName);
         }
     };
 
-
-
-
-
-
     const form = useForm<SalaryFormValues>({
         resolver: zodResolver(salarySchema),
+        mode: 'onChange',
+        reValidateMode: 'onChange',
         shouldUnregister: false,
         defaultValues: {
             userId: userIdParam || '',
@@ -863,9 +1016,9 @@ const AddEditSalary = () => {
                         data.pfType !== (existingSalary.pfEmployer > 0 ? (data.pfType === 'percentage' ? 'percentage' : 'fixed') : 'none');
 
                     if (ctcChanged) {
-                        // Recalculate components via update-ctc
+                    // Recalculate components via update-ctc
                         await apiService.updateSalaryCtc(data.userId, {
-                            annualCtc: payload.package_ctc_annual,
+                            annualCtc: payload.package_ctc_annual ?? 0,
                             variablePayType: payload.variable_pay_type,
                             variablePayValue: payload.variable_pay_value,
                             ...pfPayload
@@ -935,15 +1088,9 @@ const AddEditSalary = () => {
         }
     };
 
-    // Helper to log validation errors
-    const onInvalid = (errors: any) => {
-        console.error("Form Validation Errors:", errors);
-        const firstError = Object.values(errors)[0] as any;
-        toast({
-            title: "Validation Error",
-            description: firstError?.message || "Please fill all required fields correctly.",
-            variant: "destructive"
-        });
+    // Validation errors are rendered inline under each field (no duplicate toast)
+    const onInvalid = () => {
+        // Inline field errors from formState.errors are displayed directly under each field.
     };
 
     const formatCurrency = (val?: number) => val ? new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(val) : '₹0';
@@ -1001,7 +1148,9 @@ const AddEditSalary = () => {
                         </CardHeader>
                         <CardContent>
                             <div className="space-y-4">
-                                <Label>Employee Search</Label>
+                                <Label className="inline-flex items-center gap-1 font-bold text-black dark:text-white text-sm">
+                                    Employee Search <span className="text-red-500">*</span>
+                                </Label>
                                 <Controller
                                     name="userId"
                                     control={form.control}
@@ -1029,6 +1178,9 @@ const AddEditSalary = () => {
                                         </Select>
                                     )}
                                 />
+                                {form.formState.errors.userId && (
+                                    <p className="text-red-500 text-xs mt-1">{form.formState.errors.userId.message}</p>
+                                )}
                             </div>
                         </CardContent>
                     </Card>
@@ -1045,7 +1197,9 @@ const AddEditSalary = () => {
 
                                 <Tabs value={activeTab} onValueChange={(val) => {
                                     if (val === "auto" || val === "manual") {
+                                        activeTabRef.current = val;
                                         setActiveTab(val);
+                                        form.clearErrors();
                                     }
                                 }} className="w-full">
                                     {(userRole === 'admin' || userRole === 'hr') && (
@@ -1053,14 +1207,14 @@ const AddEditSalary = () => {
                                             <TabsTrigger
                                                 value="auto"
                                                 className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
-                                                onClick={() => { setActiveTab("auto"); setPreviewData(null); }}
+                                                onClick={() => { activeTabRef.current = "auto"; setActiveTab("auto"); form.clearErrors(); setPreviewData(null); }}
                                             >
                                                 <Calculator className="h-4 w-4 mr-2" /> Guided Mode
                                             </TabsTrigger>
                                             <TabsTrigger
                                                 value="manual"
                                                 className="data-[state=active]:bg-blue-600 data-[state=active]:text-white"
-                                                onClick={() => { setActiveTab("manual"); setPreviewData(null); }}
+                                                onClick={() => { activeTabRef.current = "manual"; setActiveTab("manual"); form.clearErrors(); setPreviewData(null); }}
                                             >
                                                 <FileText className="h-4 w-4 mr-2" /> Manual Entry
                                             </TabsTrigger>
@@ -1080,7 +1234,7 @@ const AddEditSalary = () => {
                                             <CardContent className="space-y-6">
                                                 <div className="grid grid-cols-2 gap-6">
                                                     <div className="space-y-2">
-                                                        <Label className="flex items-center gap-2" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>
+                                                        <Label className="inline-flex items-center gap-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>
                                                             Annual CTC (₹) <span className="text-red-500">*</span>
                                                         </Label>
                                                         <div className="relative">
@@ -1099,7 +1253,9 @@ const AddEditSalary = () => {
                                                         {form.formState.errors.annualCtc && <p className="text-red-500 text-xs mt-1">{form.formState.errors.annualCtc.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
-                                                        <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Working Days (Month)</Label>
+                                                        <Label className="inline-flex items-center gap-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>
+                                                            Working Days (Month) <span className="text-red-500">*</span>
+                                                        </Label>
                                                         <Input
                                                             type="text"
                                                             className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}
@@ -1110,6 +1266,7 @@ const AddEditSalary = () => {
                                                             onFocus={handleNumericFocus}
                                                             onBlur={(e) => handleNumericBlur(e, 'workingDays')}
                                                         />
+                                                        {form.formState.errors.workingDays && <p className="text-red-500 text-xs mt-1">{form.formState.errors.workingDays.message}</p>}
                                                     </div>
                                                 </div>
 
@@ -1156,7 +1313,8 @@ const AddEditSalary = () => {
                                                                 <span className="absolute right-3 top-2.5 text-muted-foreground">%</span>
                                                             )}
                                                         </div>
-                                                        {watchPfType !== 'none' && watchPfValue > 0 && watchCtc > 0 && (
+                                                        {form.formState.errors.pfValue && <p className="text-red-500 text-xs mt-1">{form.formState.errors.pfValue.message}</p>}
+                                                        {watchPfType !== 'none' && watchPfValue > 0 && parseNumber(watchCtc) > 0 && (
                                                             <p className="text-xs text-muted-foreground mt-1">
                                                                 {watchPfType === 'percentage'
                                                                     ? `≈ ${formatCurrency((parseNumber(watchCtc) * parseNumber(watchPfValue)) / 100)} / year`
@@ -1214,7 +1372,8 @@ const AddEditSalary = () => {
                                                                     <span className="absolute right-3 top-2.5 text-muted-foreground">%</span>
                                                                 )}
                                                             </div>
-                                                            {watchVarType !== 'none' && watchVarValue > 0 && watchCtc > 0 && (
+                                                            {form.formState.errors.variablePayValue && <p className="text-red-500 text-xs mt-1">{form.formState.errors.variablePayValue.message}</p>}
+                                                            {watchVarType !== 'none' && watchVarValue > 0 && parseNumber(watchCtc) > 0 && (
                                                                 <div className="flex items-center gap-2 mt-2">
                                                                     <div className="h-px flex-1 bg-border" />
                                                                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -1287,7 +1446,9 @@ const AddEditSalary = () => {
 
                                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                                                     <div className="space-y-2">
-                                                        <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Basic Annual (₹)</Label>
+                                                        <Label className="uppercase inline-flex items-center gap-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>
+                                                            Basic Annual (₹) <span className="text-red-500">*</span>
+                                                        </Label>
                                                         <Input
                                                             type="text"
                                                             className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("basicAnnual")}
@@ -1295,34 +1456,44 @@ const AddEditSalary = () => {
                                                             onFocus={handleNumericFocus}
                                                             onBlur={(e) => handleNumericBlur(e, 'basicAnnual')}
                                                         />
+                                                        {form.formState.errors.basicAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.basicAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>HRA Annual (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("hraAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'hraAnnual')} />
+                                                        {form.formState.errors.hraAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.hraAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Special Allowance (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("specialAllowanceAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'specialAllowanceAnnual')} />
+                                                        {form.formState.errors.specialAllowanceAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.specialAllowanceAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Conveyance (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("conveyanceAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'conveyanceAnnual')} />
+                                                        {form.formState.errors.conveyanceAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.conveyanceAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Medical (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("medicalAllowanceAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'medicalAllowanceAnnual')} />
+                                                        {form.formState.errors.medicalAllowanceAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.medicalAllowanceAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Other Allowance (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("otherAllowanceAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'otherAllowanceAnnual')} />
+                                                        {form.formState.errors.otherAllowanceAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.otherAllowanceAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
                                                         <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Professional Tax (₹)</Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("professionalTaxAnnual")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'professionalTaxAnnual')} />
+                                                        {form.formState.errors.professionalTaxAnnual && <p className="text-red-500 text-xs mt-1">{form.formState.errors.professionalTaxAnnual.message}</p>}
                                                     </div>
                                                     <div className="space-y-2">
-                                                        <Label className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Working Days</Label>
+                                                        <Label className="uppercase inline-flex items-center gap-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>
+                                                            Working Days <span className="text-red-500">*</span>
+                                                        </Label>
                                                         <Input type="text" className="h-10 bg-white dark:bg-slate-800 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} {...form.register("manualWorkingDays")} onInput={(e) => e.currentTarget.value = e.currentTarget.value.replace(/[^0-9\s.]/g, '')} onFocus={handleNumericFocus} onBlur={(e) => handleNumericBlur(e, 'manualWorkingDays')} />
+                                                        {form.formState.errors.manualWorkingDays && <p className="text-red-500 text-xs mt-1">{form.formState.errors.manualWorkingDays.message}</p>}
                                                     </div>
 
 
@@ -1373,6 +1544,7 @@ const AddEditSalary = () => {
                                                                         <span className="absolute right-3 top-2.5 text-muted-foreground">%</span>
                                                                     )}
                                                                 </div>
+                                                                {form.formState.errors.manualPfValue && <p className="text-red-500 text-xs mt-1">{form.formState.errors.manualPfValue.message}</p>}
                                                                 {watchManualPfType !== 'none' && watchManualPfValue > 0 && (
                                                                     <p className="text-xs text-muted-foreground mt-1">
                                                                         {watchManualPfType === 'percentage'
@@ -1432,6 +1604,7 @@ const AddEditSalary = () => {
                                                                         <span className="absolute right-3 top-2.5 text-muted-foreground">%</span>
                                                                     )}
                                                                 </div>
+                                                                {form.formState.errors.manualVariablePayValue && <p className="text-red-500 text-xs mt-1">{form.formState.errors.manualVariablePayValue.message}</p>}
                                                             </div>
                                                         </div>
                                                         {form.watch('manualVariablePayType') !== 'none' && form.watch('manualVariablePayValue') > 0 && (

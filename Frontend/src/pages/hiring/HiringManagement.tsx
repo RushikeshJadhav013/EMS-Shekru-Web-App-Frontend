@@ -1,19 +1,40 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogDescription } from '@/components/ui/dialog';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
-import { Textarea } from '@/components/ui/textarea';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Pagination } from '@/components/ui/pagination';
-import { Checkbox } from '@/components/ui/checkbox';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Slider } from '@/components/ui/slider';
-import { toast } from '@/hooks/use-toast';
+import React, { useEffect, useState, useRef, useMemo } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DialogFooter,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Pagination } from "@/components/ui/pagination";
+import { Checkbox } from "@/components/ui/checkbox";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Slider } from "@/components/ui/slider";
+import { toast } from "@/hooks/use-toast";
 import {
   Plus,
   Edit,
@@ -34,14 +55,14 @@ import {
   ExternalLink,
   CheckCircle2,
   XCircle,
-} from 'lucide-react';
-import { useLanguage } from '@/contexts/LanguageContext';
-import { useAuth } from '@/contexts/AuthContext';
-import { formatDateIST, formatDateTimeIST } from '@/utils/timezone';
-import { apiService, API_BASE_URL } from '@/lib/api';
-import { cn } from '@/lib/utils';
-import SummaryCard from '@/components/ui/SummaryCard';
-import { UserCheck, CalendarCheck } from 'lucide-react';
+} from "lucide-react";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { formatDateIST, formatDateTimeIST } from "@/utils/timezone";
+import { apiService, API_BASE_URL } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import SummaryCard from "@/components/ui/SummaryCard";
+import { UserCheck, CalendarCheck } from "lucide-react";
 
 interface Vacancy {
   vacancy_id: number;
@@ -97,11 +118,18 @@ interface Interview {
   vacancy_department?: string;
   start_time: string;
   end_time: string;
-  mode: 'remote' | 'onsite' | 'phone';
+  mode: "remote" | "onsite" | "phone";
   location: string;
   round_type: string;
   panel_members: number[];
-  status: 'scheduled' | 'completed' | 'cancelled' | 'rescheduled' | 'no_show' | 'selected' | 'rejected';
+  status:
+  | "scheduled"
+  | "completed"
+  | "cancelled"
+  | "rescheduled"
+  | "no_show"
+  | "selected"
+  | "rejected";
   scheduled_by?: number;
   scheduled_at: string;
   updated_at: string | null;
@@ -125,7 +153,7 @@ interface InterviewFeedback {
   communication_rating?: number;
   strengths?: string;
   weaknesses?: string;
-  recommendation: 'hire' | 'reject' | 'hold';
+  recommendation: "hire" | "reject" | "hold";
   comments?: string;
   created_at: string;
   updated_at: string;
@@ -134,11 +162,13 @@ interface InterviewFeedback {
 export default function HiringManagement() {
   const { t } = useLanguage();
   const { user } = useAuth();
-  const [activeTab, setActiveTab] = useState('vacancies');
+  const [activeTab, setActiveTab] = useState("vacancies");
   const [vacancies, setVacancies] = useState<Vacancy[]>([]);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [interviews, setInterviews] = useState<Interview[]>([]);
-  const [candidateInterviews, setCandidateInterviews] = useState<Interview[]>([]);
+  const [candidateInterviews, setCandidateInterviews] = useState<Interview[]>(
+    [],
+  );
   const [vacancyInterviews, setVacancyInterviews] = useState<Interview[]>([]);
   const [feedback, setFeedback] = useState<InterviewFeedback[]>([]);
   const [departments, setDepartments] = useState<string[]>([]);
@@ -149,9 +179,9 @@ export default function HiringManagement() {
   const [allEmployees, setAllEmployees] = useState<any[]>([]);
 
   // Filters
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDepartment, setSelectedDepartment] = useState('all');
-  const [selectedStatus, setSelectedStatus] = useState('all');
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedDepartment, setSelectedDepartment] = useState("all");
+  const [selectedStatus, setSelectedStatus] = useState("all");
 
   // Pagination states
   const [vacancyPage, setVacancyPage] = useState(1);
@@ -165,27 +195,34 @@ export default function HiringManagement() {
   const [isVacancyDialogOpen, setIsVacancyDialogOpen] = useState(false);
   const [isViewVacancyDialogOpen, setIsViewVacancyDialogOpen] = useState(false);
   const [isSocialMediaDialogOpen, setIsSocialMediaDialogOpen] = useState(false);
-  const [isViewCandidateDialogOpen, setIsViewCandidateDialogOpen] = useState(false);
+  const [isViewCandidateDialogOpen, setIsViewCandidateDialogOpen] =
+    useState(false);
   const [isInterviewDialogOpen, setIsInterviewDialogOpen] = useState(false);
   const [isFeedbackDialogOpen, setIsFeedbackDialogOpen] = useState(false);
-  const [isViewInterviewDialogOpen, setIsViewInterviewDialogOpen] = useState(false);
+  const [isViewInterviewDialogOpen, setIsViewInterviewDialogOpen] =
+    useState(false);
   const [selectedVacancy, setSelectedVacancy] = useState<Vacancy | null>(null);
-  const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(null);
-  const [selectedInterview, setSelectedInterview] = useState<Interview | null>(null);
-  const [selectedFeedback, setSelectedFeedback] = useState<InterviewFeedback | null>(null);
+  const [selectedCandidate, setSelectedCandidate] = useState<Candidate | null>(
+    null,
+  );
+  const [selectedInterview, setSelectedInterview] = useState<Interview | null>(
+    null,
+  );
+  const [selectedFeedback, setSelectedFeedback] =
+    useState<InterviewFeedback | null>(null);
 
   // Form data
   const [vacancyFormData, setVacancyFormData] = useState({
-    title: '',
-    department: user?.role === 'hr' ? (user.department || '') : '',
-    description: '',
-    requirements: '',
-    responsibilities: '',
-    nice_to_have_skills: '',
-    location: '',
-    employment_type: 'full-time',
-    salary_range: '',
-    status: 'open',
+    title: "",
+    department: user?.role === "hr" ? user.department || "" : "",
+    description: "",
+    requirements: "",
+    responsibilities: "",
+    nice_to_have_skills: "",
+    location: "",
+    employment_type: "full-time",
+    salary_range: "",
+    status: "open",
     posted_on_linkedin: false,
     posted_on_naukri: false,
     posted_on_indeed: false,
@@ -199,65 +236,68 @@ export default function HiringManagement() {
 
   const [isCandidateDialogOpen, setIsCandidateDialogOpen] = useState(false);
   const [candidateFormData, setCandidateFormData] = useState({
-    first_name: '',
-    last_name: '',
-    email: '',
-    phone: '',
-    vacancy_id: '',
-    resume_external_url: '',
-    status: 'applied',
+    first_name: "",
+    last_name: "",
+    email: "",
+    phone: "",
+    vacancy_id: "",
+    resume_external_url: "",
+    status: "applied",
   });
-  const [candidateResumeFile, setCandidateResumeFile] = useState<File | null>(null);
+  const [candidateResumeFile, setCandidateResumeFile] = useState<File | null>(
+    null,
+  );
 
   const [interviewFormData, setInterviewFormData] = useState({
-    candidate_id: '',
-    vacancy_id: '',
-    start_time: '',
-    end_time: '',
-    mode: 'remote' as Interview['mode'],
-    location: '',
-    round_type: 'Technical',
-    interviewer_name: '',
+    candidate_id: "",
+    vacancy_id: "",
+    start_time: "",
+    end_time: "",
+    mode: "remote" as Interview["mode"],
+    location: "",
+    round_type: "Technical",
+    interviewer_name: "",
     duration_minutes: 60,
     panel_members: [] as number[],
-    status: 'scheduled' as Interview['status'],
-    notes: '',
+    status: "scheduled" as Interview["status"],
+    notes: "",
   });
 
   const [feedbackFormData, setFeedbackFormData] = useState({
     rating: 3,
-    feedback_summary: '',
+    feedback_summary: "",
     technical_rating: 3,
     communication_rating: 3,
-    strengths: '',
-    weaknesses: '',
-    recommendation: 'hold' as InterviewFeedback['recommendation'],
-    comments: '',
+    strengths: "",
+    weaknesses: "",
+    recommendation: "hold" as InterviewFeedback["recommendation"],
+    comments: "",
   });
 
   const [isShortlistDialogOpen, setIsShortlistDialogOpen] = useState(false);
   const [shortlistFormData, setShortlistFormData] = useState({
-    interview_date: '',
-    interview_time: '',
-    interview_mode: 'remote',
-    location_or_link: '',
-    interviewer_name: '',
-    round_type: 'Technical',
-    vacancy_id: '',
+    interview_date: "",
+    interview_time: "",
+    interview_mode: "remote",
+    location_or_link: "",
+    interviewer_name: "",
+    round_type: "Technical",
+    vacancy_id: "",
     panel_members: [] as number[],
   });
 
-  const [isUpdateResumeDialogOpen, setIsUpdateResumeDialogOpen] = useState(false);
+  const [isUpdateResumeDialogOpen, setIsUpdateResumeDialogOpen] =
+    useState(false);
   const [resumeUpdateData, setResumeUpdateData] = useState({
-    resume_external_url: '',
+    resume_external_url: "",
   });
   const [newResumeFile, setNewResumeFile] = useState<File | null>(null);
 
   type RichTextField =
-    | 'description'
-    | 'responsibilities'
-    | 'requirements'
-    | 'nice_to_have_skills';
+    | "description"
+    | "responsibilities"
+    | "requirements"
+    | "nice_to_have_skills";
 
   const descriptionRef = useRef<HTMLTextAreaElement | null>(null);
   const responsibilitiesRef = useRef<HTMLTextAreaElement | null>(null);
@@ -275,40 +315,62 @@ export default function HiringManagement() {
   );
 
   // Fetch core departments from the Departments API (not scraped from employees)
+  // Ensure department dropdown options never contain empty/whitespace strings
+  const normalizeDepartmentNames = (items: unknown[]): string[] =>
+    Array.from(
+      new Set<string>(
+        items
+          .filter(
+            (item): item is string =>
+              typeof item === "string" && item.trim().length > 0,
+          )
+          .map((item) => item.trim()),
+      ),
+    );
+
   useEffect(() => {
     const fetchDepartments = async () => {
       try {
         const data = await apiService.getDepartments();
-        const activeDeptNames = (data || [])
-          .filter((dept: any) =>
-            (dept.status || '').toLowerCase() === 'active' ||
-            (dept.status === undefined && dept.name)
-          )
-          .map((dept: any) => dept.name as string)
-          .sort();
+        const deptList = Array.isArray(data)
+          ? data
+          : Array.isArray((data as any)?.departments)
+            ? (data as any).departments
+            : Array.isArray((data as any)?.data)
+              ? (data as any).data
+              : [];
+        const activeDeptNames = normalizeDepartmentNames(
+          deptList
+            .filter(
+              (dept: any) =>
+                (dept?.status || "").toLowerCase() === "active" ||
+                dept?.status === undefined,
+            )
+            .map((dept: any) => dept?.name),
+        ).sort();
         setDepartments(activeDeptNames);
       } catch (error) {
-        console.error('Failed to fetch departments:', error);
+        console.error("Failed to fetch departments:", error);
       }
     };
     fetchDepartments();
   }, []);
 
-
   // Fetch vacancies
   const fetchVacancies = async () => {
     setIsLoading(true);
     try {
-      const dept = selectedDepartment !== 'all' ? selectedDepartment : undefined;
-      const status = selectedStatus !== 'all' ? selectedStatus : undefined;
+      const dept =
+        selectedDepartment !== "all" ? selectedDepartment : undefined;
+      const status = selectedStatus !== "all" ? selectedStatus : undefined;
       const data = await apiService.getVacancies(dept, status);
       setVacancies(Array.isArray(data) ? data : data?.vacancies || []);
     } catch (error: any) {
-      console.error('Failed to fetch vacancies:', error);
+      console.error("Failed to fetch vacancies:", error);
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to load vacancies',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to load vacancies",
+        variant: "destructive",
       });
     } finally {
       setIsLoading(false);
@@ -319,15 +381,15 @@ export default function HiringManagement() {
   const fetchCandidates = async () => {
     setIsLoading(true);
     try {
-      const status = selectedStatus !== 'all' ? selectedStatus : undefined;
+      const status = selectedStatus !== "all" ? selectedStatus : undefined;
       const data = await apiService.getCandidates(undefined, status);
       setCandidates(Array.isArray(data) ? data : data?.candidates || []);
     } catch (error: any) {
-      console.error('Failed to fetch candidates:', error);
+      console.error("Failed to fetch candidates:", error);
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to load candidates',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to load candidates",
+        variant: "destructive",
       });
     } finally {
       setIsLoading(false);
@@ -338,16 +400,16 @@ export default function HiringManagement() {
   const fetchInterviews = async () => {
     setIsLoading(true);
     try {
-      const status = selectedStatus !== 'all' ? selectedStatus : undefined;
+      const status = selectedStatus !== "all" ? selectedStatus : undefined;
       const data = await apiService.getInterviews({ status_filter: status });
       setInterviews(Array.isArray(data) ? data : data?.interviews || []);
     } catch (error: any) {
-      console.error('Failed to fetch interviews:', error);
+      console.error("Failed to fetch interviews:", error);
       setInterviews([]);
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to load interviews',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to load interviews",
+        variant: "destructive",
       });
     } finally {
       setIsLoading(false);
@@ -362,11 +424,11 @@ export default function HiringManagement() {
       // Ensure each employee has an id field (mapping from user_id if necessary)
       const mappedData = employees.map((emp: any) => ({
         ...emp,
-        id: emp.id || emp.user_id
+        id: emp.id || emp.user_id,
       }));
       setAllEmployees(mappedData);
     } catch (error) {
-      console.error('Failed to fetch employees:', error);
+      console.error("Failed to fetch employees:", error);
       setAllEmployees([]);
     }
   };
@@ -375,9 +437,11 @@ export default function HiringManagement() {
   const fetchCandidateInterviews = async (candidateId: number) => {
     try {
       const data = await apiService.getCandidateInterviews(candidateId);
-      setCandidateInterviews(Array.isArray(data) ? data : data?.interviews || []);
+      setCandidateInterviews(
+        Array.isArray(data) ? data : data?.interviews || [],
+      );
     } catch (error) {
-      console.error('Failed to fetch candidate interviews:', error);
+      console.error("Failed to fetch candidate interviews:", error);
       setCandidateInterviews([]);
     }
   };
@@ -388,7 +452,7 @@ export default function HiringManagement() {
       const data = await apiService.getVacancyInterviews(vacancyId);
       setVacancyInterviews(Array.isArray(data) ? data : data?.interviews || []);
     } catch (error) {
-      console.error('Failed to fetch vacancy interviews:', error);
+      console.error("Failed to fetch vacancy interviews:", error);
       setVacancyInterviews([]);
     }
   };
@@ -403,11 +467,11 @@ export default function HiringManagement() {
 
   useEffect(() => {
     // Refresh data when switching tabs as a fallback
-    if (activeTab === 'vacancies') {
+    if (activeTab === "vacancies") {
       fetchVacancies();
-    } else if (activeTab === 'candidates') {
+    } else if (activeTab === "candidates") {
       fetchCandidates();
-    } else if (activeTab === 'interviews') {
+    } else if (activeTab === "interviews") {
       fetchInterviews();
       fetchEmployees();
     }
@@ -429,17 +493,19 @@ export default function HiringManagement() {
   const filteredVacancies = useMemo(() => {
     return vacancies.filter((vacancy) => {
       if (!vacancy) return false;
-      const query = (searchQuery || '').toLowerCase();
+      const query = (searchQuery || "").toLowerCase();
 
-      const matchesSearch = (
-        (vacancy.title || '').toLowerCase().includes(query) ||
-        (vacancy.department || '').toLowerCase().includes(query) ||
-        (vacancy.location || '').toLowerCase().includes(query) ||
-        (vacancy.description || '').toLowerCase().includes(query)
-      );
+      const matchesSearch =
+        (vacancy.title || "").toLowerCase().includes(query) ||
+        (vacancy.department || "").toLowerCase().includes(query) ||
+        (vacancy.location || "").toLowerCase().includes(query) ||
+        (vacancy.description || "").toLowerCase().includes(query);
 
-      const matchesDepartment = selectedDepartment === 'all' || vacancy.department === selectedDepartment;
-      const matchesStatus = selectedStatus === 'all' || vacancy.status === selectedStatus;
+      const matchesDepartment =
+        selectedDepartment === "all" ||
+        vacancy.department === selectedDepartment;
+      const matchesStatus =
+        selectedStatus === "all" || vacancy.status === selectedStatus;
 
       return matchesSearch && matchesDepartment && matchesStatus;
     });
@@ -453,16 +519,16 @@ export default function HiringManagement() {
   const filteredCandidates = useMemo(() => {
     return candidates.filter((candidate) => {
       if (!candidate) return false;
-      const query = (searchQuery || '').toLowerCase();
+      const query = (searchQuery || "").toLowerCase();
 
-      const matchesSearch = (
-        (candidate.name || '').toLowerCase().includes(query) ||
-        (candidate.email || '').toLowerCase().includes(query) ||
-        (candidate.vacancy_title || '').toLowerCase().includes(query) ||
-        (candidate.phone || '').toLowerCase().includes(query)
-      );
+      const matchesSearch =
+        (candidate.name || "").toLowerCase().includes(query) ||
+        (candidate.email || "").toLowerCase().includes(query) ||
+        (candidate.vacancy_title || "").toLowerCase().includes(query) ||
+        (candidate.phone || "").toLowerCase().includes(query);
 
-      const matchesStatus = selectedStatus === 'all' || candidate.status === selectedStatus;
+      const matchesStatus =
+        selectedStatus === "all" || candidate.status === selectedStatus;
 
       return matchesSearch && matchesStatus;
     });
@@ -476,16 +542,16 @@ export default function HiringManagement() {
   const filteredInterviews = useMemo(() => {
     return interviews.filter((interview) => {
       if (!interview) return false;
-      const query = (searchQuery || '').toLowerCase();
+      const query = (searchQuery || "").toLowerCase();
 
-      const matchesSearch = (
-        (interview.candidate_name || '').toLowerCase().includes(query) ||
-        (interview.vacancy_title || '').toLowerCase().includes(query) ||
-        (interview.round_type || '').toLowerCase().includes(query) ||
-        (interview.location || '').toLowerCase().includes(query)
-      );
+      const matchesSearch =
+        (interview.candidate_name || "").toLowerCase().includes(query) ||
+        (interview.vacancy_title || "").toLowerCase().includes(query) ||
+        (interview.round_type || "").toLowerCase().includes(query) ||
+        (interview.location || "").toLowerCase().includes(query);
 
-      const matchesStatus = selectedStatus === 'all' || interview.status === selectedStatus;
+      const matchesStatus =
+        selectedStatus === "all" || interview.status === selectedStatus;
 
       return matchesSearch && matchesStatus;
     });
@@ -498,24 +564,27 @@ export default function HiringManagement() {
 
   const hiringStats = useMemo(() => {
     return {
-      openVacancies: vacancies.filter(v => v.status === 'open').length,
+      openVacancies: vacancies.filter((v) => v.status === "open").length,
       totalCandidates: candidates.length,
-      scheduledInterviews: interviews.filter(i => i.status === 'scheduled').length,
-      completedInterviews: interviews.filter(i => i.status === 'completed').length,
+      scheduledInterviews: interviews.filter((i) => i.status === "scheduled")
+        .length,
+      completedInterviews: interviews.filter((i) => i.status === "completed")
+        .length,
     };
   }, [vacancies, candidates, interviews]);
 
   const validateVacancyForm = (): string | null => {
-    if (!vacancyFormData.title.trim()) return 'Job Title is required.';
-    if (!vacancyFormData.department.trim()) return 'Department is required.';
-    if (!vacancyFormData.location.trim()) return 'Location is required.';
-    if (!vacancyFormData.description.trim()) return 'Job Description is required.';
+    if (!vacancyFormData.title.trim()) return "Job Title is required.";
+    if (!vacancyFormData.department.trim()) return "Department is required.";
+    if (!vacancyFormData.location.trim()) return "Location is required.";
+    if (!vacancyFormData.description.trim())
+      return "Job Description is required.";
     return null;
   };
 
   const buildSanitizedVacancyPayload = (isUpdate = false) => {
     const optionalString = (val?: string | null) => {
-      const trimmed = typeof val === 'string' ? val.trim() : '';
+      const trimmed = typeof val === "string" ? val.trim() : "";
       return trimmed ? trimmed : isUpdate ? null : undefined;
     };
 
@@ -541,9 +610,9 @@ export default function HiringManagement() {
     const validationError = validateVacancyForm();
     if (validationError) {
       toast({
-        title: 'Error',
+        title: "Error",
         description: validationError,
-        variant: 'destructive',
+        variant: "destructive",
       });
       return;
     }
@@ -552,17 +621,17 @@ export default function HiringManagement() {
     try {
       await apiService.createVacancy(buildSanitizedVacancyPayload(false));
       toast({
-        title: 'Success',
-        description: 'Vacancy created successfully',
+        title: "Success",
+        description: "Vacancy created successfully",
       });
       setIsVacancyDialogOpen(false);
       resetVacancyForm();
       fetchVacancies();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to create vacancy',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to create vacancy",
+        variant: "destructive",
       });
     } finally {
       setIsCreating(false);
@@ -575,19 +644,22 @@ export default function HiringManagement() {
     const validationError = validateVacancyForm();
     if (validationError) {
       toast({
-        title: 'Error',
+        title: "Error",
         description: validationError,
-        variant: 'destructive',
+        variant: "destructive",
       });
       return;
     }
 
     setIsUpdating(true);
     try {
-      await apiService.updateVacancy(selectedVacancy.vacancy_id, buildSanitizedVacancyPayload(true));
+      await apiService.updateVacancy(
+        selectedVacancy.vacancy_id,
+        buildSanitizedVacancyPayload(true),
+      );
       toast({
-        title: 'Success',
-        description: 'Vacancy updated successfully',
+        title: "Success",
+        description: "Vacancy updated successfully",
       });
       setIsVacancyDialogOpen(false);
       setSelectedVacancy(null);
@@ -595,9 +667,9 @@ export default function HiringManagement() {
       fetchVacancies();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update vacancy',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update vacancy",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -605,21 +677,21 @@ export default function HiringManagement() {
   };
 
   const handleDeleteVacancy = async (vacancyId: number) => {
-    if (!confirm('Are you sure you want to delete this vacancy?')) return;
+    if (!confirm("Are you sure you want to delete this vacancy?")) return;
 
     setIsDeleting(vacancyId);
     try {
       await apiService.deleteVacancy(vacancyId);
       toast({
-        title: 'Success',
-        description: 'Vacancy deleted successfully',
+        title: "Success",
+        description: "Vacancy deleted successfully",
       });
       fetchVacancies();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to delete vacancy',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to delete vacancy",
+        variant: "destructive",
       });
     } finally {
       setIsDeleting(null);
@@ -629,9 +701,9 @@ export default function HiringManagement() {
   const handlePostToSocialMedia = async () => {
     if (!selectedVacancy || socialMediaData.platforms.length === 0) {
       toast({
-        title: 'Error',
-        description: 'Please select at least one platform',
-        variant: 'destructive',
+        title: "Error",
+        description: "Please select at least one platform",
+        variant: "destructive",
       });
       return;
     }
@@ -640,47 +712,57 @@ export default function HiringManagement() {
       await apiService.postVacancyToSocialMedia(
         selectedVacancy.vacancy_id,
         socialMediaData.platforms,
-        socialMediaData.links
+        socialMediaData.links,
       );
       toast({
-        title: 'Success',
-        description: 'Vacancy posted to social media platforms',
+        title: "Success",
+        description: "Vacancy posted to social media platforms",
       });
       setIsSocialMediaDialogOpen(false);
       setSocialMediaData({ platforms: [], links: {} });
       fetchVacancies();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to post to social media',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to post to social media",
+        variant: "destructive",
       });
     }
   };
 
-  const handleUpdateCandidateStatus = async (candidateId: number, newStatus: string) => {
+  const handleUpdateCandidateStatus = async (
+    candidateId: number,
+    newStatus: string,
+  ) => {
     try {
       await apiService.updateCandidateStatus(candidateId, newStatus);
       toast({
-        title: 'Success',
-        description: 'Candidate status updated',
+        title: "Success",
+        description: "Candidate status updated",
       });
       fetchCandidates();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update candidate status',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update candidate status",
+        variant: "destructive",
       });
     }
   };
 
   const handleCreateCandidate = async () => {
-    if (!candidateFormData.first_name || !candidateFormData.last_name || !candidateFormData.email || !candidateFormData.vacancy_id || !candidateFormData.phone) {
+    if (
+      !candidateFormData.first_name ||
+      !candidateFormData.last_name ||
+      !candidateFormData.email ||
+      !candidateFormData.vacancy_id ||
+      !candidateFormData.phone
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields, including phone number',
-        variant: 'destructive',
+        title: "Error",
+        description:
+          "Please fill in all required fields, including phone number",
+        variant: "destructive",
       });
       return;
     }
@@ -689,30 +771,33 @@ export default function HiringManagement() {
     const mobileRegex = /^[6-9]\d{9}$/;
     if (!mobileRegex.test(candidateFormData.phone)) {
       toast({
-        title: 'Invalid Mobile Number',
-        description: 'Mobile number must be 10 digits and start with 6, 7, 8, or 9',
-        variant: 'destructive',
+        title: "Invalid Mobile Number",
+        description:
+          "Mobile number must be 10 digits and start with 6, 7, 8, or 9",
+        variant: "destructive",
       });
       return;
     }
 
     // Email validation (Must be @gmail.com)
-    if (!candidateFormData.email.toLowerCase().endsWith('@gmail.com')) {
+    if (!candidateFormData.email.toLowerCase().endsWith("@gmail.com")) {
       toast({
-        title: 'Invalid Email',
-        description: 'Only @gmail.com email addresses are allowed',
-        variant: 'destructive',
+        title: "Invalid Email",
+        description: "Only @gmail.com email addresses are allowed",
+        variant: "destructive",
       });
       return;
     }
 
     // Duplicate mobile number check
-    const isDuplicatePhone = candidates.some(c => c.phone === candidateFormData.phone);
+    const isDuplicatePhone = candidates.some(
+      (c) => c.phone === candidateFormData.phone,
+    );
     if (isDuplicatePhone) {
       toast({
-        title: 'Duplicate Mobile Number',
-        description: 'A candidate with this mobile number already exists',
-        variant: 'destructive',
+        title: "Duplicate Mobile Number",
+        description: "A candidate with this mobile number already exists",
+        variant: "destructive",
       });
       return;
     }
@@ -723,19 +808,22 @@ export default function HiringManagement() {
         ...candidateFormData,
         name: `${candidateFormData.first_name} ${candidateFormData.last_name}`,
       };
-      await apiService.createCandidate(payload, candidateResumeFile || undefined);
+      await apiService.createCandidate(
+        payload,
+        candidateResumeFile || undefined,
+      );
       toast({
-        title: 'Success',
-        description: 'Candidate created successfully',
+        title: "Success",
+        description: "Candidate created successfully",
       });
       setIsCandidateDialogOpen(false);
       resetCandidateForm();
       fetchCandidates();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to create candidate',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to create candidate",
+        variant: "destructive",
       });
     } finally {
       setIsCreating(false);
@@ -745,11 +833,18 @@ export default function HiringManagement() {
   const handleUpdateCandidate = async () => {
     if (!selectedCandidate) return;
 
-    if (!candidateFormData.first_name || !candidateFormData.last_name || !candidateFormData.email || !candidateFormData.vacancy_id || !candidateFormData.phone) {
+    if (
+      !candidateFormData.first_name ||
+      !candidateFormData.last_name ||
+      !candidateFormData.email ||
+      !candidateFormData.vacancy_id ||
+      !candidateFormData.phone
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields, including phone number',
-        variant: 'destructive',
+        title: "Error",
+        description:
+          "Please fill in all required fields, including phone number",
+        variant: "destructive",
       });
       return;
     }
@@ -758,20 +853,27 @@ export default function HiringManagement() {
     const mobileRegex = /^[6-9]\d{9}$/;
     if (!mobileRegex.test(candidateFormData.phone)) {
       toast({
-        title: 'Invalid Mobile Number',
-        description: 'Mobile number must be 10 digits and start with 6, 7, 8, or 9',
-        variant: 'destructive',
+        title: "Invalid Mobile Number",
+        description:
+          "Mobile number must be 10 digits and start with 6, 7, 8, or 9",
+        variant: "destructive",
       });
       return;
     }
 
     // Email validation (Must be @gmail.com, allow existing if unchanged)
-    const isNewEmail = candidateFormData.email.toLowerCase() !== selectedCandidate.email.toLowerCase();
-    if (isNewEmail && !candidateFormData.email.toLowerCase().endsWith('@gmail.com')) {
+    const isNewEmail =
+      candidateFormData.email.toLowerCase() !==
+      selectedCandidate.email.toLowerCase();
+    if (
+      isNewEmail &&
+      !candidateFormData.email.toLowerCase().endsWith("@gmail.com")
+    ) {
       toast({
-        title: 'Invalid Email',
-        description: 'Only @gmail.com email addresses are allowed for new entries',
-        variant: 'destructive',
+        title: "Invalid Email",
+        description:
+          "Only @gmail.com email addresses are allowed for new entries",
+        variant: "destructive",
       });
       return;
     }
@@ -786,14 +888,16 @@ export default function HiringManagement() {
 
       // Check for duplicate mobile number (excluding current candidate)
       if (candidateFormData.phone) {
-        const isDuplicatePhone = candidates.some(c =>
-          c.phone === candidateFormData.phone && c.candidate_id !== selectedCandidate.candidate_id
+        const isDuplicatePhone = candidates.some(
+          (c) =>
+            c.phone === candidateFormData.phone &&
+            c.candidate_id !== selectedCandidate.candidate_id,
         );
         if (isDuplicatePhone) {
           toast({
-            title: 'Duplicate Mobile Number',
-            description: 'A candidate with this mobile number already exists',
-            variant: 'destructive',
+            title: "Duplicate Mobile Number",
+            description: "A candidate with this mobile number already exists",
+            variant: "destructive",
           });
           setIsUpdating(false);
           return;
@@ -803,19 +907,21 @@ export default function HiringManagement() {
       await apiService.updateCandidate(selectedCandidate.candidate_id, payload);
 
       // Only call resume update API if a new file is uploaded or the external URL has changed
-      const resumeUrlChanged = (candidateFormData.resume_external_url || '') !== (selectedCandidate.resume_external_url || '');
+      const resumeUrlChanged =
+        (candidateFormData.resume_external_url || "") !==
+        (selectedCandidate.resume_external_url || "");
 
       if (candidateResumeFile || resumeUrlChanged) {
         await apiService.updateCandidateResume(
           selectedCandidate.candidate_id,
           candidateResumeFile || undefined,
-          candidateFormData.resume_external_url
+          candidateFormData.resume_external_url,
         );
       }
 
       toast({
-        title: 'Success',
-        description: 'Candidate updated successfully',
+        title: "Success",
+        description: "Candidate updated successfully",
       });
       setIsCandidateDialogOpen(false);
       resetCandidateForm();
@@ -823,9 +929,9 @@ export default function HiringManagement() {
       fetchCandidates();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update candidate',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update candidate",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -833,11 +939,17 @@ export default function HiringManagement() {
   };
 
   const handleShortlistCandidate = async () => {
-    if (!selectedCandidate || !shortlistFormData.interview_date || (shortlistFormData.panel_members.length === 0 && !shortlistFormData.interviewer_name)) {
+    if (
+      !selectedCandidate ||
+      !shortlistFormData.interview_date ||
+      (shortlistFormData.panel_members.length === 0 &&
+        !shortlistFormData.interviewer_name)
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please provide interview date and at least one interviewer',
-        variant: 'destructive',
+        title: "Error",
+        description:
+          "Please provide interview date and at least one interviewer",
+        variant: "destructive",
       });
       return;
     }
@@ -847,11 +959,13 @@ export default function HiringManagement() {
       // If we have panel members, derive interviewer_name from them if not set
       let finalInterviewerName = shortlistFormData.interviewer_name;
       if (shortlistFormData.panel_members.length > 0) {
-        const names = shortlistFormData.panel_members.map(id => {
-          const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
-          return emp ? emp.name : 'Unknown';
+        const names = shortlistFormData.panel_members.map((id) => {
+          const emp = allEmployees.find(
+            (e) => Number(e.id || e.user_id) === Number(id),
+          );
+          return emp ? emp.name : "Unknown";
         });
-        finalInterviewerName = names.join(', ');
+        finalInterviewerName = names.join(", ");
       }
 
       const payload = {
@@ -859,28 +973,37 @@ export default function HiringManagement() {
         interviewer_name: finalInterviewerName,
       };
 
-      await apiService.shortlistCandidate(selectedCandidate.candidate_id, payload);
+      await apiService.shortlistCandidate(
+        selectedCandidate.candidate_id,
+        payload,
+      );
 
       // Explicitly update status to 'interview' to ensure it's reflected
       try {
-        await apiService.updateCandidateStatus(selectedCandidate.candidate_id, 'interview');
+        await apiService.updateCandidateStatus(
+          selectedCandidate.candidate_id,
+          "interview",
+        );
       } catch (statusError) {
-        console.warn('Failed to explicitly update status after shortlist:', statusError);
+        console.warn(
+          "Failed to explicitly update status after shortlist:",
+          statusError,
+        );
         // Non-fatal error, the shortlist might have worked
       }
 
       toast({
-        title: 'Success',
-        description: 'Candidate scheduled for interview successfully',
+        title: "Success",
+        description: "Candidate scheduled for interview successfully",
       });
       setIsShortlistDialogOpen(false);
       fetchCandidates();
     } catch (error: any) {
-      console.error('Shortlist error:', error);
+      console.error("Shortlist error:", error);
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to schedule interview',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to schedule interview",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -888,11 +1011,14 @@ export default function HiringManagement() {
   };
 
   const handleUpdateResume = async () => {
-    if (!selectedCandidate || (!newResumeFile && !resumeUpdateData.resume_external_url)) {
+    if (
+      !selectedCandidate ||
+      (!newResumeFile && !resumeUpdateData.resume_external_url)
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please provide a file or an external URL',
-        variant: 'destructive',
+        title: "Error",
+        description: "Please provide a file or an external URL",
+        variant: "destructive",
       });
       return;
     }
@@ -902,21 +1028,21 @@ export default function HiringManagement() {
       await apiService.updateCandidateResume(
         selectedCandidate.candidate_id,
         newResumeFile || undefined,
-        resumeUpdateData.resume_external_url
+        resumeUpdateData.resume_external_url,
       );
       toast({
-        title: 'Success',
-        description: 'Resume updated successfully',
+        title: "Success",
+        description: "Resume updated successfully",
       });
       setIsUpdateResumeDialogOpen(false);
       setNewResumeFile(null);
-      setResumeUpdateData({ resume_external_url: '' });
+      setResumeUpdateData({ resume_external_url: "" });
       fetchCandidates();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update resume',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update resume",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -924,21 +1050,21 @@ export default function HiringManagement() {
   };
 
   const handleDeleteCandidate = async (candidateId: number) => {
-    if (!confirm('Are you sure you want to delete this candidate?')) return;
+    if (!confirm("Are you sure you want to delete this candidate?")) return;
 
     setIsDeleting(candidateId);
     try {
       await apiService.deleteCandidate(candidateId);
       toast({
-        title: 'Success',
-        description: 'Candidate deleted successfully',
+        title: "Success",
+        description: "Candidate deleted successfully",
       });
       fetchCandidates();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to delete candidate',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to delete candidate",
+        variant: "destructive",
       });
     } finally {
       setIsDeleting(null);
@@ -946,35 +1072,54 @@ export default function HiringManagement() {
   };
 
   const handleCreateInterview = async () => {
-    const { candidate_id, vacancy_id, start_time, end_time, mode, location, round_type, interviewer_name, duration_minutes, notes, status } = interviewFormData;
+    const {
+      candidate_id,
+      vacancy_id,
+      start_time,
+      end_time,
+      mode,
+      location,
+      round_type,
+      interviewer_name,
+      duration_minutes,
+      notes,
+      status,
+    } = interviewFormData;
 
-    if (!candidate_id || !vacancy_id || !start_time || !end_time || !round_type || (!interviewer_name && interviewFormData.panel_members.length === 0)) {
+    if (
+      !candidate_id ||
+      !vacancy_id ||
+      !start_time ||
+      !end_time ||
+      !round_type ||
+      (!interviewer_name && interviewFormData.panel_members.length === 0)
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields (Candidate, Start Time, End Time, Round, and at least one Interviewer)',
-        variant: 'destructive',
+        title: "Error",
+        description:
+          "Please fill in all required fields (Candidate, Start Time, End Time, Round, and at least one Interviewer)",
+        variant: "destructive",
       });
       return;
     }
-
 
     const startDate = new Date(start_time);
     const endDate = new Date(end_time);
 
     if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
       toast({
-        title: 'Error',
-        description: 'Invalid dates selected',
-        variant: 'destructive',
+        title: "Error",
+        description: "Invalid dates selected",
+        variant: "destructive",
       });
       return;
     }
 
     if (startDate >= endDate) {
       toast({
-        title: 'Error',
-        description: 'End time must be after start time',
-        variant: 'destructive',
+        title: "Error",
+        description: "End time must be after start time",
+        variant: "destructive",
       });
       return;
     }
@@ -995,17 +1140,17 @@ export default function HiringManagement() {
 
       await apiService.createInterview(payload);
       toast({
-        title: 'Success',
-        description: 'Interview scheduled successfully',
+        title: "Success",
+        description: "Interview scheduled successfully",
       });
       setIsInterviewDialogOpen(false);
       resetInterviewForm();
       fetchInterviews();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to schedule interview',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to schedule interview",
+        variant: "destructive",
       });
     } finally {
       setIsCreating(false);
@@ -1015,35 +1160,51 @@ export default function HiringManagement() {
   const handleUpdateInterview = async () => {
     if (!selectedInterview) return;
 
-    const { candidate_id, vacancy_id, start_time, end_time, mode, location, round_type, interviewer_name, duration_minutes, notes, status } = interviewFormData;
+    const {
+      candidate_id,
+      vacancy_id,
+      start_time,
+      end_time,
+      mode,
+      location,
+      round_type,
+      interviewer_name,
+      duration_minutes,
+      notes,
+      status,
+    } = interviewFormData;
 
-    if (!start_time || !end_time || !round_type || (!interviewer_name && interviewFormData.panel_members.length === 0)) {
+    if (
+      !start_time ||
+      !end_time ||
+      !round_type ||
+      (!interviewer_name && interviewFormData.panel_members.length === 0)
+    ) {
       toast({
-        title: 'Error',
-        description: 'Please fill in all required fields',
-        variant: 'destructive',
+        title: "Error",
+        description: "Please fill in all required fields",
+        variant: "destructive",
       });
       return;
     }
-
 
     const startDate = new Date(start_time);
     const endDate = new Date(end_time);
 
     if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
       toast({
-        title: 'Error',
-        description: 'Invalid dates selected',
-        variant: 'destructive',
+        title: "Error",
+        description: "Invalid dates selected",
+        variant: "destructive",
       });
       return;
     }
 
     if (startDate >= endDate) {
       toast({
-        title: 'Error',
-        description: 'End time must be after start time',
-        variant: 'destructive',
+        title: "Error",
+        description: "End time must be after start time",
+        variant: "destructive",
       });
       return;
     }
@@ -1064,8 +1225,8 @@ export default function HiringManagement() {
 
       await apiService.updateInterview(selectedInterview.interview_id, payload);
       toast({
-        title: 'Success',
-        description: 'Interview updated successfully',
+        title: "Success",
+        description: "Interview updated successfully",
       });
       setIsInterviewDialogOpen(false);
       setSelectedInterview(null);
@@ -1073,9 +1234,9 @@ export default function HiringManagement() {
       fetchInterviews();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update interview',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update interview",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -1083,40 +1244,43 @@ export default function HiringManagement() {
   };
 
   const handleDeleteInterview = async (interviewId: number) => {
-    if (!confirm('Are you sure you want to delete this interview?')) return;
+    if (!confirm("Are you sure you want to delete this interview?")) return;
 
     setIsDeleting(interviewId);
     try {
       await apiService.deleteInterview(interviewId);
       toast({
-        title: 'Success',
-        description: 'Interview deleted successfully',
+        title: "Success",
+        description: "Interview deleted successfully",
       });
       fetchInterviews();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to delete interview',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to delete interview",
+        variant: "destructive",
       });
     } finally {
       setIsDeleting(null);
     }
   };
 
-  const handleUpdateInterviewStatus = async (interviewId: number, newStatus: string) => {
+  const handleUpdateInterviewStatus = async (
+    interviewId: number,
+    newStatus: string,
+  ) => {
     try {
       await apiService.updateInterviewStatus(interviewId, newStatus);
       toast({
-        title: 'Success',
-        description: 'Interview status updated',
+        title: "Success",
+        description: "Interview status updated",
       });
       fetchInterviews();
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update interview status',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update interview status",
+        variant: "destructive",
       });
     }
   };
@@ -1124,17 +1288,17 @@ export default function HiringManagement() {
   const fetchFeedbackList = async (interviewId: number) => {
     try {
       const data = await apiService.getInterviewFeedback(interviewId);
-      const feedbackData = Array.isArray(data) ? data : (data?.feedback || []);
+      const feedbackData = Array.isArray(data) ? data : data?.feedback || [];
 
       const mappedFeedback = feedbackData.map((f: any) => ({
         ...f,
         feedback_id: f.id || f.feedback_id,
-        interviewer_name: f.panel_member_name || f.interviewer_name
+        interviewer_name: f.panel_member_name || f.interviewer_name,
       }));
 
       setFeedback(mappedFeedback);
     } catch (error: any) {
-      console.error('Failed to fetch feedback:', error);
+      console.error("Failed to fetch feedback:", error);
       setFeedback([]);
     }
   };
@@ -1144,33 +1308,39 @@ export default function HiringManagement() {
 
     if (!feedbackFormData.feedback_summary) {
       toast({
-        title: 'Error',
-        description: 'Feedback summary is required',
-        variant: 'destructive',
+        title: "Error",
+        description: "Feedback summary is required",
+        variant: "destructive",
       });
       return;
     }
 
     const finalFeedbackData = {
       ...feedbackFormData,
-      rating: (Number(feedbackFormData.technical_rating || 0) + Number(feedbackFormData.communication_rating || 0)) / 2
+      rating:
+        (Number(feedbackFormData.technical_rating || 0) +
+          Number(feedbackFormData.communication_rating || 0)) /
+        2,
     };
 
     setIsCreating(true);
     try {
-      await apiService.createInterviewFeedback(selectedInterview.interview_id, finalFeedbackData);
+      await apiService.createInterviewFeedback(
+        selectedInterview.interview_id,
+        finalFeedbackData,
+      );
       toast({
-        title: 'Success',
-        description: 'Feedback submitted successfully',
+        title: "Success",
+        description: "Feedback submitted successfully",
       });
       setIsFeedbackDialogOpen(false);
       resetFeedbackForm();
       fetchFeedbackList(selectedInterview.interview_id);
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to submit feedback',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to submit feedback",
+        variant: "destructive",
       });
     } finally {
       setIsCreating(false);
@@ -1182,24 +1352,31 @@ export default function HiringManagement() {
 
     if (!feedbackFormData.feedback_summary) {
       toast({
-        title: 'Error',
-        description: 'Feedback summary is required',
-        variant: 'destructive',
+        title: "Error",
+        description: "Feedback summary is required",
+        variant: "destructive",
       });
       return;
     }
 
     const finalFeedbackData = {
       ...feedbackFormData,
-      rating: (Number(feedbackFormData.technical_rating || 0) + Number(feedbackFormData.communication_rating || 0)) / 2
+      rating:
+        (Number(feedbackFormData.technical_rating || 0) +
+          Number(feedbackFormData.communication_rating || 0)) /
+        2,
     };
 
     setIsUpdating(true);
     try {
-      await apiService.updateInterviewFeedback(selectedInterview.interview_id, selectedFeedback.feedback_id, finalFeedbackData);
+      await apiService.updateInterviewFeedback(
+        selectedInterview.interview_id,
+        selectedFeedback.feedback_id,
+        finalFeedbackData,
+      );
       toast({
-        title: 'Success',
-        description: 'Feedback updated successfully',
+        title: "Success",
+        description: "Feedback updated successfully",
       });
       setIsFeedbackDialogOpen(false);
       setSelectedFeedback(null);
@@ -1207,9 +1384,9 @@ export default function HiringManagement() {
       fetchFeedbackList(selectedInterview.interview_id);
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to update feedback',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to update feedback",
+        variant: "destructive",
       });
     } finally {
       setIsUpdating(false);
@@ -1217,80 +1394,83 @@ export default function HiringManagement() {
   };
 
   const handleDeleteFeedback = async (feedbackId: number) => {
-    if (!confirm('Are you sure you want to delete this feedback?')) return;
+    if (!confirm("Are you sure you want to delete this feedback?")) return;
     if (!selectedInterview) return;
 
     try {
-      await apiService.deleteInterviewFeedback(selectedInterview.interview_id, feedbackId);
+      await apiService.deleteInterviewFeedback(
+        selectedInterview.interview_id,
+        feedbackId,
+      );
       toast({
-        title: 'Success',
-        description: 'Feedback deleted successfully',
+        title: "Success",
+        description: "Feedback deleted successfully",
       });
       fetchFeedbackList(selectedInterview.interview_id);
     } catch (error: any) {
       toast({
-        title: 'Error',
-        description: error.message || 'Failed to delete feedback',
-        variant: 'destructive',
+        title: "Error",
+        description: error.message || "Failed to delete feedback",
+        variant: "destructive",
       });
     }
   };
 
   const resetInterviewForm = () => {
     setInterviewFormData({
-      candidate_id: '',
-      vacancy_id: '',
-      start_time: '',
-      end_time: '',
-      mode: 'remote',
-      location: '',
-      round_type: 'Technical',
-      interviewer_name: '',
+      candidate_id: "",
+      vacancy_id: "",
+      start_time: "",
+      end_time: "",
+      mode: "remote",
+      location: "",
+      round_type: "Technical",
+      interviewer_name: "",
       duration_minutes: 60,
       panel_members: [],
-      status: 'scheduled',
-      notes: '',
+      status: "scheduled",
+      notes: "",
     });
   };
 
   const resetFeedbackForm = () => {
     setFeedbackFormData({
       rating: 3,
-      feedback_summary: '',
+      feedback_summary: "",
       technical_rating: 3,
       communication_rating: 3,
-      strengths: '',
-      weaknesses: '',
-      recommendation: 'hold',
-      comments: '',
+      strengths: "",
+      weaknesses: "",
+      recommendation: "hold",
+      comments: "",
     });
   };
 
   const resetCandidateForm = () => {
     setCandidateFormData({
-      first_name: '',
-      last_name: '',
-      email: '',
-      phone: '',
-      vacancy_id: '',
-      resume_external_url: '',
-      status: 'applied',
+      first_name: "",
+      last_name: "",
+      email: "",
+      phone: "",
+      vacancy_id: "",
+      resume_external_url: "",
+      status: "applied",
     });
     setCandidateResumeFile(null);
   };
 
   const resetVacancyForm = () => {
     setVacancyFormData({
-      title: '',
-      department: user?.role === 'hr' ? (user.department || '') : '',
-      description: '',
-      requirements: '',
-      responsibilities: '',
-      nice_to_have_skills: '',
-      location: '',
-      employment_type: 'full-time',
-      salary_range: '',
-      status: 'open',
+      title: "",
+      department: user?.role === "hr" ? user.department || "" : "",
+      description: "",
+      requirements: "",
+      responsibilities: "",
+      nice_to_have_skills: "",
+      location: "",
+      employment_type: "full-time",
+      salary_range: "",
+      status: "open",
       posted_on_linkedin: false,
       posted_on_naukri: false,
       posted_on_indeed: false,
@@ -1300,7 +1480,7 @@ export default function HiringManagement() {
 
   const applyFormatting = (
     field: RichTextField,
-    format: 'bold' | 'bullet' | 'number',
+    format: "bold" | "bullet" | "number",
   ) => {
     const ref = richTextRefs[field].current;
     if (!ref) return;
@@ -1312,10 +1492,11 @@ export default function HiringManagement() {
     let newValue = value;
     let newCursorPos = selectionEnd;
 
-    if (format === 'bold') {
-      const selected = value.slice(selectionStart, selectionEnd) || 'bold text';
+    if (format === "bold") {
+      const selected = value.slice(selectionStart, selectionEnd) || "bold text";
       const wrapped = `**${selected}**`;
-      newValue = value.slice(0, selectionStart) + wrapped + value.slice(selectionEnd);
+      newValue =
+        value.slice(0, selectionStart) + wrapped + value.slice(selectionEnd);
       newCursorPos = selectionStart + wrapped.length;
     } else {
       const selectedText = value.slice(selectionStart, selectionEnd);
@@ -1324,20 +1505,25 @@ export default function HiringManagement() {
         const formatted = lines
           .map((line) => {
             const trimmed = line.trim();
-            if (format === 'bullet' && /^•\s+/.test(trimmed)) return line;
-            if (format === 'number' && /^\d+\.\s+/.test(trimmed)) return line;
-            const content = trimmed.length ? trimmed : 'List item';
-            return format === 'bullet' ? `• ${content}` : `1. ${content}`;
+            if (format === "bullet" && /^•\s+/.test(trimmed)) return line;
+            if (format === "number" && /^\d+\.\s+/.test(trimmed)) return line;
+            const content = trimmed.length ? trimmed : "List item";
+            return format === "bullet" ? `• ${content}` : `1. ${content}`;
           })
-          .join('\n');
-        newValue = value.slice(0, selectionStart) + formatted + value.slice(selectionEnd);
+          .join("\n");
+        newValue =
+          value.slice(0, selectionStart) +
+          formatted +
+          value.slice(selectionEnd);
         newCursorPos = selectionStart + formatted.length;
       } else {
         const needsNewLine =
-          selectionStart !== 0 && value.slice(0, selectionStart).slice(-1) !== '\n';
-        const prefix = needsNewLine ? '\n' : '';
-        const addition = format === 'bullet' ? `${prefix}• ` : `${prefix}1. `;
-        newValue = value.slice(0, selectionStart) + addition + value.slice(selectionEnd);
+          selectionStart !== 0 &&
+          value.slice(0, selectionStart).slice(-1) !== "\n";
+        const prefix = needsNewLine ? "\n" : "";
+        const addition = format === "bullet" ? `${prefix}• ` : `${prefix}1. `;
+        newValue =
+          value.slice(0, selectionStart) + addition + value.slice(selectionEnd);
         newCursorPos = selectionStart + addition.length;
       }
     }
@@ -1359,7 +1545,7 @@ export default function HiringManagement() {
       <div className="flex gap-1">
         <button
           type="button"
-          onClick={() => applyFormatting(field, 'bold')}
+          onClick={() => applyFormatting(field, "bold")}
           className="rounded border border-slate-300 px-2 py-0.5 font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
           aria-label="Bold"
         >
@@ -1367,7 +1553,7 @@ export default function HiringManagement() {
         </button>
         <button
           type="button"
-          onClick={() => applyFormatting(field, 'bullet')}
+          onClick={() => applyFormatting(field, "bullet")}
           className="rounded border border-slate-300 px-2 py-0.5 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
           aria-label="Bullet list"
         >
@@ -1375,7 +1561,7 @@ export default function HiringManagement() {
         </button>
         <button
           type="button"
-          onClick={() => applyFormatting(field, 'number')}
+          onClick={() => applyFormatting(field, "number")}
           className="rounded border border-slate-300 px-2 py-0.5 text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-100 dark:hover:bg-slate-800"
           aria-label="Numbered list"
         >
@@ -1389,14 +1575,14 @@ export default function HiringManagement() {
     if (!content) return null;
 
     const escapeHtml = (str: string) =>
-      str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
     const formatInline = (line: string) =>
-      escapeHtml(line).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      escapeHtml(line).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 
     const blocks: React.ReactNode[] = [];
     let listBuffer: string[] = [];
-    let listType: 'ul' | 'ol' | null = null;
+    let listType: "ul" | "ol" | null = null;
 
     const flushList = () => {
       if (!listType || listBuffer.length === 0) {
@@ -1405,18 +1591,22 @@ export default function HiringManagement() {
         return;
       }
 
-      const ListTag = listType === 'ul' ? 'ul' : 'ol';
+      const ListTag = listType === "ul" ? "ul" : "ol";
       blocks.push(
         <ListTag
           key={`list-${blocks.length}`}
           className={
-            listType === 'ul'
-              ? 'list-disc pl-5 text-sm space-y-1 break-words [overflow-wrap:anywhere] [word-break:break-word]'
-              : 'list-decimal pl-5 text-sm space-y-1 break-words [overflow-wrap:anywhere] [word-break:break-word]'
+            listType === "ul"
+              ? "list-disc pl-5 text-sm space-y-1 break-words [overflow-wrap:anywhere] [word-break:break-word]"
+              : "list-decimal pl-5 text-sm space-y-1 break-words [overflow-wrap:anywhere] [word-break:break-word]"
           }
         >
           {listBuffer.map((item, idx) => (
-            <li key={`item-${idx}`} className="break-words [overflow-wrap:anywhere] [word-break:break-word]" dangerouslySetInnerHTML={{ __html: item }} />
+            <li
+              key={`item-${idx}`}
+              className="break-words [overflow-wrap:anywhere] [word-break:break-word]"
+              dangerouslySetInnerHTML={{ __html: item }}
+            />
           ))}
         </ListTag>,
       );
@@ -1428,25 +1618,29 @@ export default function HiringManagement() {
 
     lines.forEach((line, idx) => {
       const trimmed = line.trim();
-      const isBullet = trimmed.startsWith('• ');
+      const isBullet = trimmed.startsWith("• ");
       const numberMatch = trimmed.match(/^(\d+)\.\s+/);
 
       if (isBullet || numberMatch) {
-        const currentType = isBullet ? 'ul' : 'ol';
+        const currentType = isBullet ? "ul" : "ol";
         if (listType && listType !== currentType) {
           flushList();
         }
         listType = currentType;
         const text = isBullet
           ? trimmed.slice(2)
-          : trimmed.replace(/^(\d+)\.\s+/, '');
+          : trimmed.replace(/^(\d+)\.\s+/, "");
         listBuffer.push(formatInline(text));
         return;
       }
 
       flushList();
       if (trimmed.length === 0) {
-        blocks.push(<p key={`empty-${idx}`} className="text-sm">&nbsp;</p>);
+        blocks.push(
+          <p key={`empty-${idx}`} className="text-sm">
+            &nbsp;
+          </p>,
+        );
       } else {
         blocks.push(
           <p
@@ -1460,7 +1654,11 @@ export default function HiringManagement() {
 
     flushList();
 
-    return <div className="mt-1 space-y-1 min-w-0 break-words [overflow-wrap:anywhere] [word-break:break-word]">{blocks}</div>;
+    return (
+      <div className="mt-1 space-y-1 min-w-0 break-words [overflow-wrap:anywhere] [word-break:break-word]">
+        {blocks}
+      </div>
+    );
   };
 
   const openEditDialog = (vacancy: Vacancy) => {
@@ -1469,12 +1667,12 @@ export default function HiringManagement() {
       title: vacancy.title,
       department: vacancy.department,
       description: vacancy.description,
-      requirements: vacancy.requirements || '',
-      responsibilities: vacancy.responsibilities || '',
-      nice_to_have_skills: vacancy.nice_to_have_skills || '',
+      requirements: vacancy.requirements || "",
+      responsibilities: vacancy.responsibilities || "",
+      nice_to_have_skills: vacancy.nice_to_have_skills || "",
       location: vacancy.location,
       employment_type: vacancy.employment_type,
-      salary_range: vacancy.salary_range || '',
+      salary_range: vacancy.salary_range || "",
       status: vacancy.status,
       posted_on_linkedin: vacancy.posted_on_linkedin ?? false,
       posted_on_naukri: vacancy.posted_on_naukri ?? false,
@@ -1496,24 +1694,44 @@ export default function HiringManagement() {
   };
 
   const getStatusBadge = (status: string) => {
-    if (!status) return <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Unknown</span>;
+    if (!status)
+      return (
+        <span
+          style={{
+            fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+            color: "#000000",
+            fontSize: "14px",
+            fontWeight: "bold",
+          }}
+        >
+          Unknown
+        </span>
+      );
 
     const colors: Record<string, string> = {
-      open: '#16A34A',      // Green
-      closed: '#DC2626',    // Red
-      'on-hold': '#EAB308', // Yellow
-      applied: '#4B5563',   // Gray
-      screening: '#4B5563',
-      'interview': '#2563EB', // Blue
-      'offered': '#2563EB',
-      'rejected': '#DC2626',
-      'hired': '#16A34A',
-      'withdrawn': '#4B5563',
+      open: "#16A34A", // Green
+      closed: "#DC2626", // Red
+      "on-hold": "#EAB308", // Yellow
+      applied: "#4B5563", // Gray
+      screening: "#4B5563",
+      interview: "#2563EB", // Blue
+      offered: "#2563EB",
+      rejected: "#DC2626",
+      hired: "#16A34A",
+      withdrawn: "#4B5563",
     };
 
     return (
-      <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: colors[status] || "#000000", fontSize: "14px", fontWeight: "bold" }} className="capitalize">
-        {status.replace('-', ' ')}
+      <span
+        style={{
+          fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+          color: colors[status] || "#000000",
+          fontSize: "14px",
+          fontWeight: "bold",
+        }}
+        className="capitalize"
+      >
+        {status.replace("-", " ")}
       </span>
     );
   };
@@ -1527,8 +1745,8 @@ export default function HiringManagement() {
     }
   };
 
-  const isAdmin = user?.role === 'admin';
-  const isHR = user?.role === 'hr';
+  const isAdmin = user?.role === "admin";
+  const isHR = user?.role === "hr";
 
   return (
     <div className="w-full space-y-6">
@@ -1540,14 +1758,31 @@ export default function HiringManagement() {
               <Briefcase className="h-6 w-6 text-white" />
             </div>
             <div>
-              <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }}>Hiring Management</h1>
-              <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
-                Create modern job posts, track candidates, and coordinate your hiring pipeline.
+              <h1
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "30px",
+                  fontWeight: "bold",
+                }}
+              >
+                Hiring Management
+              </h1>
+              <p
+                style={{
+                  fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                  color: "#000000",
+                  fontSize: "14px",
+                }}
+                className="mt-1"
+              >
+                Create modern job posts, track candidates, and coordinate your
+                hiring pipeline.
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {activeTab === 'vacancies' && (
+            {activeTab === "vacancies" && (
               <Button
                 className="gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-200 dark:shadow-none transition-all hover:scale-[1.02]"
                 onClick={() => {
@@ -1561,7 +1796,7 @@ export default function HiringManagement() {
               </Button>
             )}
 
-            {activeTab === 'candidates' && (
+            {activeTab === "candidates" && (
               <Button
                 className="gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-200 dark:shadow-none transition-all hover:scale-[1.02]"
                 onClick={() => {
@@ -1575,7 +1810,7 @@ export default function HiringManagement() {
               </Button>
             )}
 
-            {activeTab === 'interviews' && (
+            {activeTab === "interviews" && (
               <Button
                 className="gap-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white shadow-md shadow-violet-200 dark:shadow-none transition-all hover:scale-[1.02]"
                 onClick={() => {
@@ -1601,8 +1836,8 @@ export default function HiringManagement() {
           iconColor="text-blue-600"
           iconBg="bg-blue-50"
           onClick={() => {
-            setActiveTab('vacancies');
-            setSelectedStatus('open');
+            setActiveTab("vacancies");
+            setSelectedStatus("open");
           }}
         />
         <SummaryCard
@@ -1612,8 +1847,8 @@ export default function HiringManagement() {
           iconColor="text-indigo-600"
           iconBg="bg-indigo-50"
           onClick={() => {
-            setActiveTab('candidates');
-            setSelectedStatus('all');
+            setActiveTab("candidates");
+            setSelectedStatus("all");
           }}
         />
         <SummaryCard
@@ -1623,8 +1858,8 @@ export default function HiringManagement() {
           iconColor="text-violet-600"
           iconBg="bg-violet-50"
           onClick={() => {
-            setActiveTab('interviews');
-            setSelectedStatus('scheduled');
+            setActiveTab("interviews");
+            setSelectedStatus("scheduled");
           }}
         />
         <SummaryCard
@@ -1634,14 +1869,17 @@ export default function HiringManagement() {
           iconColor="text-emerald-600"
           iconBg="bg-emerald-50"
           onClick={() => {
-            setActiveTab('interviews');
-            setSelectedStatus('completed');
+            setActiveTab("interviews");
+            setSelectedStatus("completed");
           }}
         />
       </div>
 
-
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+      <Tabs
+        value={activeTab}
+        onValueChange={setActiveTab}
+        className="space-y-4"
+      >
         <TabsList className="grid w-full max-w-4xl grid-cols-3 h-[50px] rounded-full bg-white dark:bg-slate-900 p-1.5 mx-auto border border-black gap-2">
           <TabsTrigger
             value="vacancies"
@@ -1680,27 +1918,58 @@ export default function HiringManagement() {
                       placeholder="Search vacancies..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="pl-10 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+                      className="pl-10 border-2 border-[#000000]"
+                      style={{
+                        fontFamily:
+                          "Inter, system-ui, -apple-system, sans-serif",
+                        color: "#000000",
+                        fontSize: "14px",
+                      }}
                     />
                   </div>
                 </div>
                 {isAdmin && (
-                  <Select value={selectedDepartment} onValueChange={setSelectedDepartment}>
-                    <SelectTrigger aria-label="Filter by department" className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                  <Select
+                    value={selectedDepartment}
+                    onValueChange={setSelectedDepartment}
+                  >
+                    <SelectTrigger
+                      aria-label="Filter by department"
+                      className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]"
+                      style={{
+                        fontFamily:
+                          "Inter, system-ui, -apple-system, sans-serif",
+                        color: "#000000",
+                        fontSize: "14px",
+                      }}
+                    >
                       <SelectValue placeholder="All Departments" />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Departments</SelectItem>
-                      {departments.map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                        {
+                          normalizeDepartmentNames(departments).map((dept) => (
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
+                          ))
+                        }
                     </SelectContent>
                   </Select>
                 )}
-                <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                  <SelectTrigger aria-label="Filter by status" className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                <Select
+                  value={selectedStatus}
+                  onValueChange={setSelectedStatus}
+                >
+                  <SelectTrigger
+                    aria-label="Filter by status"
+                    className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                  >
                     <SelectValue placeholder="All Status" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1719,12 +1988,36 @@ export default function HiringManagement() {
             <CardHeader className="border-b bg-slate-50 dark:bg-slate-800 rounded-t-3xl">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Job Vacancies</CardTitle>
-                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
+                  <CardTitle
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "16px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    Job Vacancies
+                  </CardTitle>
+                  <p
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                    className="mt-1"
+                  >
                     Overview of all open roles and hiring progress.
                   </p>
                 </div>
-                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }} className="hidden sm:inline-flex gap-1 items-center shrink-0">
+                <span
+                  style={{
+                    fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                    color: "#000000",
+                    fontSize: "12px",
+                    fontWeight: "bold",
+                  }}
+                  className="hidden sm:inline-flex gap-1 items-center shrink-0"
+                >
                   <Briefcase className="h-3.5 w-3.5" />
                   {filteredVacancies.length} roles
                 </span>
@@ -1814,7 +2107,9 @@ export default function HiringManagement() {
                                   variant="ghost"
                                   size="icon"
                                   className="h-8 w-8"
-                                  onClick={() => handleDeleteVacancy(vacancy.vacancy_id)}
+                                  onClick={() =>
+                                    handleDeleteVacancy(vacancy.vacancy_id)
+                                  }
                                   disabled={isDeleting === vacancy.vacancy_id}
                                 >
                                   {isDeleting === vacancy.vacancy_id ? (
@@ -1837,7 +2132,9 @@ export default function HiringManagement() {
               <div className="px-6 py-4 border-t border-slate-100 dark:border-slate-800">
                 <Pagination
                   currentPage={vacancyPage}
-                  totalPages={Math.ceil(filteredVacancies.length / vacancyRowsPerPage)}
+                  totalPages={Math.ceil(
+                    filteredVacancies.length / vacancyRowsPerPage,
+                  )}
                   totalItems={filteredVacancies.length}
                   itemsPerPage={vacancyRowsPerPage}
                   onPageChange={setVacancyPage}
@@ -1863,12 +2160,29 @@ export default function HiringManagement() {
                       placeholder="Search candidates..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="pl-10 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+                      className="pl-10 border-2 border-[#000000]"
+                      style={{
+                        fontFamily:
+                          "Inter, system-ui, -apple-system, sans-serif",
+                        color: "#000000",
+                        fontSize: "14px",
+                      }}
                     />
                   </div>
                 </div>
-                <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                  <SelectTrigger aria-label="Filter candidates by status" className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                <Select
+                  value={selectedStatus}
+                  onValueChange={setSelectedStatus}
+                >
+                  <SelectTrigger
+                    aria-label="Filter candidates by status"
+                    className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                  >
                     <SelectValue placeholder="Status" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1891,12 +2205,36 @@ export default function HiringManagement() {
             <CardHeader className="border-b bg-slate-50 dark:bg-slate-800 rounded-t-3xl">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Candidate Applications</CardTitle>
-                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
+                  <CardTitle
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "16px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    Candidate Applications
+                  </CardTitle>
+                  <p
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                    className="mt-1"
+                  >
                     Track applicants across stages and manage interviews.
                   </p>
                 </div>
-                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }} className="hidden sm:inline-flex gap-1 items-center shrink-0">
+                <span
+                  style={{
+                    fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                    color: "#000000",
+                    fontSize: "12px",
+                    fontWeight: "bold",
+                  }}
+                  className="hidden sm:inline-flex gap-1 items-center shrink-0"
+                >
                   <Users className="h-3.5 w-3.5" />
                   {filteredCandidates.length} candidates
                 </span>
@@ -1978,14 +2316,26 @@ export default function HiringManagement() {
                                 className="h-8 w-8"
                                 onClick={async () => {
                                   try {
-                                    const fullCandidate = await apiService.getCandidate(candidate.candidate_id);
-                                    setSelectedCandidate(fullCandidate || candidate);
-                                    fetchCandidateInterviews(candidate.candidate_id);
+                                    const fullCandidate =
+                                      await apiService.getCandidate(
+                                        candidate.candidate_id,
+                                      );
+                                    setSelectedCandidate(
+                                      fullCandidate || candidate,
+                                    );
+                                    fetchCandidateInterviews(
+                                      candidate.candidate_id,
+                                    );
                                     setIsViewCandidateDialogOpen(true);
                                   } catch (error) {
-                                    console.error('Failed to fetch candidate details:', error);
+                                    console.error(
+                                      "Failed to fetch candidate details:",
+                                      error,
+                                    );
                                     setSelectedCandidate(candidate);
-                                    fetchCandidateInterviews(candidate.candidate_id);
+                                    fetchCandidateInterviews(
+                                      candidate.candidate_id,
+                                    );
                                     setIsViewCandidateDialogOpen(true);
                                   }
                                 }}
@@ -1999,18 +2349,28 @@ export default function HiringManagement() {
                                 className="h-8 w-8"
                                 onClick={() => {
                                   setSelectedCandidate(candidate);
-                                  const nParts = (candidate.name || '').trim().split(/\s+/);
-                                  const fNm = candidate.first_name || nParts[0] || '';
-                                  const lNm = candidate.last_name || (nParts.length > 1 ? nParts.slice(1).join(' ') : '');
+                                  const nParts = (candidate.name || "")
+                                    .trim()
+                                    .split(/\s+/);
+                                  const fNm =
+                                    candidate.first_name || nParts[0] || "";
+                                  const lNm =
+                                    candidate.last_name ||
+                                    (nParts.length > 1
+                                      ? nParts.slice(1).join(" ")
+                                      : "");
 
                                   setCandidateFormData({
                                     first_name: fNm,
                                     last_name: lNm,
-                                    email: candidate.email || '',
-                                    phone: candidate.phone || '',
-                                    vacancy_id: candidate.vacancy_id ? String(candidate.vacancy_id) : '',
-                                    resume_external_url: candidate.resume_external_url || '',
-                                    status: candidate.status || 'applied',
+                                    email: candidate.email || "",
+                                    phone: candidate.phone || "",
+                                    vacancy_id: candidate.vacancy_id
+                                      ? String(candidate.vacancy_id)
+                                      : "",
+                                    resume_external_url:
+                                      candidate.resume_external_url || "",
+                                    status: candidate.status || "applied",
                                   });
                                   setIsCandidateDialogOpen(true);
                                 }}
@@ -2025,7 +2385,8 @@ export default function HiringManagement() {
                                 onClick={() => {
                                   setSelectedCandidate(candidate);
                                   setResumeUpdateData({
-                                    resume_external_url: candidate.resume_external_url || '',
+                                    resume_external_url:
+                                      candidate.resume_external_url || "",
                                   });
                                   setIsUpdateResumeDialogOpen(true);
                                 }}
@@ -2037,7 +2398,9 @@ export default function HiringManagement() {
                                 variant="ghost"
                                 size="icon"
                                 className="h-8 w-8"
-                                onClick={() => handleDeleteCandidate(candidate.candidate_id)}
+                                onClick={() =>
+                                  handleDeleteCandidate(candidate.candidate_id)
+                                }
                                 disabled={isDeleting === candidate.candidate_id}
                                 title="Delete Candidate"
                               >
@@ -2060,7 +2423,9 @@ export default function HiringManagement() {
               <div className="px-6 py-4 border-t border-slate-100 dark:border-slate-800">
                 <Pagination
                   currentPage={candidatePage}
-                  totalPages={Math.ceil(filteredCandidates.length / candidateRowsPerPage)}
+                  totalPages={Math.ceil(
+                    filteredCandidates.length / candidateRowsPerPage,
+                  )}
                   totalItems={filteredCandidates.length}
                   itemsPerPage={candidateRowsPerPage}
                   onPageChange={setCandidatePage}
@@ -2086,12 +2451,29 @@ export default function HiringManagement() {
                       placeholder="Search interviews by candidate, vacancy or interviewer..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="pl-10 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+                      className="pl-10 border-2 border-[#000000]"
+                      style={{
+                        fontFamily:
+                          "Inter, system-ui, -apple-system, sans-serif",
+                        color: "#000000",
+                        fontSize: "14px",
+                      }}
                     />
                   </div>
                 </div>
-                <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-                  <SelectTrigger aria-label="Filter interviews by status" className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                <Select
+                  value={selectedStatus}
+                  onValueChange={setSelectedStatus}
+                >
+                  <SelectTrigger
+                    aria-label="Filter interviews by status"
+                    className="w-full sm:w-[180px] bg-white dark:bg-slate-950 border-2 border-[#000000]"
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                  >
                     <SelectValue placeholder="Status" />
                   </SelectTrigger>
                   <SelectContent>
@@ -2112,12 +2494,36 @@ export default function HiringManagement() {
             <CardHeader className="border-b bg-slate-50 dark:bg-slate-800 rounded-t-3xl">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Interview Schedule</CardTitle>
-                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
+                  <CardTitle
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "16px",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    Interview Schedule
+                  </CardTitle>
+                  <p
+                    style={{
+                      fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                      color: "#000000",
+                      fontSize: "14px",
+                    }}
+                    className="mt-1"
+                  >
                     Coordinate and monitor all candidate interviews.
                   </p>
                 </div>
-                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }} className="hidden sm:inline-flex gap-1 items-center shrink-0">
+                <span
+                  style={{
+                    fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+                    color: "#000000",
+                    fontSize: "12px",
+                    fontWeight: "bold",
+                  }}
+                  className="hidden sm:inline-flex gap-1 items-center shrink-0"
+                >
                   <Calendar className="h-3.5 w-3.5" />
                   {filteredInterviews.length} interviews
                 </span>
@@ -2182,7 +2588,9 @@ export default function HiringManagement() {
                                   }).join(', ')}
                                 </span>
                               ) : (
-                                <span className="text-xs text-muted-foreground italic">Not assigned</span>
+                                <span className="text-xs text-muted-foreground italic">
+                                  Not assigned
+                                </span>
                               )}
                               <span className="truncate max-w-full" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.round_type}</span>
                             </div>
@@ -2225,12 +2633,20 @@ export default function HiringManagement() {
                                 onClick={async () => {
                                   try {
                                     setIsLoading(true);
-                                    const freshInterview = await apiService.getInterview(interview.interview_id);
+                                    const freshInterview =
+                                      await apiService.getInterview(
+                                        interview.interview_id,
+                                      );
                                     setSelectedInterview(freshInterview);
-                                    await fetchFeedbackList(interview.interview_id);
+                                    await fetchFeedbackList(
+                                      interview.interview_id,
+                                    );
                                     setIsViewInterviewDialogOpen(true);
                                   } catch (error) {
-                                    console.error('Failed to fetch interview details:', error);
+                                    console.error(
+                                      "Failed to fetch interview details:",
+                                      error,
+                                    );
                                     // Fallback to existing data if fetch fails
                                     setSelectedInterview(interview);
                                     fetchFeedbackList(interview.interview_id);
@@ -2250,33 +2666,47 @@ export default function HiringManagement() {
                                 onClick={() => {
                                   setSelectedInterview(interview);
 
-                                  const panelMembers = interview.panel_members || [];
-                                  let derivedName = interview.interviewer_name || '';
+                                  const panelMembers =
+                                    interview.panel_members || [];
+                                  let derivedName =
+                                    interview.interviewer_name || "";
 
                                   if (!derivedName && panelMembers.length > 0) {
-                                    derivedName = panelMembers.map(id => {
-                                      const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
-                                      return emp ? emp.name : `ID: ${id}`;
-                                    }).join(', ');
+                                    derivedName = panelMembers
+                                      .map((id) => {
+                                        const emp = allEmployees.find(
+                                          (e) =>
+                                            Number(e.id || e.user_id) ===
+                                            Number(id),
+                                        );
+                                        return emp ? emp.name : `ID: ${id}`;
+                                      })
+                                      .join(", ");
                                   }
 
                                   setInterviewFormData({
-                                    candidate_id: String(interview.candidate_id),
+                                    candidate_id: String(
+                                      interview.candidate_id,
+                                    ),
                                     vacancy_id: String(interview.vacancy_id),
-                                    start_time: interview.start_time ? interview.start_time.slice(0, 16) : '',
-                                    end_time: interview.end_time ? interview.end_time.slice(0, 16) : '',
+                                    start_time: interview.start_time
+                                      ? interview.start_time.slice(0, 16)
+                                      : "",
+                                    end_time: interview.end_time
+                                      ? interview.end_time.slice(0, 16)
+                                      : "",
                                     mode: interview.mode,
                                     location: interview.location,
                                     round_type: interview.round_type,
                                     interviewer_name: derivedName,
-                                    duration_minutes: interview.duration_minutes || 60,
+                                    duration_minutes:
+                                      interview.duration_minutes || 60,
                                     panel_members: panelMembers,
                                     status: interview.status,
-                                    notes: interview.notes || '',
+                                    notes: interview.notes || "",
                                   });
                                   setIsInterviewDialogOpen(true);
                                 }}
-
                                 title="Edit Interview"
                               >
                                 <Edit className="h-5 w-5" />
@@ -2285,7 +2715,9 @@ export default function HiringManagement() {
                                 variant="ghost"
                                 size="icon"
                                 className="h-8 w-8 text-destructive hover:bg-red-50"
-                                onClick={() => handleDeleteInterview(interview.interview_id)}
+                                onClick={() =>
+                                  handleDeleteInterview(interview.interview_id)
+                                }
                                 disabled={isDeleting === interview.interview_id}
                                 title="Delete Interview"
                               >
@@ -2308,7 +2740,9 @@ export default function HiringManagement() {
               <div className="px-6 py-4 border-t border-slate-100 dark:border-slate-800">
                 <Pagination
                   currentPage={interviewPage}
-                  totalPages={Math.ceil(filteredInterviews.length / interviewRowsPerPage)}
+                  totalPages={Math.ceil(
+                    filteredInterviews.length / interviewRowsPerPage,
+                  )}
                   totalItems={filteredInterviews.length}
                   itemsPerPage={interviewRowsPerPage}
                   onPageChange={setInterviewPage}
@@ -2332,12 +2766,12 @@ export default function HiringManagement() {
                 </div>
                 <div className="min-w-0">
                   <DialogTitle className="text-lg sm:text-xl font-bold tracking-tight break-words [overflow-wrap:anywhere]">
-                    {selectedVacancy ? 'Edit Vacancy' : 'Create New Vacancy'}
+                    {selectedVacancy ? "Edit Vacancy" : "Create New Vacancy"}
                   </DialogTitle>
                   <DialogDescription className="text-xs sm:text-sm mt-1 break-words [overflow-wrap:anywhere]">
                     {selectedVacancy
-                      ? 'Polish the details for this role before publishing.'
-                      : 'Craft a compelling job post with clear responsibilities and requirements.'}
+                      ? "Polish the details for this role before publishing."
+                      : "Craft a compelling job post with clear responsibilities and requirements."}
                   </DialogDescription>
                 </div>
               </div>
@@ -2349,33 +2783,44 @@ export default function HiringManagement() {
             <div className="rounded-2xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-900/40 p-4 sm:p-5 space-y-4 min-w-0">
               <div className="flex items-start justify-between gap-3 min-w-0">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-900 dark:text-slate-400">
                     Role Snapshot
                   </p>
-                  <p className="text-[12px] text-muted-foreground">
-                    Give this vacancy a clear title and connect it to the right department.
+                  <p className="text-[12px] text-slate-900 dark:text-slate-500">
+                    Give this vacancy a clear title and connect it to the right
+                    department.
                   </p>
                 </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2 min-w-0">
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="title">Job Title *</Label>
+                  <Label htmlFor="title">
+                    Job Title <span className="text-red-500">*</span>
+                  </Label>
                   <Input
                     id="title"
                     value={vacancyFormData.title}
                     onChange={(e) =>
-                      setVacancyFormData({ ...vacancyFormData, title: e.target.value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        title: e.target.value,
+                      })
                     }
                     placeholder="e.g., Senior Software Engineer"
                     className="h-10 border-2 border-[#000000] w-full"
                   />
                 </div>
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="department">Department *</Label>
+                  <Label htmlFor="department">
+                    Department <span className="text-red-500">*</span>
+                  </Label>
                   <Select
                     value={vacancyFormData.department}
                     onValueChange={(value) =>
-                      setVacancyFormData({ ...vacancyFormData, department: value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        department: value,
+                      })
                     }
                     disabled={false}
                   >
@@ -2383,33 +2828,45 @@ export default function HiringManagement() {
                       <SelectValue placeholder="Select department" />
                     </SelectTrigger>
                     <SelectContent>
-                      {departments.filter(Boolean).map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                        {
+                          normalizeDepartmentNames(departments).map((dept) => (
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
+                          ))
+                        }
                     </SelectContent>
                   </Select>
                 </div>
 
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="location">Location *</Label>
+                  <Label htmlFor="location">
+                    Location <span className="text-red-500">*</span>
+                  </Label>
                   <Input
                     id="location"
                     value={vacancyFormData.location}
                     onChange={(e) =>
-                      setVacancyFormData({ ...vacancyFormData, location: e.target.value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        location: e.target.value,
+                      })
                     }
                     placeholder="e.g., Mumbai, India"
                     className="h-10 border-2 border-[#000000] w-full"
                   />
                 </div>
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="employment_type">Employment Type *</Label>
+                  <Label htmlFor="employment_type">
+                    Employment Type <span className="text-red-500">*</span>
+                  </Label>
                   <Select
                     value={vacancyFormData.employment_type}
                     onValueChange={(value) =>
-                      setVacancyFormData({ ...vacancyFormData, employment_type: value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        employment_type: value,
+                      })
                     }
                   >
                     <SelectTrigger className="h-10 border-2 border-[#000000] w-full">
@@ -2425,14 +2882,19 @@ export default function HiringManagement() {
                 </div>
 
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="salary_range">Salary Range</Label>
+                  <Label htmlFor="salary_range">
+                    Salary Range <span className="text-red-500">*</span>
+                  </Label>
                   <div className="relative w-full">
                     <IndianRupee className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />
                     <Input
                       id="salary_range"
                       value={vacancyFormData.salary_range}
                       onChange={(e) =>
-                        setVacancyFormData({ ...vacancyFormData, salary_range: e.target.value })
+                        setVacancyFormData({
+                          ...vacancyFormData,
+                          salary_range: e.target.value,
+                        })
                       }
                       placeholder="e.g., ₹5L - ₹10L"
                       className="pl-9 h-10 border-2 border-[#000000] w-full"
@@ -2440,7 +2902,9 @@ export default function HiringManagement() {
                   </div>
                 </div>
                 <div className="space-y-2 min-w-0">
-                  <Label htmlFor="status">Status *</Label>
+                  <Label htmlFor="status">
+                    Status <span className="text-red-500">*</span>{" "}
+                  </Label>
                   <Select
                     value={vacancyFormData.status}
                     onValueChange={(value) =>
@@ -2464,12 +2928,12 @@ export default function HiringManagement() {
             <div className="rounded-2xl border-2 border-[#000000] bg-white/90 dark:bg-slate-950/70 p-4 sm:p-5 space-y-5 min-w-0 overflow-hidden">
               <div className="flex items-start justify-between gap-3 min-w-0">
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-900 dark:text-slate-400">
                     Role Narrative
                   </p>
-                  <p className="text-[12px] text-muted-foreground">
-                    Use rich descriptions, responsibilities, and requirements to attract the right
-                    talent.
+                  <p className="text-[12px] text-slate-900 dark:text-slate-500">
+                    Use rich descriptions, responsibilities, and requirements to
+                    attract the right talent.
                   </p>
                 </div>
               </div>
@@ -2477,15 +2941,20 @@ export default function HiringManagement() {
               <div className="space-y-5 min-w-0">
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="description">📝 Job Description *</Label>
-                    {renderFormattingToolbar('description')}
+                    <Label htmlFor="description">
+                      📝 Job Description <span className="text-red-500">*</span>
+                    </Label>
+                    {renderFormattingToolbar("description")}
                   </div>
                   <Textarea
                     id="description"
                     ref={descriptionRef}
                     value={vacancyFormData.description}
                     onChange={(e) =>
-                      setVacancyFormData({ ...vacancyFormData, description: e.target.value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        description: e.target.value,
+                      })
                     }
                     placeholder="Describe the role, mission, and impact of this position..."
                     rows={4}
@@ -2505,15 +2974,21 @@ export default function HiringManagement() {
 
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="responsibilities">🔧 Responsibilities</Label>
-                    {renderFormattingToolbar('responsibilities')}
+                    <Label htmlFor="responsibilities">
+                      🔧 Responsibilities{" "}
+                      <span className="text-red-500">*</span>
+                    </Label>
+                    {renderFormattingToolbar("responsibilities")}
                   </div>
                   <Textarea
                     id="responsibilities"
                     ref={responsibilitiesRef}
                     value={vacancyFormData.responsibilities}
                     onChange={(e) =>
-                      setVacancyFormData({ ...vacancyFormData, responsibilities: e.target.value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        responsibilities: e.target.value,
+                      })
                     }
                     placeholder="Outline the day-to-day responsibilities..."
                     rows={4}
@@ -2533,15 +3008,20 @@ export default function HiringManagement() {
 
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="requirements">🎯 Requirements</Label>
-                    {renderFormattingToolbar('requirements')}
+                    <Label htmlFor="requirements">
+                      🎯 Requirements <span className="text-red-500">*</span>
+                    </Label>
+                    {renderFormattingToolbar("requirements")}
                   </div>
                   <Textarea
                     id="requirements"
                     ref={requirementsRef}
                     value={vacancyFormData.requirements}
                     onChange={(e) =>
-                      setVacancyFormData({ ...vacancyFormData, requirements: e.target.value })
+                      setVacancyFormData({
+                        ...vacancyFormData,
+                        requirements: e.target.value,
+                      })
                     }
                     placeholder="List the required skills, qualifications, and experience..."
                     rows={4}
@@ -2561,8 +3041,11 @@ export default function HiringManagement() {
 
                 <div className="space-y-2 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label htmlFor="nice_to_have_skills">✨ Nice-to-Have Skills</Label>
-                    {renderFormattingToolbar('nice_to_have_skills')}
+                    <Label htmlFor="nice_to_have_skills">
+                      ✨ Nice-to-Have Skills{" "}
+                      <span className="text-red-500">*</span>
+                    </Label>
+                    {renderFormattingToolbar("nice_to_have_skills")}
                   </div>
                   <Textarea
                     id="nice_to_have_skills"
@@ -2607,16 +3090,20 @@ export default function HiringManagement() {
             </Button>
             <Button
               className="rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white"
-              onClick={selectedVacancy ? handleUpdateVacancy : handleCreateVacancy}
+              onClick={
+                selectedVacancy ? handleUpdateVacancy : handleCreateVacancy
+              }
               disabled={isCreating || isUpdating}
             >
               {isCreating || isUpdating ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {selectedVacancy ? 'Updating...' : 'Creating...'}
+                  {selectedVacancy ? "Updating..." : "Creating..."}
                 </>
+              ) : selectedVacancy ? (
+                "Update Vacancy"
               ) : (
-                selectedVacancy ? 'Update Vacancy' : 'Create Vacancy'
+                "Create Vacancy"
               )}
             </Button>
           </DialogFooter>
@@ -2624,7 +3111,10 @@ export default function HiringManagement() {
       </Dialog>
 
       {/* View Vacancy Dialog */}
-      <Dialog open={isViewVacancyDialogOpen} onOpenChange={setIsViewVacancyDialogOpen}>
+      <Dialog
+        open={isViewVacancyDialogOpen}
+        onOpenChange={setIsViewVacancyDialogOpen}
+      >
         <DialogContent className="w-[95vw] max-w-3xl max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 shadow-2xl">
           <DialogHeader className="!border-b-2 !border-[#000000] shrink-0 p-5 sm:p-6 pr-14 min-w-0 bg-white dark:bg-slate-900">
             <DialogTitle className="text-xl font-bold tracking-tight break-words [overflow-wrap:anywhere] [word-break:break-word] text-slate-900 dark:text-slate-100 pr-2">
@@ -2639,41 +3129,59 @@ export default function HiringManagement() {
             <div className="p-5 sm:p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 p-4 rounded-xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-900/50 min-w-0">
                 <div className="min-w-0">
-                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Employment Type</Label>
+                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Employment Type
+                  </Label>
                   <p className="text-sm font-medium capitalize break-words [overflow-wrap:anywhere] text-slate-800 dark:text-slate-200">
-                    {(selectedVacancy.employment_type || '').replace('-', ' ')}
+                    {(selectedVacancy.employment_type || "").replace("-", " ")}
                   </p>
                 </div>
                 <div className="min-w-0">
-                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Status</Label>
-                  <div className="mt-0.5">{getStatusBadge(selectedVacancy.status)}</div>
+                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Status
+                  </Label>
+                  <div className="mt-0.5">
+                    {getStatusBadge(selectedVacancy.status)}
+                  </div>
                 </div>
                 {selectedVacancy.salary_range && (
                   <div className="min-w-0">
-                    <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Salary Range</Label>
+                    <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                      Salary Range
+                    </Label>
                     <p className="text-sm font-medium break-words [overflow-wrap:anywhere] text-slate-800 dark:text-slate-200">
                       {selectedVacancy.salary_range}
                     </p>
                   </div>
                 )}
                 <div className="min-w-0">
-                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Candidates</Label>
-                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">{selectedVacancy.candidates_count} applications</p>
+                  <Label className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Candidates
+                  </Label>
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    {selectedVacancy.candidates_count} applications
+                  </p>
                 </div>
               </div>
 
               <div className="space-y-1.5 min-w-0">
-                <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">📝 Job Description</Label>
+                <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  📝 Job Description
+                </Label>
                 <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] text-sm text-slate-800 dark:text-slate-200">
                   {renderRichText(selectedVacancy.description) || (
-                    <p className="text-sm text-muted-foreground italic">No description provided.</p>
+                    <p className="text-sm text-muted-foreground italic">
+                      No description provided.
+                    </p>
                   )}
                 </div>
               </div>
 
               {selectedVacancy.responsibilities && (
                 <div className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">🔧 Responsibilities</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    🔧 Responsibilities
+                  </Label>
                   <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] text-sm text-slate-800 dark:text-slate-200">
                     {renderRichText(selectedVacancy.responsibilities)}
                   </div>
@@ -2682,7 +3190,9 @@ export default function HiringManagement() {
 
               {selectedVacancy.requirements && (
                 <div className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">🎯 Requirements</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    🎯 Requirements
+                  </Label>
                   <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] text-sm text-slate-800 dark:text-slate-200">
                     {renderRichText(selectedVacancy.requirements)}
                   </div>
@@ -2691,7 +3201,9 @@ export default function HiringManagement() {
 
               {selectedVacancy.nice_to_have_skills && (
                 <div className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">✨ Nice-to-Have Skills</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    ✨ Nice-to-Have Skills
+                  </Label>
                   <div className="p-3.5 bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] [word-break:break-word] text-sm text-slate-800 dark:text-slate-200">
                     {renderRichText(selectedVacancy.nice_to_have_skills)}
                   </div>
@@ -2707,46 +3219,67 @@ export default function HiringManagement() {
                 {vacancyInterviews.length > 0 ? (
                   <div className="space-y-2 min-w-0">
                     {vacancyInterviews.map((int) => (
-                      <div key={int.interview_id} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs min-w-0 gap-3">
+                      <div
+                        key={int.interview_id}
+                        className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs min-w-0 gap-3"
+                      >
                         <div className="flex flex-col gap-1 min-w-0">
-                          <span className="font-semibold break-words [overflow-wrap:anywhere]">{int.candidate_name} • {int.round_type}</span>
+                          <span className="font-semibold break-words [overflow-wrap:anywhere]">
+                            {int.candidate_name} • {int.round_type}
+                          </span>
                           <span className="text-muted-foreground">
-                            {formatDateTimeIST(int.start_time, 'MMM dd, yyyy')} • {formatDateTimeIST(int.start_time, 'hh:mm a')}
+                            {formatDateTimeIST(int.start_time, "MMM dd, yyyy")}{" "}
+                            • {formatDateTimeIST(int.start_time, "hh:mm a")}
                           </span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
-                          <Badge variant="outline" className={cn(
-                            "capitalize text-[10px] py-1 border-opacity-50",
-                            int.status === 'scheduled' && "bg-blue-50 text-blue-700 border-blue-200",
-                            int.status === 'completed' && "bg-emerald-50 text-emerald-700 border-emerald-200",
-                            int.status === 'cancelled' && "bg-red-50 text-red-700 border-red-200",
-                            int.status === 'rescheduled' && "bg-amber-50 text-amber-700 border-amber-200",
-                            int.status === 'no_show' && "bg-slate-50 text-slate-700 border-slate-200"
-                          )}>
-                            {int.status.replace('_', ' ')}
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "capitalize text-[10px] py-1 border-opacity-50",
+                              int.status === "scheduled" &&
+                              "bg-blue-50 text-blue-700 border-blue-200",
+                              int.status === "completed" &&
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              int.status === "cancelled" &&
+                              "bg-red-50 text-red-700 border-red-200",
+                              int.status === "rescheduled" &&
+                              "bg-amber-50 text-amber-700 border-amber-200",
+                              int.status === "no_show" &&
+                              "bg-slate-50 text-slate-700 border-slate-200",
+                            )}
+                          >
+                            {int.status.replace("_", " ")}
                           </Badge>
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground italic">No interview records found for this vacancy.</p>
+                  <p className="text-xs text-muted-foreground italic">
+                    No interview records found for this vacancy.
+                  </p>
                 )}
               </div>
             </div>
           )}
           <DialogFooter className="shrink-0 border-t-2 border-[#000000] p-4 flex sm:justify-end bg-slate-50/50 dark:bg-slate-900/50">
-            <Button variant="outline" className="border-2 border-[#000000] font-semibold rounded-xl" onClick={() => setIsViewVacancyDialogOpen(false)}>
+            <Button
+              variant="outline"
+              className="border-2 border-[#000000] font-semibold rounded-xl"
+              onClick={() => setIsViewVacancyDialogOpen(false)}
+            >
               Close
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-
-
       {/* View Candidate Dialog */}
-      <Dialog open={isViewCandidateDialogOpen} onOpenChange={setIsViewCandidateDialogOpen}>
+      <Dialog
+        open={isViewCandidateDialogOpen}
+        onOpenChange={setIsViewCandidateDialogOpen}
+      >
         <DialogContent className="w-[95vw] max-w-3xl max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 shadow-2xl">
           <DialogHeader className="!border-b-2 !border-[#000000] shrink-0 p-5 sm:p-6 pr-14 min-w-0 bg-white dark:bg-slate-900">
             <DialogTitle className="text-xl font-bold tracking-tight break-words [overflow-wrap:anywhere] [word-break:break-word] text-slate-900 dark:text-slate-100 pr-2">
@@ -2758,7 +3291,6 @@ export default function HiringManagement() {
           </DialogHeader>
           {selectedCandidate && (
             <div className="p-5 sm:p-6 space-y-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
                 <div className="space-y-3 min-w-0">
                   <h4 className="text-sm font-semibold flex items-center gap-2">
@@ -2766,10 +3298,20 @@ export default function HiringManagement() {
                     Applied Position
                   </h4>
                   <div className="bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border border-slate-200 dark:border-slate-800 min-w-0 overflow-hidden">
-                    <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">{selectedCandidate.vacancy_title || '-'}</p>
-                    <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">{selectedCandidate.vacancy_department || '-'}</p>
+                    <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">
+                      {selectedCandidate.vacancy_title || "-"}
+                    </p>
+                    <p className="text-xs text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
+                      {selectedCandidate.vacancy_department || "-"}
+                    </p>
                     <p className="text-xs text-muted-foreground mt-3">
-                      Applied on {selectedCandidate.applied_at ? formatDateTimeIST(selectedCandidate.applied_at, 'MMM dd, yyyy') : 'N/A'}
+                      Applied on{" "}
+                      {selectedCandidate.applied_at
+                        ? formatDateTimeIST(
+                          selectedCandidate.applied_at,
+                          "MMM dd, yyyy",
+                        )
+                        : "N/A"}
                     </p>
                   </div>
                 </div>
@@ -2782,56 +3324,97 @@ export default function HiringManagement() {
                   <div className="bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2 min-w-0 overflow-hidden">
                     {selectedCandidate.phone && (
                       <div className="flex items-center gap-2 text-xs min-w-0">
-                        <span className="text-muted-foreground shrink-0">Phone:</span>
-                        <span className="break-words [overflow-wrap:anywhere]">{selectedCandidate.phone}</span>
+                        <span className="text-muted-foreground shrink-0">
+                          Phone:
+                        </span>
+                        <span className="break-words [overflow-wrap:anywhere]">
+                          {selectedCandidate.phone}
+                        </span>
                       </div>
                     )}
                   </div>
                 </div>
               </div>
 
-              {selectedCandidate.status === 'interview' && selectedCandidate.interview_date && (
-                <div className="bg-blue-50/50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-3 min-w-0">
-                  <h4 className="text-sm font-semibold flex items-center gap-2 text-blue-700 dark:text-blue-400">
-                    <Calendar className="h-5 w-5 shrink-0" />
-                    Scheduled Interview
-                  </h4>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs min-w-0">
-                    <div className="min-w-0">
-                      <span className="text-muted-foreground block mb-1">Date</span>
-                      <span className="font-medium">
-                        {selectedCandidate.interview_date ? formatDateIST(selectedCandidate.interview_date, 'MMM dd, yyyy') : 'N/A'}
-                      </span>
+              {selectedCandidate.status === "interview" &&
+                selectedCandidate.interview_date && (
+                  <div className="bg-blue-50/50 dark:bg-blue-900/20 p-4 rounded-xl border border-blue-100 dark:border-blue-800/50 space-y-3 min-w-0">
+                    <h4 className="text-sm font-semibold flex items-center gap-2 text-blue-700 dark:text-blue-400">
+                      <Calendar className="h-5 w-5 shrink-0" />
+                      Scheduled Interview
+                    </h4>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs min-w-0">
+                      <div className="min-w-0">
+                        <span className="text-muted-foreground block mb-1">
+                          Date
+                        </span>
+                        <span className="font-medium">
+                          {selectedCandidate.interview_date
+                            ? formatDateIST(
+                              selectedCandidate.interview_date,
+                              "MMM dd, yyyy",
+                            )
+                            : "N/A"}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-muted-foreground block mb-1">
+                          Time
+                        </span>
+                        <span className="font-medium">
+                          {selectedCandidate.interview_time || "-"}
+                        </span>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-muted-foreground block mb-1">
+                          Mode
+                        </span>
+                        <Badge
+                          variant="secondary"
+                          className="capitalize text-[10px] py-0"
+                        >
+                          {selectedCandidate.interview_mode || "-"}
+                        </Badge>
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-muted-foreground block mb-1">
+                          Interviewer
+                        </span>
+                        <span className="font-medium text-blue-600 dark:text-blue-400 break-words [overflow-wrap:anywhere]">
+                          {selectedCandidate.interviewer_name || "-"}
+                        </span>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <span className="text-muted-foreground block mb-1">Time</span>
-                      <span className="font-medium">{selectedCandidate.interview_time || '-'}</span>
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-muted-foreground block mb-1">Mode</span>
-                      <Badge variant="secondary" className="capitalize text-[10px] py-0">{selectedCandidate.interview_mode || '-'}</Badge>
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-muted-foreground block mb-1">Interviewer</span>
-                      <span className="font-medium text-blue-600 dark:text-blue-400 break-words [overflow-wrap:anywhere]">{selectedCandidate.interviewer_name || '-'}</span>
-                    </div>
+                    {selectedCandidate.location_or_link && (
+                      <div className="pt-2 border-t border-blue-100 dark:border-blue-800/50 min-w-0">
+                        <span className="text-muted-foreground text-xs block mb-1">
+                          Location / Join Link
+                        </span>
+                        <p className="text-xs break-all text-blue-600 underline">
+                          {selectedCandidate.location_or_link.startsWith(
+                            "http",
+                          ) ? (
+                            <a
+                              href={selectedCandidate.location_or_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {selectedCandidate.location_or_link}
+                            </a>
+                          ) : (
+                            selectedCandidate.location_or_link
+                          )}
+                        </p>
+                      </div>
+                    )}
                   </div>
-                  {selectedCandidate.location_or_link && (
-                    <div className="pt-2 border-t border-blue-100 dark:border-blue-800/50 min-w-0">
-                      <span className="text-muted-foreground text-xs block mb-1">Location / Join Link</span>
-                      <p className="text-xs break-all text-blue-600 underline">
-                        {selectedCandidate.location_or_link.startsWith('http') ? (
-                          <a href={selectedCandidate.location_or_link} target="_blank" rel="noopener noreferrer">{selectedCandidate.location_or_link}</a>
-                        ) : selectedCandidate.location_or_link}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
 
               {selectedCandidate.cover_letter && (
                 <div className="space-y-2 min-w-0">
-                  <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Cover Letter</Label>
+                  <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Cover Letter
+                  </Label>
                   <p className="text-sm bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border border-slate-200 dark:border-slate-800 whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word]">
                     {selectedCandidate.cover_letter}
                   </p>
@@ -2839,7 +3422,9 @@ export default function HiringManagement() {
               )}
 
               <div className="space-y-3 min-w-0">
-                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Resume</Label>
+                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Resume
+                </Label>
                 <div className="flex flex-wrap gap-2 min-w-0">
                   {selectedCandidate.resume_url && (
                     <Button
@@ -2848,22 +3433,38 @@ export default function HiringManagement() {
                       onClick={async () => {
                         try {
                           // Fetch via authenticated API endpoint so auth headers are included
-                          const blob = await apiService.downloadCandidateResume(selectedCandidate.candidate_id);
+                          const blob = await apiService.downloadCandidateResume(
+                            selectedCandidate.candidate_id,
+                          );
                           const objectUrl = URL.createObjectURL(blob);
-                          const win = window.open(objectUrl, '_blank');
+                          const win = window.open(objectUrl, "_blank");
                           // Revoke the object URL after a delay to free memory
-                          setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+                          setTimeout(
+                            () => URL.revokeObjectURL(objectUrl),
+                            30000,
+                          );
                           if (!win) {
-                            toast({ title: 'Error', description: 'Popup blocked. Please allow popups for this site.', variant: 'destructive' });
+                            toast({
+                              title: "Error",
+                              description:
+                                "Popup blocked. Please allow popups for this site.",
+                              variant: "destructive",
+                            });
                           }
                         } catch (err: any) {
                           // Fallback: try direct URL if blob download fails
-                          const directUrl = selectedCandidate.resume_url.startsWith('http')
-                            ? selectedCandidate.resume_url
-                            : `${API_BASE_URL}${selectedCandidate.resume_url.startsWith('/') ? '' : '/'}${selectedCandidate.resume_url}`;
-                          const win = window.open(directUrl, '_blank');
+                          const directUrl =
+                            selectedCandidate.resume_url.startsWith("http")
+                              ? selectedCandidate.resume_url
+                              : `${API_BASE_URL}${selectedCandidate.resume_url.startsWith("/") ? "" : "/"}${selectedCandidate.resume_url}`;
+                          const win = window.open(directUrl, "_blank");
                           if (!win) {
-                            toast({ title: 'Error', description: 'Could not open resume. Please allow popups for this site.', variant: 'destructive' });
+                            toast({
+                              title: "Error",
+                              description:
+                                "Could not open resume. Please allow popups for this site.",
+                              variant: "destructive",
+                            });
                           }
                         }
                       }}
@@ -2877,15 +3478,23 @@ export default function HiringManagement() {
                     <Button
                       variant="outline"
                       className="h-9 px-4 rounded-lg bg-indigo-50/50 dark:bg-indigo-900/10 border-indigo-200 dark:border-indigo-800/50 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100"
-                      onClick={() => window.open(selectedCandidate.resume_external_url, '_blank')}
+                      onClick={() =>
+                        window.open(
+                          selectedCandidate.resume_external_url,
+                          "_blank",
+                        )
+                      }
                     >
                       <ExternalLink className="mr-2 h-4 w-4" />
                       View Portfolio/External Resume
                     </Button>
                   )}
-                  {!selectedCandidate.resume_url && !selectedCandidate.resume_external_url && (
-                    <p className="text-xs text-muted-foreground italic">No resume provided</p>
-                  )}
+                  {!selectedCandidate.resume_url &&
+                    !selectedCandidate.resume_external_url && (
+                      <p className="text-xs text-muted-foreground italic">
+                        No resume provided
+                      </p>
+                    )}
                 </div>
               </div>
 
@@ -2898,40 +3507,64 @@ export default function HiringManagement() {
                 {candidateInterviews.length > 0 ? (
                   <div className="space-y-2 min-w-0">
                     {candidateInterviews.map((int) => (
-                      <div key={int.interview_id} className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs min-w-0 gap-3">
+                      <div
+                        key={int.interview_id}
+                        className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs min-w-0 gap-3"
+                      >
                         <div className="flex flex-col gap-1 min-w-0">
-                          <span className="font-semibold break-words [overflow-wrap:anywhere]">{int.round_type}</span>
+                          <span className="font-semibold break-words [overflow-wrap:anywhere]">
+                            {int.round_type}
+                          </span>
                           <span className="text-muted-foreground">
-                            {formatDateTimeIST(int.start_time, 'MMM dd, yyyy')} • {formatDateTimeIST(int.start_time, 'hh:mm a')}
+                            {formatDateTimeIST(int.start_time, "MMM dd, yyyy")}{" "}
+                            • {formatDateTimeIST(int.start_time, "hh:mm a")}
                           </span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
                           <div className="text-right flex flex-col gap-1 min-w-0">
-                            <span className="text-muted-foreground">Interviewer</span>
-                            <span className="font-medium break-words [overflow-wrap:anywhere]">{int.interviewer_name || '-'}</span>
+                            <span className="text-muted-foreground">
+                              Interviewer
+                            </span>
+                            <span className="font-medium break-words [overflow-wrap:anywhere]">
+                              {int.interviewer_name || "-"}
+                            </span>
                           </div>
-                          <Badge variant="outline" className={cn(
-                            "capitalize text-[10px] py-1 border-opacity-50",
-                            int.status === 'scheduled' && "bg-blue-50 text-blue-700 border-blue-200",
-                            int.status === 'completed' && "bg-emerald-50 text-emerald-700 border-emerald-200",
-                            int.status === 'cancelled' && "bg-red-50 text-red-700 border-red-200",
-                            int.status === 'rescheduled' && "bg-amber-50 text-amber-700 border-amber-200",
-                            int.status === 'no_show' && "bg-slate-50 text-slate-700 border-slate-200"
-                          )}>
-                            {int.status.replace('_', ' ')}
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "capitalize text-[10px] py-1 border-opacity-50",
+                              int.status === "scheduled" &&
+                              "bg-blue-50 text-blue-700 border-blue-200",
+                              int.status === "completed" &&
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              int.status === "cancelled" &&
+                              "bg-red-50 text-red-700 border-red-200",
+                              int.status === "rescheduled" &&
+                              "bg-amber-50 text-amber-700 border-amber-200",
+                              int.status === "no_show" &&
+                              "bg-slate-50 text-slate-700 border-slate-200",
+                            )}
+                          >
+                            {int.status.replace("_", " ")}
                           </Badge>
                         </div>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground italic">No interview history found for this candidate.</p>
+                  <p className="text-xs text-muted-foreground italic">
+                    No interview history found for this candidate.
+                  </p>
                 )}
               </div>
             </div>
           )}
           <DialogFooter className="shrink-0 border-t-2 border-[#000000] p-4 flex sm:justify-end bg-slate-50/50 dark:bg-slate-900/50">
-            <Button variant="outline" className="border-2 border-[#000000] font-semibold rounded-xl" onClick={() => setIsViewCandidateDialogOpen(false)}>
+            <Button
+              variant="outline"
+              className="border-2 border-[#000000] font-semibold rounded-xl"
+              onClick={() => setIsViewCandidateDialogOpen(false)}
+            >
               Close
             </Button>
           </DialogFooter>
@@ -2939,20 +3572,25 @@ export default function HiringManagement() {
       </Dialog>
 
       {/* Create/Edit Candidate Dialog */}
-      <Dialog open={isCandidateDialogOpen} onOpenChange={(open) => {
-        setIsCandidateDialogOpen(open);
-        if (!open) {
-          setSelectedCandidate(null);
-          resetCandidateForm();
-        }
-      }}>
+      <Dialog
+        open={isCandidateDialogOpen}
+        onOpenChange={(open) => {
+          setIsCandidateDialogOpen(open);
+          if (!open) {
+            setSelectedCandidate(null);
+            resetCandidateForm();
+          }
+        }}
+      >
         <DialogContent className="w-[95vw] max-w-3xl max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 shadow-2xl">
           <DialogHeader className="!border-b-2 !border-[#000000] shrink-0 p-5 sm:p-6 pr-14 min-w-0 bg-white dark:bg-slate-900">
             <DialogTitle className="text-xl font-bold tracking-tight break-words [overflow-wrap:anywhere] [word-break:break-word] text-slate-900 dark:text-slate-100 pr-2">
-              {selectedCandidate ? 'Edit Candidate' : 'Add New Candidate'}
+              {selectedCandidate ? "Edit Candidate" : "Add New Candidate"}
             </DialogTitle>
             <DialogDescription className="break-words [overflow-wrap:anywhere] [word-break:break-word] text-xs font-medium text-slate-600 dark:text-slate-400 mt-1">
-              {selectedCandidate ? 'Update candidate information.' : 'Enter candidate information and link them to a vacancy.'}
+              {selectedCandidate
+                ? "Update candidate information."
+                : "Enter candidate information and link them to a vacancy."}
             </DialogDescription>
           </DialogHeader>
           <div className="p-5 sm:p-6 space-y-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
@@ -2962,7 +3600,12 @@ export default function HiringManagement() {
                 <Input
                   id="c_first_name"
                   value={candidateFormData.first_name}
-                  onChange={(e) => setCandidateFormData({ ...candidateFormData, first_name: e.target.value })}
+                  onChange={(e) =>
+                    setCandidateFormData({
+                      ...candidateFormData,
+                      first_name: e.target.value,
+                    })
+                  }
                   placeholder="John"
                   className="border-2 border-[#000000] w-full"
                 />
@@ -2972,7 +3615,12 @@ export default function HiringManagement() {
                 <Input
                   id="c_last_name"
                   value={candidateFormData.last_name}
-                  onChange={(e) => setCandidateFormData({ ...candidateFormData, last_name: e.target.value })}
+                  onChange={(e) =>
+                    setCandidateFormData({
+                      ...candidateFormData,
+                      last_name: e.target.value,
+                    })
+                  }
                   placeholder="Doe"
                   className="border-2 border-[#000000] w-full"
                 />
@@ -2985,11 +3633,18 @@ export default function HiringManagement() {
                   id="c_email"
                   type="email"
                   value={candidateFormData.email}
-                  onChange={(e) => setCandidateFormData({ ...candidateFormData, email: e.target.value })}
+                  onChange={(e) =>
+                    setCandidateFormData({
+                      ...candidateFormData,
+                      email: e.target.value,
+                    })
+                  }
                   placeholder="example@gmail.com"
                   className="border-2 border-[#000000] w-full"
                 />
-                <p className="text-[10px] text-muted-foreground italic">Must be a @gmail.com address</p>
+                <p className="text-[10px] text-muted-foreground italic">
+                  Must be a @gmail.com address
+                </p>
               </div>
               <div className="space-y-2 min-w-0">
                 <Label htmlFor="c_phone">Phone Number *</Label>
@@ -2997,41 +3652,64 @@ export default function HiringManagement() {
                   id="c_phone"
                   value={candidateFormData.phone}
                   onChange={(e) => {
-                    const val = e.target.value.replace(/\D/g, '').slice(0, 10);
+                    const val = e.target.value.replace(/\D/g, "").slice(0, 10);
                     setCandidateFormData({ ...candidateFormData, phone: val });
                   }}
                   placeholder="10-digit number (starts with 6, 7, 8, or 9)"
                   maxLength={10}
                   className="border-2 border-[#000000] w-full"
                 />
-                <p className="text-[10px] text-muted-foreground italic">Starts with 6, 7, 8, or 9</p>
+                <p className="text-[10px] text-muted-foreground italic">
+                  Starts with 6, 7, 8, or 9
+                </p>
               </div>
             </div>
             <div className="space-y-2 min-w-0">
               <Label htmlFor="c_vacancy">Vacancy *</Label>
               <Select
                 value={candidateFormData.vacancy_id}
-                onValueChange={(value) => setCandidateFormData({ ...candidateFormData, vacancy_id: value })}
+                onValueChange={(value) =>
+                  setCandidateFormData({
+                    ...candidateFormData,
+                    vacancy_id: value,
+                  })
+                }
               >
                 <SelectTrigger className="border-2 border-[#000000] w-full">
                   <SelectValue placeholder="Select a job opening" />
                 </SelectTrigger>
                 <SelectContent>
-                  {vacancies.map((v) => {
-                    // Show if open OR if it's the candidate's currently selected vacancy
-                    if (v.status === 'open' || (selectedCandidate && Number(v.vacancy_id) === Number(selectedCandidate.vacancy_id))) {
-                      return (
-                        <SelectItem key={v.vacancy_id} value={String(v.vacancy_id)}>
-                          {v.title} ({v.department}) {v.status !== 'open' && ` - ${v.status}`}
-                        </SelectItem>
-                      );
+                      {
+                        (() => {
+                          const selectableVacancies = vacancies.filter(
+                            (v) =>
+                              v &&
+                              v.vacancy_id !== null &&
+                              v.vacancy_id !== undefined &&
+                              String(v.vacancy_id).trim() !== "" &&
+                              (v.status === "open" ||
+                                (selectedCandidate &&
+                                  Number(v.vacancy_id) ===
+                                  Number(selectedCandidate.vacancy_id))),
+                          );
+                          if (selectableVacancies.length === 0) {
+                            return (
+                                <SelectItem value="none" disabled>
+                                  No vacancies available
+                                </SelectItem>
+                                );
                     }
-                    return null;
-                  })}
-                  {vacancies.filter(v => v.status === 'open' || (selectedCandidate && Number(v.vacancy_id) === Number(selectedCandidate.vacancy_id))).length === 0 && (
-                    <SelectItem value="none" disabled>No vacancies available</SelectItem>
-                  )}
-                </SelectContent>
+                    return selectableVacancies.map((v) => {
+                      const val = String(v.vacancy_id).trim();
+                                return (
+                                <SelectItem key={val} value={val}>
+                                  {v.title} ({v.department}){" "}
+                                  {v.status !== "open" && ` - ${v.status}`}
+                                </SelectItem>
+                                );
+                    });
+                  })()}
+                              </SelectContent>
               </Select>
             </div>
 
@@ -3043,7 +3721,9 @@ export default function HiringManagement() {
                   id="c_resume_file"
                   type="file"
                   accept=".pdf,.doc,.docx"
-                  onChange={(e) => setCandidateResumeFile(e.target.files?.[0] || null)}
+                  onChange={(e) =>
+                    setCandidateResumeFile(e.target.files?.[0] || null)
+                  }
                   className="border-2 border-[#000000] w-full"
                 />
               </div>
@@ -3052,15 +3732,24 @@ export default function HiringManagement() {
                   <span className="w-full border-t border-slate-200 dark:border-slate-800" />
                 </div>
                 <div className="relative flex justify-center text-xs uppercase">
-                  <span className="bg-white dark:bg-slate-900 px-2 text-muted-foreground">Or provide link</span>
+                  <span className="bg-white dark:bg-slate-900 px-2 text-muted-foreground">
+                    Or provide link
+                  </span>
                 </div>
               </div>
               <div className="space-y-2 min-w-0">
-                <Label htmlFor="c_resume_url">External Resume/Google Drive Link</Label>
+                <Label htmlFor="c_resume_url">
+                  External Resume/Google Drive Link
+                </Label>
                 <Input
                   id="c_resume_url"
                   value={candidateFormData.resume_external_url}
-                  onChange={(e) => setCandidateFormData({ ...candidateFormData, resume_external_url: e.target.value })}
+                  onChange={(e) =>
+                    setCandidateFormData({
+                      ...candidateFormData,
+                      resume_external_url: e.target.value,
+                    })
+                  }
                   placeholder="https://drive.google.com/..."
                   className="border-2 border-[#000000] w-full"
                 />
@@ -3068,59 +3757,95 @@ export default function HiringManagement() {
             </div>
           </div>
           <DialogFooter className="shrink-0 border-t-2 border-[#000000] p-4 flex sm:justify-end bg-slate-50/50 dark:bg-slate-900/50 gap-3">
-            <Button variant="outline" className="rounded-xl border-2 border-[#000000] font-semibold" onClick={() => setIsCandidateDialogOpen(false)}>
+            <Button
+              variant="outline"
+              className="rounded-xl border-2 border-[#000000] font-semibold"
+              onClick={() => setIsCandidateDialogOpen(false)}
+            >
               Cancel
             </Button>
             <Button
               className="rounded-xl font-semibold bg-blue-600 hover:bg-blue-700 text-white"
-              onClick={selectedCandidate ? handleUpdateCandidate : handleCreateCandidate}
+              onClick={
+                selectedCandidate
+                  ? handleUpdateCandidate
+                  : handleCreateCandidate
+              }
               disabled={isCreating || isUpdating}
             >
-              {(isCreating || isUpdating) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {selectedCandidate ? 'Update Candidate' : 'Save Candidate'}
+              {(isCreating || isUpdating) && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              {selectedCandidate ? "Update Candidate" : "Save Candidate"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Shortlist Dialog - Center with Scroll and Slider */}
-      <Dialog open={isShortlistDialogOpen} onOpenChange={setIsShortlistDialogOpen}>
+      <Dialog
+        open={isShortlistDialogOpen}
+        onOpenChange={setIsShortlistDialogOpen}
+      >
         <DialogContent className="max-w-md p-0 overflow-hidden rounded-2xl sm:rounded-3xl border-2 border-[#000000] shadow-2xl">
           <DialogHeader className="p-6 border-b bg-slate-50 dark:bg-slate-900/50">
             <DialogTitle className="text-xl font-bold flex items-center gap-2">
               <Calendar className="h-5 w-5 text-blue-600" />
               Schedule Interview
             </DialogTitle>
-            <DialogDescription>Schedule an interview for {selectedCandidate?.name}.</DialogDescription>
+            <DialogDescription>
+              Schedule an interview for {selectedCandidate?.name}.
+            </DialogDescription>
           </DialogHeader>
           <ScrollArea className="max-h-[60vh]">
             <div className="p-6 space-y-6">
               <div className="space-y-2">
-                <Label htmlFor="int_date" className="text-sm font-semibold">Interview Date *</Label>
+                <Label htmlFor="int_date" className="text-sm font-semibold">
+                  Interview Date *
+                </Label>
                 <Input
                   id="int_date"
                   type="date"
                   className="rounded-xl border-2 border-[#000000]"
                   value={shortlistFormData.interview_date}
-                  onChange={(e) => setShortlistFormData({ ...shortlistFormData, interview_date: e.target.value })}
+                  onChange={(e) =>
+                    setShortlistFormData({
+                      ...shortlistFormData,
+                      interview_date: e.target.value,
+                    })
+                  }
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="int_time" className="text-sm font-semibold">Interview Time</Label>
+                <Label htmlFor="int_time" className="text-sm font-semibold">
+                  Interview Time
+                </Label>
                 <Input
                   id="int_time"
                   type="time"
                   className="rounded-xl border-2 border-[#000000]"
                   value={shortlistFormData.interview_time}
-                  onChange={(e) => setShortlistFormData({ ...shortlistFormData, interview_time: e.target.value })}
+                  onChange={(e) =>
+                    setShortlistFormData({
+                      ...shortlistFormData,
+                      interview_time: e.target.value,
+                    })
+                  }
                 />
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="int_mode" className="text-sm font-semibold">Interview Mode *</Label>
+                  <Label htmlFor="int_mode" className="text-sm font-semibold">
+                    Interview Mode *
+                  </Label>
                   <Select
                     value={shortlistFormData.interview_mode}
-                    onValueChange={(value) => setShortlistFormData({ ...shortlistFormData, interview_mode: value })}
+                    onValueChange={(value) =>
+                      setShortlistFormData({
+                        ...shortlistFormData,
+                        interview_mode: value,
+                      })
+                    }
                   >
                     <SelectTrigger className="rounded-xl border-2 border-[#000000]">
                       <SelectValue />
@@ -3133,22 +3858,36 @@ export default function HiringManagement() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="int_round" className="text-sm font-semibold">Round Type *</Label>
+                  <Label htmlFor="int_round" className="text-sm font-semibold">
+                    Round Type *
+                  </Label>
                   <Input
                     id="int_round"
                     value={shortlistFormData.round_type}
-                    onChange={(e) => setShortlistFormData({ ...shortlistFormData, round_type: e.target.value })}
+                    onChange={(e) =>
+                      setShortlistFormData({
+                        ...shortlistFormData,
+                        round_type: e.target.value,
+                      })
+                    }
                     placeholder="e.g. Technical, HR"
                     className="rounded-xl border-2 border-[#000000]"
                   />
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="int_location" className="text-sm font-semibold">Meeting Link / Location</Label>
+                <Label htmlFor="int_location" className="text-sm font-semibold">
+                  Meeting Link / Location
+                </Label>
                 <Input
                   id="int_location"
                   value={shortlistFormData.location_or_link}
-                  onChange={(e) => setShortlistFormData({ ...shortlistFormData, location_or_link: e.target.value })}
+                  onChange={(e) =>
+                    setShortlistFormData({
+                      ...shortlistFormData,
+                      location_or_link: e.target.value,
+                    })
+                  }
                   placeholder="Zoom link or Office Address"
                   className="rounded-xl border-2 border-[#000000]"
                 />
@@ -3156,26 +3895,34 @@ export default function HiringManagement() {
               <div className="space-y-4 pt-2">
                 <Label className="text-sm font-bold flex items-center justify-between">
                   Select Interviewers *
-                  <span className="text-xs text-blue-600 font-bold">{shortlistFormData.panel_members.length} Selected</span>
+                  <span className="text-xs text-blue-600 font-bold">
+                    {shortlistFormData.panel_members.length} Selected
+                  </span>
                 </Label>
                 <div className="grid grid-cols-1 gap-2 p-1 max-h-[200px] overflow-y-auto custom-scrollbar">
                   {allEmployees.length > 0 ? (
                     allEmployees.map((emp) => {
                       const empId = emp.id || emp.user_id;
-                      const isSelected = shortlistFormData.panel_members.includes(Number(empId));
+                      const isSelected =
+                        shortlistFormData.panel_members.includes(Number(empId));
                       return (
                         <div
                           key={empId || emp.name}
                           onClick={() => {
                             const id = Number(empId);
                             const newMembers = isSelected
-                              ? shortlistFormData.panel_members.filter(m => m !== id)
+                              ? shortlistFormData.panel_members.filter(
+                                (m) => m !== id,
+                              )
                               : [...shortlistFormData.panel_members, id];
-                            setShortlistFormData({ ...shortlistFormData, panel_members: newMembers });
+                            setShortlistFormData({
+                              ...shortlistFormData,
+                              panel_members: newMembers,
+                            });
                           }}
                           className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
-                            ? 'bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm'
-                            : 'hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800'
+                              ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm"
+                              : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
                             }`}
                         >
                           <Checkbox
@@ -3184,22 +3931,38 @@ export default function HiringManagement() {
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
-                            <span className="font-semibold text-xs text-slate-700 dark:text-slate-200 truncate">{emp.name}</span>
-                            <span className="text-[9px] text-muted-foreground truncate">{emp.department} • {emp.designation}</span>
+                            <span className="font-semibold text-xs text-slate-700 dark:text-slate-200 truncate">
+                              {emp.name}
+                            </span>
+                            <span className="text-[9px] text-muted-foreground truncate">
+                              {emp.department} • {emp.designation}
+                            </span>
                           </div>
                         </div>
                       );
                     })
                   ) : (
-                    <div className="p-8 text-center text-xs text-muted-foreground italic">No employees found</div>
+                    <div className="p-8 text-center text-xs text-muted-foreground italic">
+                      No employees found
+                    </div>
                   )}
                 </div>
               </div>
             </div>
           </ScrollArea>
           <DialogFooter className="p-6 border-t bg-slate-50 dark:bg-slate-900/50 gap-3">
-            <Button variant="outline" className="flex-1 rounded-xl" onClick={() => setIsShortlistDialogOpen(false)}>Cancel</Button>
-            <Button className="flex-1 rounded-xl bg-blue-600 hover:bg-blue-700" onClick={handleShortlistCandidate} disabled={isUpdating}>
+            <Button
+              variant="outline"
+              className="flex-1 rounded-xl"
+              onClick={() => setIsShortlistDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1 rounded-xl bg-blue-600 hover:bg-blue-700"
+              onClick={handleShortlistCandidate}
+              disabled={isUpdating}
+            >
               {isUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Schedule
             </Button>
@@ -3208,11 +3971,16 @@ export default function HiringManagement() {
       </Dialog>
 
       {/* Update Resume Dialog */}
-      < Dialog open={isUpdateResumeDialogOpen} onOpenChange={setIsUpdateResumeDialogOpen} >
+      <Dialog
+        open={isUpdateResumeDialogOpen}
+        onOpenChange={setIsUpdateResumeDialogOpen}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>Update Resume</DialogTitle>
-            <DialogDescription>Update the resume or portfolio link for {selectedCandidate?.name}.</DialogDescription>
+            <DialogDescription>
+              Update the resume or portfolio link for {selectedCandidate?.name}.
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             <div className="space-y-2">
@@ -3238,45 +4006,64 @@ export default function HiringManagement() {
               <Input
                 id="up_resume_url"
                 value={resumeUpdateData.resume_external_url}
-                onChange={(e) => setResumeUpdateData({ ...resumeUpdateData, resume_external_url: e.target.value })}
+                onChange={(e) =>
+                  setResumeUpdateData({
+                    ...resumeUpdateData,
+                    resume_external_url: e.target.value,
+                  })
+                }
                 placeholder="https://drive.google.com/..."
                 className="border-2 border-[#000000]"
               />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsUpdateResumeDialogOpen(false)}>Cancel</Button>
+            <Button
+              variant="outline"
+              onClick={() => setIsUpdateResumeDialogOpen(false)}
+            >
+              Cancel
+            </Button>
             <Button onClick={handleUpdateResume} disabled={isUpdating}>
               {isUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
               Update Resume
             </Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog >
+      </Dialog>
       {/* Schedule/Edit Interview Dialog - Center with Scroll and Slider */}
-      <Dialog open={isInterviewDialogOpen} onOpenChange={setIsInterviewDialogOpen}>
+      <Dialog
+        open={isInterviewDialogOpen}
+        onOpenChange={setIsInterviewDialogOpen}
+      >
         <DialogContent className="max-w-md p-0 overflow-hidden rounded-2xl sm:rounded-3xl border-2 border-[#000000] shadow-2xl">
           <DialogHeader className="p-6 border-b bg-slate-50 dark:bg-slate-900/50">
             <DialogTitle className="text-xl font-bold flex items-center gap-2">
               <Calendar className="h-5 w-5 text-violet-600" />
-              {selectedInterview ? 'Edit Interview' : 'Schedule Interview'}
+              {selectedInterview ? "Edit Interview" : "Schedule Interview"}
             </DialogTitle>
             <DialogDescription>
-              {selectedInterview ? 'Update the details for this interview.' : 'Schedule a new interview for a candidate.'}
+              {selectedInterview
+                ? "Update the details for this interview."
+                : "Schedule a new interview for a candidate."}
             </DialogDescription>
           </DialogHeader>
           <ScrollArea className="max-h-[65vh]">
             <div className="p-6 space-y-6">
               <div className="space-y-2">
-                <Label htmlFor="i_candidate" className="text-sm font-semibold">Candidate *</Label>
+                <Label htmlFor="i_candidate" className="text-sm font-semibold">
+                  Candidate <span className="text-red-500">*</span>{" "}
+                </Label>
                 <Select
                   value={interviewFormData.candidate_id}
                   onValueChange={(value) => {
-                    const candidate = candidates.find(c => String(c.candidate_id) === value);
+                    const candidate = candidates.find(
+                      (c) => String(c.candidate_id) === value,
+                    );
                     setInterviewFormData({
                       ...interviewFormData,
                       candidate_id: value,
-                      vacancy_id: candidate ? String(candidate.vacancy_id) : '',
+                      vacancy_id: candidate ? String(candidate.vacancy_id) : "",
                     });
                   }}
                   disabled={!!selectedInterview}
@@ -3285,21 +4072,41 @@ export default function HiringManagement() {
                     <SelectValue placeholder="Select candidate" />
                   </SelectTrigger>
                   <SelectContent>
-                    {candidates.length > 0 ? (
-                      candidates.map((c) => (
-                        <SelectItem key={c.candidate_id} value={String(c.candidate_id)}>
-                          {c.name} ({c.vacancy_title || 'No Vacancy'})
-                        </SelectItem>
-                      ))
-                    ) : (
-                      <SelectItem value="none" disabled>No candidates found</SelectItem>
-                    )}
+                    {(() => {
+                      const validCandidates = candidates.filter(
+                        (c) =>
+                          c &&
+                          c.candidate_id !== null &&
+                          c.candidate_id !== undefined &&
+                          String(c.candidate_id).trim() !== "",
+                      );
+                      if (validCandidates.length === 0) {
+                        return (
+                          <SelectItem value="none" disabled>
+                            No candidates found
+                          </SelectItem>
+                        );
+                      }
+                      return validCandidates.map((c) => {
+                        const val = String(c.candidate_id).trim();
+                        return (
+                          <SelectItem key={val} value={val}>
+                            {c.name} ({c.vacancy_title || "No Vacancy"})
+                          </SelectItem>
+                        );
+                      });
+                    })()}
                   </SelectContent>
                 </Select>
               </div>
               <div className="grid grid-cols-1 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="i_start_time" className="text-sm font-semibold">Start Time *</Label>
+                  <Label
+                    htmlFor="i_start_time"
+                    className="text-sm font-semibold"
+                  >
+                    Start Time <span className="text-red-500">*</span>{" "}
+                  </Label>
                   <Input
                     id="i_start_time"
                     type="datetime-local"
@@ -3311,21 +4118,30 @@ export default function HiringManagement() {
                       if (newStartTime && interviewFormData.duration_minutes) {
                         const start = new Date(newStartTime);
                         if (!isNaN(start.getTime())) {
-                          const end = new Date(start.getTime() + interviewFormData.duration_minutes * 60000);
+                          const end = new Date(
+                            start.getTime() +
+                            interviewFormData.duration_minutes * 60000,
+                          );
                           // Adjust for local timezone to get proper local ISO string for datetime-local
                           const offset = end.getTimezoneOffset() * 60000;
                           const localEnd = new Date(end.getTime() - offset);
                           newEndTime = localEnd.toISOString().slice(0, 16);
                         }
                       } else if (!newStartTime) {
-                        newEndTime = '';
+                        newEndTime = "";
                       }
-                      setInterviewFormData({ ...interviewFormData, start_time: newStartTime, end_time: newEndTime });
+                      setInterviewFormData({
+                        ...interviewFormData,
+                        start_time: newStartTime,
+                        end_time: newEndTime,
+                      });
                     }}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="i_end_time" className="text-sm font-semibold">End Time *</Label>
+                  <Label htmlFor="i_end_time" className="text-sm font-semibold">
+                    End Time <span className="text-red-500">*</span>{" "}
+                  </Label>
                   <Input
                     id="i_end_time"
                     type="datetime-local"
@@ -3337,24 +4153,41 @@ export default function HiringManagement() {
                       if (interviewFormData.start_time && newEndTime) {
                         const start = new Date(interviewFormData.start_time);
                         const end = new Date(newEndTime);
-                        if (!isNaN(start.getTime()) && !isNaN(end.getTime()) && end > start) {
-                          newDuration = Math.round((end.getTime() - start.getTime()) / 60000);
+                        if (
+                          !isNaN(start.getTime()) &&
+                          !isNaN(end.getTime()) &&
+                          end > start
+                        ) {
+                          newDuration = Math.round(
+                            (end.getTime() - start.getTime()) / 60000,
+                          );
                         }
                       } else if (!newEndTime) {
-                        // Maybe reset duration to default or keep as is? 
+                        // Maybe reset duration to default or keep as is?
                         // If end_time is cleared, we don't have enough info to calc duration, but we can leave it.
                       }
-                      setInterviewFormData({ ...interviewFormData, end_time: newEndTime, duration_minutes: newDuration });
+                      setInterviewFormData({
+                        ...interviewFormData,
+                        end_time: newEndTime,
+                        duration_minutes: newDuration,
+                      });
                     }}
                   />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label htmlFor="i_mode" className="text-sm font-semibold">Mode *</Label>
+                  <Label htmlFor="i_mode" className="text-sm font-semibold">
+                    Mode <span className="text-red-500">*</span>{" "}
+                  </Label>
                   <Select
                     value={interviewFormData.mode}
-                    onValueChange={(value: any) => setInterviewFormData({ ...interviewFormData, mode: value })}
+                    onValueChange={(value: any) =>
+                      setInterviewFormData({
+                        ...interviewFormData,
+                        mode: value,
+                      })
+                    }
                   >
                     <SelectTrigger className="rounded-xl border-2 border-[#000000]">
                       <SelectValue />
@@ -3367,21 +4200,37 @@ export default function HiringManagement() {
                   </Select>
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="i_status" className="text-sm font-semibold">Status</Label>
+                  <Label htmlFor="i_status" className="text-sm font-semibold">
+                    Status
+                  </Label>
                   <Select
                     value={interviewFormData.status}
-                    onValueChange={(value: any) => setInterviewFormData({ ...interviewFormData, status: value })}
+                    onValueChange={(value: any) =>
+                      setInterviewFormData({
+                        ...interviewFormData,
+                        status: value,
+                      })
+                    }
                   >
-                    <SelectTrigger className={cn(
-                      "capitalize font-medium rounded-xl border-2 border-[#000000]",
-                      interviewFormData.status === 'scheduled' && "text-blue-600 bg-blue-50 border-blue-200",
-                      interviewFormData.status === 'completed' && "text-emerald-600 bg-emerald-50 border-emerald-200",
-                      interviewFormData.status === 'cancelled' && "text-red-600 bg-red-50 border-red-200",
-                      interviewFormData.status === 'rescheduled' && "text-amber-600 bg-amber-50 border-amber-200",
-                      interviewFormData.status === 'no_show' && "text-slate-600 bg-slate-50 border-slate-200"
-                    )}>
+                    <SelectTrigger
+                      className={cn(
+                        "capitalize font-medium rounded-xl border-2 border-[#000000]",
+                        interviewFormData.status === "scheduled" &&
+                        "text-blue-600 bg-blue-50 border-blue-200",
+                        interviewFormData.status === "completed" &&
+                        "text-emerald-600 bg-emerald-50 border-emerald-200",
+                        interviewFormData.status === "cancelled" &&
+                        "text-red-600 bg-red-50 border-red-200",
+                        interviewFormData.status === "rescheduled" &&
+                        "text-amber-600 bg-amber-50 border-amber-200",
+                        interviewFormData.status === "no_show" &&
+                        "text-slate-600 bg-slate-50 border-slate-200",
+                      )}
+                    >
                       <SelectValue>
-                        {interviewFormData.status === 'no_show' ? 'No Show' : interviewFormData.status}
+                        {interviewFormData.status === "no_show"
+                          ? "No Show"
+                          : interviewFormData.status}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
@@ -3395,57 +4244,80 @@ export default function HiringManagement() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="i_location" className="text-sm font-semibold">Location / Meeting Link</Label>
+                <Label htmlFor="i_location" className="text-sm font-semibold">
+                  Location / Meeting Link
+                </Label>
                 <Input
                   id="i_location"
                   value={interviewFormData.location}
-                  onChange={(e) => setInterviewFormData({ ...interviewFormData, location: e.target.value })}
+                  onChange={(e) =>
+                    setInterviewFormData({
+                      ...interviewFormData,
+                      location: e.target.value,
+                    })
+                  }
                   placeholder="Zoom link or Office Address"
                   className="rounded-xl border-2 border-[#000000]"
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="i_round" className="text-sm font-semibold">Round Type *</Label>
+                <Label htmlFor="i_round" className="text-sm font-semibold">
+                  Round Type <span className="text-red-500">*</span>{" "}
+                </Label>
                 <Input
                   id="i_round"
                   value={interviewFormData.round_type}
-                  onChange={(e) => setInterviewFormData({ ...interviewFormData, round_type: e.target.value })}
+                  onChange={(e) =>
+                    setInterviewFormData({
+                      ...interviewFormData,
+                      round_type: e.target.value,
+                    })
+                  }
                   placeholder="e.g. Technical, HR"
                   className="rounded-xl border-2 border-[#000000]"
                 />
               </div>
               <div className="space-y-4 pt-2">
-                <Label className="text-sm font-bold flex items-center justify-between">
-                  Select Interviewers *
-                  <span className="text-xs text-violet-600 font-bold">{interviewFormData.panel_members.length} Selected</span>
+                <Label className="text-sm font-bold flex items-center gap-1">
+                  Select Interviewers
+                  <span className="text-red-500 text-sm font-bold">*</span>
+                  <span className="text-xs text-violet-600 font-bold ml-auto">
+                    {interviewFormData.panel_members.length} Selected
+                  </span>
                 </Label>
                 <div className="grid grid-cols-1 gap-2 p-1 max-h-[200px] overflow-y-auto custom-scrollbar">
                   {allEmployees.length > 0 ? (
                     allEmployees.map((emp) => {
                       const empId = Number(emp.id || emp.user_id);
-                      const isSelected = interviewFormData.panel_members.includes(empId);
+                      const isSelected =
+                        interviewFormData.panel_members.includes(empId);
                       return (
                         <div
                           key={empId}
                           onClick={() => {
                             const newMembers = isSelected
-                              ? interviewFormData.panel_members.filter(m => m !== empId)
+                              ? interviewFormData.panel_members.filter(
+                                (m) => m !== empId,
+                              )
                               : [...interviewFormData.panel_members, empId];
 
-                            const names = newMembers.map(id => {
-                              const e = allEmployees.find(empObj => Number(empObj.id || empObj.user_id) === id);
+                            const names = newMembers.map((id) => {
+                              const e = allEmployees.find(
+                                (empObj) =>
+                                  Number(empObj.id || empObj.user_id) === id,
+                              );
                               return e ? e.name : `ID: ${id}`;
                             });
 
                             setInterviewFormData({
                               ...interviewFormData,
                               panel_members: newMembers,
-                              interviewer_name: names.join(', ')
+                              interviewer_name: names.join(", "),
                             });
                           }}
                           className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
-                            ? 'bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm'
-                            : 'hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800'
+                              ? "bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm"
+                              : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
                             }`}
                         >
                           <Checkbox
@@ -3454,21 +4326,31 @@ export default function HiringManagement() {
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
-                            <span className="font-semibold text-xs text-slate-700 dark:text-slate-200 truncate">{emp.name}</span>
-                            <span className="text-[9px] text-muted-foreground truncate">{emp.department} • {emp.designation}</span>
+                            <span className="font-semibold text-xs text-slate-700 dark:text-slate-200 truncate">
+                              {emp.name}
+                            </span>
+                            <span className="text-[9px] text-muted-foreground truncate">
+                              {emp.department} • {emp.designation}
+                            </span>
                           </div>
                         </div>
                       );
                     })
                   ) : (
-                    <div className="p-8 text-center text-xs text-muted-foreground italic">No employees found</div>
+                    <div className="p-8 text-center text-xs text-muted-foreground italic">
+                      No employees found
+                    </div>
                   )}
                 </div>
               </div>
               <div className="space-y-4 pt-2">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="i_duration" className="text-sm font-semibold">Duration</Label>
-                  <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">{interviewFormData.duration_minutes} Minutes</span>
+                  <Label htmlFor="i_duration" className="text-sm font-semibold">
+                    Duration
+                  </Label>
+                  <span className="text-xs font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
+                    {interviewFormData.duration_minutes} Minutes
+                  </span>
                 </div>
                 <div className="w-full overflow-hidden">
                   <Slider
@@ -3483,13 +4365,19 @@ export default function HiringManagement() {
                       if (interviewFormData.start_time) {
                         const start = new Date(interviewFormData.start_time);
                         if (!isNaN(start.getTime())) {
-                          const end = new Date(start.getTime() + newDuration * 60000);
+                          const end = new Date(
+                            start.getTime() + newDuration * 60000,
+                          );
                           const offset = end.getTimezoneOffset() * 60000;
                           const localEnd = new Date(end.getTime() - offset);
                           newEndTime = localEnd.toISOString().slice(0, 16);
                         }
                       }
-                      setInterviewFormData({ ...interviewFormData, duration_minutes: newDuration, end_time: newEndTime });
+                      setInterviewFormData({
+                        ...interviewFormData,
+                        duration_minutes: newDuration,
+                        end_time: newEndTime,
+                      });
                     }}
                   />
                   <div className="flex justify-between text-[10px] text-muted-foreground mt-1 px-2.5">
@@ -3502,11 +4390,18 @@ export default function HiringManagement() {
                 </div>
               </div>
               <div className="space-y-2">
-                <Label htmlFor="i_notes" className="text-sm font-semibold">Additional Notes</Label>
+                <Label htmlFor="i_notes" className="text-sm font-semibold">
+                  Additional Notes
+                </Label>
                 <Textarea
                   id="i_notes"
                   value={interviewFormData.notes}
-                  onChange={(e) => setInterviewFormData({ ...interviewFormData, notes: e.target.value })}
+                  onChange={(e) =>
+                    setInterviewFormData({
+                      ...interviewFormData,
+                      notes: e.target.value,
+                    })
+                  }
                   placeholder="Any special instructions..."
                   rows={3}
                   className="rounded-xl border-2 border-[#000000] min-h-[100px]"
@@ -3515,10 +4410,26 @@ export default function HiringManagement() {
             </div>
           </ScrollArea>
           <DialogFooter className="p-6 border-t bg-slate-50 dark:bg-slate-900/50 gap-3">
-            <Button variant="outline" className="flex-1 rounded-xl" onClick={() => setIsInterviewDialogOpen(false)}>Cancel</Button>
-            <Button className="flex-1 rounded-xl bg-violet-600 hover:bg-violet-700" onClick={selectedInterview ? handleUpdateInterview : handleCreateInterview} disabled={isCreating || isUpdating}>
-              {(isCreating || isUpdating) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {selectedInterview ? 'Update' : 'Schedule'}
+            <Button
+              variant="outline"
+              className="flex-1 rounded-xl"
+              onClick={() => setIsInterviewDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1 rounded-xl bg-violet-600 hover:bg-violet-700"
+              onClick={
+                selectedInterview
+                  ? handleUpdateInterview
+                  : handleCreateInterview
+              }
+              disabled={isCreating || isUpdating}
+            >
+              {(isCreating || isUpdating) && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              {selectedInterview ? "Update" : "Schedule"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3526,28 +4437,47 @@ export default function HiringManagement() {
 
       {/* View Interview & Feedback Dialog */}
       {/* View Interview & Feedback Dialog */}
-      <Dialog open={isViewInterviewDialogOpen} onOpenChange={setIsViewInterviewDialogOpen}>
+      <Dialog
+        open={isViewInterviewDialogOpen}
+        onOpenChange={setIsViewInterviewDialogOpen}
+      >
         <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden border-2 border-[#000000] rounded-2xl shadow-2xl bg-white dark:bg-slate-900">
           <DialogHeader className="!border-b-2 !border-[#000000] shrink-0">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-4 pr-12 min-w-0">
               <div className="min-w-0 flex-1">
-                <DialogTitle className="text-xl font-bold tracking-tight truncate text-slate-900" title={`${selectedInterview?.candidate_name} • ${selectedInterview?.vacancy_title}`}>
+                <DialogTitle
+                  className="text-xl font-bold tracking-tight truncate text-slate-900"
+                  title={`${selectedInterview?.candidate_name} • ${selectedInterview?.vacancy_title}`}
+                >
                   Interview Details
                 </DialogTitle>
-                <DialogDescription className="truncate text-xs font-medium text-slate-600 mt-0.5" title={`${selectedInterview?.candidate_name} • ${selectedInterview?.vacancy_title}`}>
-                  {selectedInterview?.candidate_name || 'Candidate'} • {selectedInterview?.vacancy_title || 'Position'}
+                <DialogDescription
+                  className="truncate text-xs font-medium text-slate-600 mt-0.5"
+                  title={`${selectedInterview?.candidate_name} • ${selectedInterview?.vacancy_title}`}
+                >
+                  {selectedInterview?.candidate_name || "Candidate"} •{" "}
+                  {selectedInterview?.vacancy_title || "Position"}
                 </DialogDescription>
               </div>
               {selectedInterview?.status && (
-                <Badge className={cn(
-                  "capitalize px-3 py-1 font-semibold text-xs shrink-0 self-start sm:self-center border shadow-sm",
-                  selectedInterview?.status === 'scheduled' && "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
-                  selectedInterview?.status === 'completed' && "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
-                  selectedInterview?.status === 'cancelled' && "bg-red-600 hover:bg-red-700 text-white border-red-700",
-                  selectedInterview?.status === 'rescheduled' && "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
-                  selectedInterview?.status === 'no_show' && "bg-slate-600 hover:bg-slate-700 text-white border-slate-700"
-                )}>
-                  {selectedInterview?.status === 'no_show' ? 'No Show' : selectedInterview?.status?.replace('-', ' ')}
+                <Badge
+                  className={cn(
+                    "capitalize px-3 py-1 font-semibold text-xs shrink-0 self-start sm:self-center border shadow-sm",
+                    selectedInterview?.status === "scheduled" &&
+                    "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
+                    selectedInterview?.status === "completed" &&
+                    "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
+                    selectedInterview?.status === "cancelled" &&
+                    "bg-red-600 hover:bg-red-700 text-white border-red-700",
+                    selectedInterview?.status === "rescheduled" &&
+                    "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
+                    selectedInterview?.status === "no_show" &&
+                    "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
+                  )}
+                >
+                  {selectedInterview?.status === "no_show"
+                    ? "No Show"
+                    : selectedInterview?.status?.replace("-", " ")}
                 </Badge>
               )}
             </div>
@@ -3557,45 +4487,82 @@ export default function HiringManagement() {
             <div className="p-6 space-y-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 bg-slate-50 dark:bg-slate-900/50 p-4 rounded-xl border-2 border-[#000000] min-w-0">
                 <div className="col-span-2 min-w-0">
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Schedule</span>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Schedule
+                  </span>
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {selectedInterview.start_time ? formatDateIST(selectedInterview.start_time, 'MMM dd, yyyy') : 'N/A'} |{' '}
-                    {selectedInterview.start_time ? formatDateIST(selectedInterview.start_time, 'hh:mm a') : ''}
-                    {selectedInterview.end_time ? ` - ${formatDateIST(selectedInterview.end_time, 'hh:mm a')}` : ''}
+                    {selectedInterview.start_time
+                      ? formatDateIST(
+                        selectedInterview.start_time,
+                        "MMM dd, yyyy",
+                      )
+                      : "N/A"}{" "}
+                    |{" "}
+                    {selectedInterview.start_time
+                      ? formatDateIST(selectedInterview.start_time, "hh:mm a")
+                      : ""}
+                    {selectedInterview.end_time
+                      ? ` - ${formatDateIST(selectedInterview.end_time, "hh:mm a")}`
+                      : ""}
                   </p>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Mode</span>
-                  <p className="text-sm font-medium capitalize text-slate-800 dark:text-slate-200">{selectedInterview.mode || 'N/A'}</p>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Mode
+                  </span>
+                  <p className="text-sm font-medium capitalize text-slate-800 dark:text-slate-200">
+                    {selectedInterview.mode || "N/A"}
+                  </p>
                 </div>
                 <div className="min-w-0">
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Round</span>
-                  <p className="text-sm font-medium capitalize text-slate-800 dark:text-slate-200">{selectedInterview.round_type || 'N/A'}</p>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Round
+                  </span>
+                  <p className="text-sm font-medium capitalize text-slate-800 dark:text-slate-200">
+                    {selectedInterview.round_type || "N/A"}
+                  </p>
                 </div>
                 <div className="col-span-2 sm:col-span-4 min-w-0 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Interviewer(s)</span>
+                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                    Interviewer(s)
+                  </span>
                   <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed text-slate-800 dark:text-slate-200">
-                    {selectedInterview.interviewer_name || (selectedInterview.panel_members && selectedInterview.panel_members.length > 0 ? (
-                      selectedInterview.panel_members.map(id => {
-                        const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
-                        return emp ? emp.name : `ID: ${id}`;
-                      }).join(', ')
-                    ) : 'Not assigned')}
+                    {selectedInterview.interviewer_name ||
+                      (selectedInterview.panel_members &&
+                        selectedInterview.panel_members.length > 0
+                        ? selectedInterview.panel_members
+                          .map((id) => {
+                            const emp = allEmployees.find(
+                              (e) => Number(e.id || e.user_id) === Number(id),
+                            );
+                            return emp ? emp.name : `ID: ${id}`;
+                          })
+                          .join(", ")
+                        : "Not assigned")}
                   </p>
                 </div>
               </div>
 
               {selectedInterview.location && (
                 <div className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Location / Link</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Location / Link
+                  </Label>
                   <div className="p-3 bg-slate-50 dark:bg-slate-900/50 rounded-xl border-2 border-[#000000] min-w-0 overflow-hidden">
                     <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] text-slate-800 dark:text-slate-200">
-                      {selectedInterview.location.startsWith('http') ? (
-                        <a href={selectedInterview.location} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400 underline break-all inline-block max-w-full">
+                      {selectedInterview.location.startsWith("http") ? (
+                        <a
+                          href={selectedInterview.location}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-blue-600 dark:text-blue-400 underline break-all inline-block max-w-full"
+                        >
                           {selectedInterview.location}
                         </a>
                       ) : (
-                        <span className="break-words [overflow-wrap:anywhere] [word-break:break-word]">{selectedInterview.location}</span>
+                        <span className="break-words [overflow-wrap:anywhere] [word-break:break-word]">
+                          {selectedInterview.location}
+                        </span>
                       )}
                     </p>
                   </div>
@@ -3604,7 +4571,9 @@ export default function HiringManagement() {
 
               {selectedInterview.notes && (
                 <div className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Notes</Label>
+                  <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Notes
+                  </Label>
                   <p className="text-sm bg-slate-50 dark:bg-slate-900/50 p-3 rounded-xl border-2 border-[#000000] whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] italic text-slate-800 dark:text-slate-200">
                     {selectedInterview.notes}
                   </p>
@@ -3627,7 +4596,9 @@ export default function HiringManagement() {
                     }}
                   >
                     <Plus className="h-4 w-4" />
-                    {feedback.length > 0 ? 'Add Another Feedback' : 'Submit Feedback'}
+                    {feedback.length > 0
+                      ? "Add Another Feedback"
+                      : "Submit Feedback"}
                   </Button>
                 </div>
 
@@ -3637,15 +4608,20 @@ export default function HiringManagement() {
                   </div>
                 ) : feedback.length === 0 ? (
                   <div className="text-center py-10 bg-slate-50 dark:bg-slate-900/20 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
-                    <p className="text-sm text-muted-foreground">No feedback submitted yet for this interview.</p>
+                    <p className="text-sm text-muted-foreground">
+                      No feedback submitted yet for this interview.
+                    </p>
                   </div>
                 ) : (
                   <div className="space-y-4 min-w-0">
                     {feedback.map((f) => (
-                      <Card key={f.feedback_id} className="overflow-hidden border-2 border-[#000000] min-w-0">
+                      <Card
+                        key={f.feedback_id}
+                        className="overflow-hidden border-2 border-[#000000] min-w-0"
+                      >
                         <div className="bg-slate-50 dark:bg-slate-800/50 px-4 py-2.5 flex items-center justify-between gap-3 border-b-2 border-[#000000] min-w-0">
                           <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
-                            By {f.interviewer_name || 'Interviewer'}
+                            By {f.interviewer_name || "Interviewer"}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
                             <Button
@@ -3659,13 +4635,13 @@ export default function HiringManagement() {
                                   const comm = f.communication_rating || 3;
                                   setFeedbackFormData({
                                     rating: (tech + comm) / 2,
-                                    feedback_summary: f.feedback_summary || '',
+                                    feedback_summary: f.feedback_summary || "",
                                     technical_rating: tech,
                                     communication_rating: comm,
-                                    strengths: f.strengths || '',
-                                    weaknesses: f.weaknesses || '',
+                                    strengths: f.strengths || "",
+                                    weaknesses: f.weaknesses || "",
                                     recommendation: f.recommendation,
-                                    comments: f.comments || '',
+                                    comments: f.comments || "",
                                   });
                                 }
                                 setIsFeedbackDialogOpen(true);
@@ -3677,7 +4653,9 @@ export default function HiringManagement() {
                               variant="ghost"
                               size="icon"
                               className="h-8 w-8 text-destructive hover:bg-red-50 dark:hover:bg-red-950/30"
-                              onClick={() => handleDeleteFeedback(f.feedback_id)}
+                              onClick={() =>
+                                handleDeleteFeedback(f.feedback_id)
+                              }
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
@@ -3687,7 +4665,9 @@ export default function HiringManagement() {
                           <div className="space-y-3 min-w-0">
                             {f.feedback_summary && (
                               <div className="bg-blue-50/50 dark:bg-blue-900/10 p-3 rounded-lg border-2 border-[#000000] min-w-0 overflow-hidden">
-                                <span className="text-[10px] uppercase font-bold text-blue-700 dark:text-blue-400 block mb-1">Feedback Summary</span>
+                                <span className="text-[10px] uppercase font-bold text-blue-700 dark:text-blue-400 block mb-1">
+                                  Feedback Summary
+                                </span>
                                 <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] whitespace-pre-wrap text-slate-800 dark:text-slate-200">
                                   {f.feedback_summary}
                                 </p>
@@ -3696,40 +4676,62 @@ export default function HiringManagement() {
 
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 min-w-0">
                               <div className="min-w-0">
-                                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Overall Rating</span>
+                                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                                  Overall Rating
+                                </span>
                                 <div className="flex items-center gap-1">
-                                  <span className="font-bold text-blue-600 text-sm">{f.rating}</span>
+                                  <span className="font-bold text-blue-600 text-sm">
+                                    {f.rating}
+                                  </span>
                                 </div>
                               </div>
                               <div className="min-w-0">
-                                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Recommendation</span>
-                                <Badge className={cn(
-                                  "capitalize text-xs font-semibold px-2.5 py-0.5 border shadow-sm",
-                                  f.recommendation === 'hire' ? 'bg-green-100 text-green-700 hover:bg-green-100 dark:bg-green-900/30 dark:text-green-400 border-green-200' :
-                                    f.recommendation === 'reject' ? 'bg-red-100 text-red-700 hover:bg-red-100 dark:bg-red-900/30 dark:text-red-400 border-red-200' :
-                                      'bg-yellow-100 text-yellow-700 hover:bg-yellow-100 dark:bg-yellow-900/30 dark:text-yellow-400 border-yellow-200'
-                                )}>
+                                <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                                  Recommendation
+                                </span>
+                                <Badge
+                                  className={cn(
+                                    "capitalize text-xs font-semibold px-2.5 py-0.5 border shadow-sm",
+                                    f.recommendation === "hire"
+                                      ? "bg-green-100 text-green-700 hover:bg-green-100 dark:bg-green-900/30 dark:text-green-400 border-green-200"
+                                      : f.recommendation === "reject"
+                                        ? "bg-red-100 text-red-700 hover:bg-red-100 dark:bg-red-900/30 dark:text-red-400 border-red-200"
+                                        : "bg-yellow-100 text-yellow-700 hover:bg-yellow-100 dark:bg-yellow-900/30 dark:text-yellow-400 border-yellow-200",
+                                  )}
+                                >
                                   {f.recommendation}
                                 </Badge>
                               </div>
-                              {f.technical_rating !== undefined && f.technical_rating !== null && (
-                                <div className="min-w-0">
-                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Technical</span>
-                                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{f.technical_rating}/5</span>
-                                </div>
-                              )}
-                              {f.communication_rating !== undefined && f.communication_rating !== null && (
-                                <div className="min-w-0">
-                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">Communication</span>
-                                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200">{f.communication_rating}/5</span>
-                                </div>
-                              )}
+                              {f.technical_rating !== undefined &&
+                                f.technical_rating !== null && (
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                                      Technical
+                                    </span>
+                                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                                      {f.technical_rating}/5
+                                    </span>
+                                  </div>
+                                )}
+                              {f.communication_rating !== undefined &&
+                                f.communication_rating !== null && (
+                                  <div className="min-w-0">
+                                    <span className="text-[10px] uppercase font-bold text-muted-foreground block mb-1">
+                                      Communication
+                                    </span>
+                                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                                      {f.communication_rating}/5
+                                    </span>
+                                  </div>
+                                )}
                             </div>
 
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
                               {f.strengths && (
                                 <div className="space-y-1 min-w-0 overflow-hidden">
-                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">Strengths</span>
+                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">
+                                    Strengths
+                                  </span>
                                   <p className="text-xs text-slate-600 dark:text-slate-400 break-words [overflow-wrap:anywhere] [word-break:break-word] whitespace-pre-wrap">
                                     {f.strengths}
                                   </p>
@@ -3737,7 +4739,9 @@ export default function HiringManagement() {
                               )}
                               {f.weaknesses && (
                                 <div className="space-y-1 min-w-0 overflow-hidden">
-                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">Areas for Improvement</span>
+                                  <span className="text-[10px] uppercase font-bold text-muted-foreground block">
+                                    Areas for Improvement
+                                  </span>
                                   <p className="text-xs text-slate-600 dark:text-slate-400 break-words [overflow-wrap:anywhere] [word-break:break-word] whitespace-pre-wrap">
                                     {f.weaknesses}
                                   </p>
@@ -3747,7 +4751,9 @@ export default function HiringManagement() {
 
                             {f.comments && (
                               <div className="space-y-1 min-w-0 overflow-hidden">
-                                <span className="text-[10px] uppercase font-bold text-muted-foreground block">Detailed Comments</span>
+                                <span className="text-[10px] uppercase font-bold text-muted-foreground block">
+                                  Detailed Comments
+                                </span>
                                 <p className="text-xs text-slate-600 dark:text-slate-400 italic break-words [overflow-wrap:anywhere] [word-break:break-word] whitespace-pre-wrap">
                                   "{f.comments}"
                                 </p>
@@ -3764,7 +4770,11 @@ export default function HiringManagement() {
           )}
 
           <DialogFooter className="shrink-0 border-t border-slate-200 dark:border-slate-800 p-4 flex sm:justify-end">
-            <Button variant="outline" onClick={() => setIsViewInterviewDialogOpen(false)} className="rounded-xl font-bold">
+            <Button
+              variant="outline"
+              onClick={() => setIsViewInterviewDialogOpen(false)}
+              className="rounded-xl font-bold"
+            >
               Close
             </Button>
           </DialogFooter>
@@ -3772,12 +4782,18 @@ export default function HiringManagement() {
       </Dialog>
 
       {/* Submit/Edit Feedback Dialog */}
-      <Dialog open={isFeedbackDialogOpen} onOpenChange={setIsFeedbackDialogOpen}>
+      <Dialog
+        open={isFeedbackDialogOpen}
+        onOpenChange={setIsFeedbackDialogOpen}
+      >
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto border-2 border-[#000000]">
           <DialogHeader>
-            <DialogTitle>{selectedFeedback ? 'Edit Feedback' : 'Submit Interview Feedback'}</DialogTitle>
+            <DialogTitle>
+              {selectedFeedback ? "Edit Feedback" : "Submit Interview Feedback"}
+            </DialogTitle>
             <DialogDescription>
-              Evaluate the candidate based on their performance in the interview.
+              Evaluate the candidate based on their performance in the
+              interview.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-6 py-4">
@@ -3810,7 +4826,7 @@ export default function HiringManagement() {
                     setFeedbackFormData({
                       ...feedbackFormData,
                       technical_rating: tech,
-                      rating: (tech + comm) / 2
+                      rating: (tech + comm) / 2,
                     });
                   }}
                   className="border-2 border-[#000000]"
@@ -3832,7 +4848,7 @@ export default function HiringManagement() {
                     setFeedbackFormData({
                       ...feedbackFormData,
                       communication_rating: comm,
-                      rating: (tech + comm) / 2
+                      rating: (tech + comm) / 2,
                     });
                   }}
                   className="border-2 border-[#000000]"
@@ -3845,7 +4861,12 @@ export default function HiringManagement() {
               <Input
                 id="f_summary"
                 value={feedbackFormData.feedback_summary}
-                onChange={(e) => setFeedbackFormData({ ...feedbackFormData, feedback_summary: e.target.value })}
+                onChange={(e) =>
+                  setFeedbackFormData({
+                    ...feedbackFormData,
+                    feedback_summary: e.target.value,
+                  })
+                }
                 placeholder="e.g. Cleared HR phone round"
                 className="border-2 border-[#000000]"
               />
@@ -3855,7 +4876,12 @@ export default function HiringManagement() {
               <Label htmlFor="f_recommendation">Final Recommendation *</Label>
               <Select
                 value={feedbackFormData.recommendation}
-                onValueChange={(value: any) => setFeedbackFormData({ ...feedbackFormData, recommendation: value })}
+                onValueChange={(value: any) =>
+                  setFeedbackFormData({
+                    ...feedbackFormData,
+                    recommendation: value,
+                  })
+                }
               >
                 <SelectTrigger className="border-2 border-[#000000]">
                   <SelectValue />
@@ -3874,18 +4900,30 @@ export default function HiringManagement() {
                 <Textarea
                   id="f_strengths"
                   value={feedbackFormData.strengths}
-                  onChange={(e) => setFeedbackFormData({ ...feedbackFormData, strengths: e.target.value })}
+                  onChange={(e) =>
+                    setFeedbackFormData({
+                      ...feedbackFormData,
+                      strengths: e.target.value,
+                    })
+                  }
                   placeholder="What did the candidate do well?"
                   rows={4}
                   className="border-2 border-[#000000]"
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="f_weaknesses">Weaknesses / Areas for Improvement</Label>
+                <Label htmlFor="f_weaknesses">
+                  Weaknesses / Areas for Improvement
+                </Label>
                 <Textarea
                   id="f_weaknesses"
                   value={feedbackFormData.weaknesses}
-                  onChange={(e) => setFeedbackFormData({ ...feedbackFormData, weaknesses: e.target.value })}
+                  onChange={(e) =>
+                    setFeedbackFormData({
+                      ...feedbackFormData,
+                      weaknesses: e.target.value,
+                    })
+                  }
                   placeholder="Where did the candidate fall short?"
                   rows={4}
                   className="border-2 border-[#000000]"
@@ -3898,7 +4936,12 @@ export default function HiringManagement() {
               <Textarea
                 id="f_comments"
                 value={feedbackFormData.comments}
-                onChange={(e) => setFeedbackFormData({ ...feedbackFormData, comments: e.target.value })}
+                onChange={(e) =>
+                  setFeedbackFormData({
+                    ...feedbackFormData,
+                    comments: e.target.value,
+                  })
+                }
                 placeholder="Overall impression and any other feedback..."
                 rows={3}
                 className="border-2 border-[#000000]"
@@ -3906,15 +4949,27 @@ export default function HiringManagement() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsFeedbackDialogOpen(false)}>Cancel</Button>
-            <Button onClick={selectedFeedback ? handleUpdateFeedback : handleCreateFeedback} disabled={isCreating || isUpdating}>
-              {isCreating || isUpdating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {selectedFeedback ? 'Update Feedback' : 'Submit Feedback'}
+            <Button
+              variant="outline"
+              onClick={() => setIsFeedbackDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={
+                selectedFeedback ? handleUpdateFeedback : handleCreateFeedback
+              }
+              disabled={isCreating || isUpdating}
+            >
+              {isCreating ||
+                (isUpdating && (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ))}
+              {selectedFeedback ? "Update Feedback" : "Submit Feedback"}
             </Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog >
-    </div >
+      </Dialog>
+    </div>
   );
 }
-

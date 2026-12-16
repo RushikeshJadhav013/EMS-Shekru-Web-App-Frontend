@@ -34,8 +34,6 @@ import {
   FileSpreadsheet,
   XCircle,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   FileText,
   ReceiptText,
   Building2,
@@ -158,32 +156,13 @@ export const normalizeToYMD = (rawDate: string | undefined | null): string | nul
   return null;
 };
 
-/**
- * Builds numbered page buttons with ellipses for large page counts.
- */
-export const getPaginationPageRange = (
-  totalPages: number,
-  currentPage: number
-): (number | '...')[] => {
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, index) => index + 1);
-  }
-  const safePage = Math.min(Math.max(1, currentPage), totalPages);
-  const pages: (number | '...')[] = [1];
-  if (safePage > 3) {
-    pages.push('...');
-  }
-  const start = Math.max(2, safePage - 1);
-  const end = Math.min(totalPages - 1, safePage + 1);
-  for (let i = start; i <= end; i++) {
-    pages.push(i);
-  }
-  if (safePage < totalPages - 2) {
-    pages.push('...');
-  }
-  pages.push(totalPages);
-  return pages;
-};
+import {
+  getPaginationPageRange,
+  ExpensePagination,
+  ExpenseApprovalHistoryPagination,
+} from '@/components/expenses/ExpensePagination';
+
+export { getPaginationPageRange };
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 const DELETED_EXPENSES_KEY = 'staffly_deleted_expenses_ids';
@@ -770,9 +749,14 @@ export default function ExpensesPage() {
   const [appliedCustomFromDate, setAppliedCustomFromDate] = useState<string>('');
   const [appliedCustomToDate, setAppliedCustomToDate] = useState<string>('');
 
-  // Admin Expense List Pagination
+  // Admin Expense List Pagination (default 10 records per page)
   const [currentPage, setCurrentPage] = useState(1);
-  const itemsPerPage = 10;
+  const [itemsPerPage, setItemsPerPage] = useState(10);
+
+  const handleItemsPerPageChange = (nextItemsPerPage: number) => {
+    setItemsPerPage(nextItemsPerPage);
+    setCurrentPage(1);
+  };
 
   // Reset pagination to page 1 whenever search or filter criteria change
   useEffect(() => {
@@ -814,7 +798,12 @@ export default function ExpensesPage() {
   // Pending Approval Requests Pagination & Sub-Tab
   const [approvalSubTab, setApprovalSubTab] = useState<'pending' | 'decisions'>('pending');
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
-  const pendingItemsPerPage = 5;
+  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+
+  const handlePendingItemsPerPageChange = (nextItemsPerPage: number) => {
+    setPendingItemsPerPage(nextItemsPerPage);
+    setPendingCurrentPage(1);
+  };
 
   const pendingApprovalRequests = expenses.filter(
     (item) => item.status === 'Pending'
@@ -825,10 +814,6 @@ export default function ExpensesPage() {
   const paginatedPendingRequests = pendingApprovalRequests.slice(
     pendingStartIndex,
     pendingStartIndex + pendingItemsPerPage
-  );
-  const pendingVisiblePages = useMemo<(number | '...')[]>(
-    () => getPaginationPageRange(pendingTotalPages, safePendingPage),
-    [pendingTotalPages, safePendingPage]
   );
 
   // Reset Pending Requests pagination to page 1 when available pending count changes (approve, reject, delete, sync)
@@ -847,7 +832,12 @@ export default function ExpensesPage() {
   const [historyDurationFilter, setHistoryDurationFilter] = useState<string>('All History');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<string>('All Status');
   const [recentDecisionsCurrentPage, setRecentDecisionsCurrentPage] = useState(1);
-  const recentDecisionsItemsPerPage = 5;
+  const [recentDecisionsItemsPerPage, setRecentDecisionsItemsPerPage] = useState(10);
+
+  const handleRecentDecisionsItemsPerPageChange = (nextItemsPerPage: number) => {
+    setRecentDecisionsItemsPerPage(nextItemsPerPage);
+    setRecentDecisionsCurrentPage(1);
+  };
 
   const filteredHistoryExpenses = useMemo(() => {
     const seenKeys = new Set<string>();
@@ -904,26 +894,6 @@ export default function ExpensesPage() {
     recentDecisionsStartIndex,
     recentDecisionsStartIndex + recentDecisionsItemsPerPage
   );
-
-  const recentDecisionsVisiblePages = useMemo<(number | '...')[]>(() => {
-    if (recentDecisionsTotalPages <= 7) {
-      return Array.from({ length: recentDecisionsTotalPages }, (_, index) => index + 1);
-    }
-    const pages: (number | '...')[] = [1];
-    if (safeRecentDecisionsPage > 3) {
-      pages.push('...');
-    }
-    const start = Math.max(2, safeRecentDecisionsPage - 1);
-    const end = Math.min(recentDecisionsTotalPages - 1, safeRecentDecisionsPage + 1);
-    for (let i = start; i <= end; i++) {
-      pages.push(i);
-    }
-    if (safeRecentDecisionsPage < recentDecisionsTotalPages - 2) {
-      pages.push('...');
-    }
-    pages.push(recentDecisionsTotalPages);
-    return pages;
-  }, [recentDecisionsTotalPages, safeRecentDecisionsPage]);
 
   // Reset Recent Decisions pagination to page 1 when underlying records or filters change
   useEffect(() => {
@@ -1303,7 +1273,8 @@ export default function ExpensesPage() {
 
   // Admin Expense List Derived Pagination
   const totalPages = Math.ceil(filteredExpenses.length / itemsPerPage) || 1;
-  const startIndex = (currentPage - 1) * itemsPerPage;
+  const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safeCurrentPage - 1) * itemsPerPage;
   const paginatedExpenses = filteredExpenses.slice(startIndex, startIndex + itemsPerPage);
 
   // Auto-adjust page if current page exceeds total pages
@@ -2090,56 +2061,15 @@ export default function ExpensesPage() {
           </div>
 
           {/* Pagination for Admin Expense List */}
-          {filteredExpenses.length > 0 && (
-            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-2 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-              <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                Showing {filteredExpenses.length === 0 ? 0 : startIndex + 1}–{Math.min(startIndex + itemsPerPage, filteredExpenses.length)} of {filteredExpenses.length} expenses
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((prev) => Math.max(prev - 1, 1))}
-                  disabled={currentPage === 1}
-                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  Previous
-                </Button>
-
-                <div className="flex items-center gap-1">
-                  {Array.from({ length: totalPages }, (_, index) => index + 1).map((page) => {
-                    const isSelected = currentPage === page;
-                    return (
-                      <button
-                        key={page}
-                        type="button"
-                        onClick={() => setCurrentPage(page)}
-                        style={isSelected ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                        className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${isSelected
-                          ? 'bg-[#2563EB] text-white shadow-sm'
-                          : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                          }`}
-                      >
-                        {page}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setCurrentPage((prev) => Math.min(prev + 1, totalPages))}
-                  disabled={currentPage === totalPages}
-                  className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                >
-                  Next
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          )}
+          <ExpensePagination
+            currentPage={safeCurrentPage}
+            totalItems={filteredExpenses.length}
+            itemsPerPage={itemsPerPage}
+            onPageChange={setCurrentPage}
+            onItemsPerPageChange={handleItemsPerPageChange}
+            entriesLabel="expenses"
+            keyPrefix="admin-expenses"
+          />
         </div>
       )}
 
@@ -2251,11 +2181,11 @@ export default function ExpensesPage() {
                               const docStatus = docLoadStatusByExpenseId[request.id];
                               const validLocalName =
                                 !isBackendRecord &&
-                                request.receiptName &&
-                                !isDummyExpenseDocumentName(
-                                  request.receiptName,
-                                  (request as any).invoiceNumber
-                                )
+                                  request.receiptName &&
+                                  !isDummyExpenseDocumentName(
+                                    request.receiptName,
+                                    (request as any).invoiceNumber
+                                  )
                                   ? request.receiptName
                                   : undefined;
                               const displayDocName = validBackendDoc?.document_name || validLocalName;
@@ -2368,63 +2298,15 @@ export default function ExpensesPage() {
                 )}
               </div>
 
-              {/* Pagination for Pending Approval Requests (5 records per page, matching Recent Decisions UI) */}
-              {pendingApprovalRequests.length > 0 && (
-                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                    Showing {pendingStartIndex + 1} to {Math.min(pendingStartIndex + pendingItemsPerPage, pendingApprovalRequests.length)} of {pendingApprovalRequests.length} {pendingApprovalRequests.length === 1 ? 'entry' : 'entries'}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPendingCurrentPage((prev) => Math.max(prev - 1, 1))}
-                      disabled={safePendingPage === 1}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Previous
-                    </Button>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      {pendingVisiblePages.map((page, index) =>
-                        page === '...' ? (
-                          <span
-                            key={`pending-ellipsis-${index}`}
-                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
-                          >
-                            ...
-                          </span>
-                        ) : (
-                          <button
-                            key={page}
-                            type="button"
-                            onClick={() => setPendingCurrentPage(page)}
-                            style={safePendingPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safePendingPage === page
-                              ? 'bg-[#2563EB] text-white shadow-sm'
-                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                              }`}
-                          >
-                            {page}
-                          </button>
-                        )
-                      )}
-                    </div>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPendingCurrentPage((prev) => Math.min(prev + 1, pendingTotalPages))}
-                      disabled={safePendingPage === pendingTotalPages}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      Next
-                      <ChevronRight className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+              {/* Pagination for Pending Approval Requests (matches Recent Decisions UI) */}
+              <ExpenseApprovalHistoryPagination
+                currentPage={safePendingPage}
+                totalItems={pendingApprovalRequests.length}
+                itemsPerPage={pendingItemsPerPage}
+                onPageChange={setPendingCurrentPage}
+                onItemsPerPageChange={handlePendingItemsPerPageChange}
+                keyPrefix="admin-pending-requests"
+              />
             </>
           )}
 
@@ -2509,62 +2391,14 @@ export default function ExpensesPage() {
                 )}
               </div>
 
-              {filteredHistoryExpenses.length > 0 && (
-                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                    Showing {recentDecisionsStartIndex + 1}–{Math.min(recentDecisionsStartIndex + recentDecisionsItemsPerPage, filteredHistoryExpenses.length)} of {filteredHistoryExpenses.length} {filteredHistoryExpenses.length === 1 ? 'record' : 'records'}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setRecentDecisionsCurrentPage((prev) => Math.max(prev - 1, 1))}
-                      disabled={safeRecentDecisionsPage === 1}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Previous
-                    </Button>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      {recentDecisionsVisiblePages.map((page, index) =>
-                        page === '...' ? (
-                          <span
-                            key={`ellipsis-${index}`}
-                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
-                          >
-                            ...
-                          </span>
-                        ) : (
-                          <button
-                            key={page}
-                            type="button"
-                            onClick={() => setRecentDecisionsCurrentPage(page)}
-                            style={safeRecentDecisionsPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safeRecentDecisionsPage === page
-                              ? 'bg-[#2563EB] text-white shadow-sm'
-                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                              }`}
-                          >
-                            {page}
-                          </button>
-                        )
-                      )}
-                    </div>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setRecentDecisionsCurrentPage((prev) => Math.min(prev + 1, recentDecisionsTotalPages))}
-                      disabled={safeRecentDecisionsPage === recentDecisionsTotalPages}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      Next
-                      <ChevronRight className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <ExpenseApprovalHistoryPagination
+                currentPage={safeRecentDecisionsPage}
+                totalItems={filteredHistoryExpenses.length}
+                itemsPerPage={recentDecisionsItemsPerPage}
+                onPageChange={setRecentDecisionsCurrentPage}
+                onItemsPerPageChange={handleRecentDecisionsItemsPerPageChange}
+                keyPrefix="admin-approval-history"
+              />
             </div>
           )}
         </div>
@@ -2668,13 +2502,12 @@ export default function ExpensesPage() {
               <div className="flex items-center justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Status</span>
                 <span
-                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${
-                    viewExpense.status === 'Approved'
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${viewExpense.status === 'Approved'
                       ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                       : viewExpense.status === 'Rejected'
                         ? 'bg-rose-100 text-rose-800 border border-rose-300'
                         : 'bg-amber-100 text-amber-800 border border-amber-300'
-                  }`}
+                    }`}
                 >
                   {viewExpense.status}
                 </span>
@@ -2693,9 +2526,8 @@ export default function ExpensesPage() {
                         handleOpenDocument(viewExpense);
                       }
                     }}
-                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${
-                      isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
-                    }`}
+                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
+                      }`}
                     title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
                   >
                     {openingDocId === viewExpense.id ? (
