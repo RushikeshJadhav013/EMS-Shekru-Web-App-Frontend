@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { isSameDay } from 'date-fns';
 import { apiService } from '@/lib/api';
 import { useAuth } from './AuthContext';
+import { findMatchingHoliday } from '@/utils/attendanceDateRestriction';
 
 export interface Holiday {
   id?: number;
@@ -184,27 +185,13 @@ export const HolidayProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [holidays, user?.role, fetchHolidays]);
 
-  const isHoliday = (date: Date): boolean => {
-    return holidays.some(h => {
-      if (isSameDay(h.date, date)) return true;
-      // Recurring holidays match any year on the same month+day
-      if (h.is_recurring) {
-        return h.date.getMonth() === date.getMonth() && h.date.getDate() === date.getDate();
-      }
-      return false;
-    });
-  };
+  const isHoliday = useCallback((date: Date): boolean => {
+    return Boolean(findMatchingHoliday(holidays, date));
+  }, [holidays]);
 
-  const getHolidayName = (date: Date): string | undefined => {
-    const holiday = holidays.find(h => {
-      if (isSameDay(h.date, date)) return true;
-      if (h.is_recurring) {
-        return h.date.getMonth() === date.getMonth() && h.date.getDate() === date.getDate();
-      }
-      return false;
-    });
-    return holiday?.name;
-  };
+  const getHolidayName = useCallback((date: Date): string | undefined => {
+    return findMatchingHoliday(holidays, date)?.name;
+  }, [holidays]);
 
   const refreshHolidays = useCallback(async () => {
     await fetchHolidays();

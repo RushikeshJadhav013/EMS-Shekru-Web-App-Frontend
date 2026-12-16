@@ -20,12 +20,21 @@ import {
 } from "@/components/ui/dialog";
 import { apiService } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useDesktopNotification } from '@/hooks/useDesktopNotification';
 
 export default function SettingsPage() {
   const { colorTheme, setColorTheme, themeMode, setThemeMode, resetToDefault } = useTheme();
   const { t, language, setLanguage } = useLanguage();
   const { user } = useAuth();
   const { toast } = useToast();
+  const {
+    supported: desktopSupported,
+    permission: desktopPermission,
+    desktopEnabled,
+    setDesktopEnabled,
+    requestPermission: requestDesktopPermission,
+    sendDesktopNotification,
+  } = useDesktopNotification();
 
   const handleResetToDefault = () => {
     resetToDefault();
@@ -134,6 +143,74 @@ export default function SettingsPage() {
         ? 'You will receive push notifications on this device'
         : 'You will not receive push notifications',
     });
+  };
+
+  const handleDesktopNotificationToggle = async (checked: boolean) => {
+    const result = await setDesktopEnabled(checked);
+    if (!checked) {
+      toast({
+        title: 'Desktop Notifications Disabled',
+        description: 'Native laptop notifications are turned off. In-app alerts remain active.',
+      });
+      return;
+    }
+
+    if (result.permission === 'granted') {
+      toast({
+        title: 'Desktop Notifications Enabled',
+        description: 'You will receive native alerts even when Staffly is minimized or in the background.',
+      });
+    } else if (result.permission === 'denied') {
+      toast({
+        title: 'Browser Permission Blocked',
+        description: 'Desktop notifications are enabled in Staffly, but blocked in your browser settings. Please allow notifications for this site.',
+        variant: 'destructive',
+      });
+    } else if (result.permission === 'unsupported') {
+      toast({
+        title: 'Not Supported',
+        description: 'Your current browser does not support native desktop notifications.',
+        variant: 'destructive',
+      });
+    } else {
+      toast({
+        title: 'Permission Needed',
+        description: 'Please allow notifications when prompted by your browser.',
+      });
+    }
+  };
+
+  const handleTestDesktopNotification = async () => {
+    if (desktopPermission !== 'granted') {
+      const perm = await requestDesktopPermission({ force: true });
+      if (perm !== 'granted') {
+        toast({
+          title: 'Permission Required',
+          description: 'Please allow browser notification permission first.',
+          variant: 'destructive',
+        });
+        return;
+      }
+    }
+
+    const shown = await sendDesktopNotification('Staffly Desktop Notifications Active', {
+      body: 'Alerts will appear here even when your browser is minimized or you are in another app.',
+      url: window.location.pathname,
+      force: true,
+    });
+
+    if (shown) {
+      toast({
+        title: 'Test Notification Sent',
+        description: 'Check your laptop notification center / corner banner.',
+      });
+    } else {
+      toast({
+        title: 'Unable to Display Notification',
+        description: 'Please verify your browser and OS notification settings.',
+        variant: 'destructive',
+      });
+    }
   };
 
   // Handle 2FA toggle
@@ -899,6 +976,84 @@ export default function SettingsPage() {
                   className="shrink-0"
                   checked={pushNotifications}
                   onCheckedChange={handlePushNotificationToggle}
+                />
+              </div>
+
+              <div className="flex items-start justify-between gap-4 p-4 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 transition-colors">
+                <div className="flex items-start gap-3.5 flex-1 min-w-0">
+                  <div className="h-10 w-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0 mt-0.5">
+                    <Monitor className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1.5 flex-1 min-w-0">
+                    <Label htmlFor="desktop-notifications" className="text-base font-semibold text-foreground cursor-pointer">
+                      Desktop Notifications
+                    </Label>
+                    <p className="text-sm text-muted-foreground">
+                      Show native laptop alerts when Staffly is minimized, in a background tab, or while using another app
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium pt-0.5">
+                      <span className="text-primary">
+                        Status: {desktopEnabled ? 'Enabled ✓' : 'Disabled ✗'}
+                      </span>
+                      <span className="text-muted-foreground">•</span>
+                      <span
+                        className={
+                          !desktopSupported || desktopPermission === 'denied'
+                            ? 'text-destructive'
+                            : desktopPermission === 'granted'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                        }
+                      >
+                        Browser Permission:{' '}
+                        {!desktopSupported
+                          ? 'Unsupported'
+                          : desktopPermission === 'granted'
+                            ? 'Allowed'
+                            : desktopPermission === 'denied'
+                              ? 'Blocked in browser'
+                              : 'Not requested'}
+                      </span>
+                    </div>
+                    {desktopEnabled && desktopSupported && desktopPermission === 'denied' && (
+                      <p className="text-xs text-destructive/90 pt-0.5">
+                        Notifications are blocked in your browser. Click the site settings icon in the address bar and allow Notifications.
+                      </p>
+                    )}
+                    {desktopEnabled && desktopSupported && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        {desktopPermission === 'default' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={() => handleDesktopNotificationToggle(true)}
+                          >
+                            Allow Browser Permission
+                          </Button>
+                        )}
+                        {desktopPermission === 'granted' && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            onClick={handleTestDesktopNotification}
+                          >
+                            Send Test Notification
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <Switch
+                  id="desktop-notifications"
+                  className="shrink-0 mt-1"
+                  disabled={!desktopSupported}
+                  checked={desktopSupported && desktopEnabled}
+                  onCheckedChange={handleDesktopNotificationToggle}
                 />
               </div>
             </CardContent>

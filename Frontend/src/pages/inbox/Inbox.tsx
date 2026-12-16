@@ -9,7 +9,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications, Notification } from '@/contexts/NotificationContext';
-import { getChatNavigationUrl, getAttendanceNavigationUrl, getRoleBasePath } from '@/utils/navigation';
+import { getNotificationNavigationTarget } from '@/utils/navigation';
 import {
   Inbox as InboxIcon,
   Archive,
@@ -66,29 +66,8 @@ export default function Inbox() {
   };
 
   const handleAction = (notification: Notification) => {
-    const rawRole = (user?.role || 'employee').toLowerCase();
-    const userRole = rawRole === 'teamlead' ? 'team_lead' : rawRole;
-    const roleBase = getRoleBasePath(userRole);
-    if (notification.type === 'leave' && notification.metadata?.leaveId) {
-      navigate(`${roleBase}/leaves?tab=approvals&leaveId=${notification.metadata.leaveId}`);
-    } else if (notification.type === 'task' && notification.metadata?.taskId) {
-      navigate(`${roleBase}/tasks?taskId=${notification.metadata.taskId}`);
-    } else if (notification.type === 'shift' && notification.actionUrl) {
-      navigate(notification.actionUrl);
-    } else if (notification.type === 'wfh') {
-      const wfhId = notification.metadata?.wfhId || (notification as any).wfh_id || (notification as any).wfhId;
-      const targetUrl = getAttendanceNavigationUrl(userRole, 'wfh_requests', wfhId ? { wfhId } : undefined);
-      navigate(targetUrl);
-    } else if (notification.type === 'chat') {
-      const chatId = notification.metadata?.chatId || (notification as any).chat_id || (notification as any).chatId;
-      const senderId = notification.metadata?.senderId || (notification as any).sender_id || (notification as any).senderId;
-      const { url, state } = getChatNavigationUrl(userRole, chatId, senderId);
-      navigate(url, { state });
-    } else if (notification.type === 'meeting') {
-      navigate('/meetings');
-    } else if (notification.actionUrl) {
-      navigate(notification.actionUrl);
-    }
+    const { url, state } = getNotificationNavigationTarget(notification, user?.role);
+    navigate(url, state ? { state } : undefined);
   };
 
   const getTypeIcon = (type: string) => {

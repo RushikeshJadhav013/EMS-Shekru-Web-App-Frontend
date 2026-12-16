@@ -1,3 +1,10 @@
+import {
+  getAttendanceRestrictionStatus,
+  HolidayLike,
+  isISTWeekend,
+  WEEKEND_RESTRICTION_MESSAGE,
+} from "@/utils/attendanceDateRestriction";
+
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "https://api-testing.staffly.space";
 
@@ -2048,7 +2055,30 @@ class ApiService {
     return this.request("/attendance/summary");
   }
 
+  private async assertAttendanceDateAllowed(): Promise<void> {
+    const now = new Date();
+    if (isISTWeekend(now)) {
+      throw new Error(WEEKEND_RESTRICTION_MESSAGE);
+    }
+
+    let holidays: HolidayLike[] = [];
+    try {
+      holidays = await this.getHolidays();
+    } catch {
+      holidays = [];
+    }
+
+    const restriction = getAttendanceRestrictionStatus(
+      Array.isArray(holidays) ? holidays : [],
+      now,
+    );
+    if (restriction.isRestricted) {
+      throw new Error(restriction.message);
+    }
+  }
+
   async checkIn(data: any) {
+    await this.assertAttendanceDateAllowed();
     if (data instanceof FormData) {
       return this.request("/attendance/check-in", {
         method: "POST",
@@ -2062,6 +2092,7 @@ class ApiService {
   }
 
   async checkOut(data: any) {
+    await this.assertAttendanceDateAllowed();
     if (data instanceof FormData) {
       return this.request("/attendance/check-out", {
         method: "POST",

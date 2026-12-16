@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "react-router-dom";
@@ -102,6 +102,15 @@ import {
   nowIST,
 } from "@/utils/timezone";
 import { apiService, API_BASE_URL } from "@/lib/api";
+import {
+  isSupportedTaskImageFile,
+  MAX_TASK_IMAGE_SIZE_BYTES,
+  revokeTaskImages,
+  TaskDetailsImagesSection,
+  TaskImagePreviewDialog,
+  TaskImageUploadSection,
+  TemporaryTaskImage,
+} from "@/components/tasks/TaskImageAttachments";
 
 const ROLE_ORDER: UserRole[] = [
   "admin",
@@ -553,6 +562,14 @@ const TaskManagement: React.FC = () => {
   const [isOverdueFilterActive, setIsOverdueFilterActive] = useState(false);
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [createTaskImages, setCreateTaskImages] = useState<TemporaryTaskImage[]>([]);
+  const [createTaskImageError, setCreateTaskImageError] = useState<string | null>(null);
+  const [sessionTaskAttachments, setSessionTaskAttachments] = useState<
+    Record<string, TemporaryTaskImage[]>
+  >({});
+  const [previewTaskImage, setPreviewTaskImage] = useState<TemporaryTaskImage | null>(null);
+  const createTaskImagesRef = useRef<TemporaryTaskImage[]>([]);
+  const sessionTaskAttachmentsRef = useRef<Record<string, TemporaryTaskImage[]>>({});
   const [selectedTask, setSelectedTask] = useState<TaskWithPassMeta | null>(
     null,
   );
@@ -777,6 +794,131 @@ const TaskManagement: React.FC = () => {
         setIsLoadingSelectedProjectTasks(false);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    createTaskImagesRef.current = createTaskImages;
+  }, [createTaskImages]);
+
+  useEffect(() => {
+    sessionTaskAttachmentsRef.current = sessionTaskAttachments;
+  }, [sessionTaskAttachments]);
+
+  useEffect(() => {
+    return () => {
+      revokeTaskImages(createTaskImagesRef.current);
+      Object.values(sessionTaskAttachmentsRef.current).forEach((imgs) =>
+        revokeTaskImages(imgs),
+      );
+    };
+  }, []);
+
+  const clearCreateTaskImages = useCallback(() => {
+    setCreateTaskImages((prev) => {
+      revokeTaskImages(prev);
+      return [];
+    });
+    setCreateTaskImageError(null);
+    setPreviewTaskImage((prevPreview) => {
+      if (!prevPreview) return null;
+      const isCreatePreview = createTaskImagesRef.current.some(
+        (img) => img.id === prevPreview.id,
+      );
+      return isCreatePreview ? null : prevPreview;
+    });
+  }, []);
+
+  const handleCreateDialogOpenChange = useCallback(
+    (open: boolean) => {
+      setIsCreateDialogOpen(open);
+      if (!open) {
+        clearCreateTaskImages();
+      }
+    },
+    [clearCreateTaskImages],
+  );
+
+  const handleAddCreateTaskImages = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const filesArray = Array.from(incomingFiles);
+      if (filesArray.length === 0) return;
+
+      const errors: string[] = [];
+      const accepted: TemporaryTaskImage[] = [];
+
+      filesArray.forEach((file) => {
+        if (!isSupportedTaskImageFile(file)) {
+          errors.push(
+            `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`,
+          );
+          return;
+        }
+        if (file.size <= 0) {
+          errors.push(`"${file.name}" is empty and cannot be attached.`);
+          return;
+        }
+        if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
+          errors.push(`"${file.name}" exceeds the 5 MB limit.`);
+          return;
+        }
+        const isDuplicate =
+          createTaskImagesRef.current.some(
+            (existing) =>
+              existing.name === file.name &&
+              existing.size === file.size &&
+              existing.file.lastModified === file.lastModified,
+          ) ||
+          accepted.some(
+            (pending) =>
+              pending.name === file.name &&
+              pending.size === file.size &&
+              pending.file.lastModified === file.lastModified,
+          );
+        if (isDuplicate) {
+          errors.push(`"${file.name}" is already selected.`);
+          return;
+        }
+
+        accepted.push({
+          id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          name: file.name,
+          size: file.size,
+        });
+      });
+
+      if (accepted.length > 0) {
+        setCreateTaskImages((prev) => [...prev, ...accepted]);
+      }
+
+      if (errors.length > 0) {
+        const errorText = errors.join(" ");
+        setCreateTaskImageError(errorText);
+        toast({
+          title: "Image Upload Validation",
+          description: errorText,
+          variant: "destructive",
+        });
+      } else {
+        setCreateTaskImageError(null);
+      }
+    },
+    [toast],
+  );
+
+  const handleRemoveCreateTaskImage = useCallback((imageId: string) => {
+    setCreateTaskImages((prev) => {
+      const target = prev.find((img) => img.id === imageId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((img) => img.id !== imageId);
+    });
+    setPreviewTaskImage((prevPreview) =>
+      prevPreview?.id === imageId ? null : prevPreview,
+    );
+    setCreateTaskImageError(null);
   }, []);
 
   const isCreateDisabled =
@@ -2458,6 +2600,24 @@ const TaskManagement: React.FC = () => {
       // Add all newly created tasks to local state
       setTasks((prev) => [...convertedTasks, ...prev]);
 
+      // Keep temporary in-memory attachments for newly created tasks in this session only
+      // (never stored in backend DB, localStorage, or sessionStorage)
+      if (createTaskImages.length > 0 && convertedTasks.length > 0) {
+        setSessionTaskAttachments((prev) => {
+          const next = { ...prev };
+          convertedTasks.forEach((createdTask) => {
+            next[createdTask.id] = createTaskImages.map((img, idx) => ({
+              id: `session-img-${createdTask.id}-${idx}-${Date.now()}`,
+              file: img.file,
+              previewUrl: URL.createObjectURL(img.file),
+              name: img.name,
+              size: img.size,
+            }));
+          });
+          return next;
+        });
+      }
+
       // Also update project tasks if they belong to a project and that project is already loaded/expanded
       convertedTasks.forEach(task => {
         if (task.projectId) {
@@ -2512,7 +2672,7 @@ const TaskManagement: React.FC = () => {
         description: `Successfully created ${convertedTasks.length} task(s).`,
       });
 
-      setIsCreateDialogOpen(false);
+      handleCreateDialogOpenChange(false);
       setNewTask({
         title: "",
         description: "",
@@ -3871,7 +4031,7 @@ const TaskManagement: React.FC = () => {
             {canAssignTasks() && (
               <Dialog
                 open={isCreateDialogOpen}
-                onOpenChange={setIsCreateDialogOpen}
+                onOpenChange={handleCreateDialogOpenChange}
               >
                 <DialogTrigger asChild>
                   <Button className="h-9 px-6 rounded-full font-bold gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-md text-white transition-all" style={{ fontSize: "14px" }}>
@@ -3879,7 +4039,7 @@ const TaskManagement: React.FC = () => {
                     Create Task
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto p-0 gap-0 rounded-2xl border-2 shadow-2xl bg-white dark:bg-slate-950">
+                <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto overflow-x-hidden p-0 gap-0 rounded-2xl border-2 shadow-2xl bg-white dark:bg-slate-950">
                   {/* Dialog Top Header */}
                   <div className="p-6 pb-0 bg-[#F8F4FF] dark:bg-slate-900 relative rounded-t-2xl">
                     <div className="flex items-center gap-3">
@@ -4378,12 +4538,21 @@ const TaskManagement: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Attachments / Upload Images (Frontend Memory Only) */}
+                    <TaskImageUploadSection
+                      images={createTaskImages}
+                      onAddFiles={handleAddCreateTaskImages}
+                      onRemoveImage={handleRemoveCreateTaskImage}
+                      onPreviewImage={setPreviewTaskImage}
+                      errorMessage={createTaskImageError}
+                    />
+
                     {/* Footer Buttons */}
                     <div className="flex justify-end gap-3 pt-6 border-t mt-6">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => setIsCreateDialogOpen(false)}
+                        onClick={() => handleCreateDialogOpenChange(false)}
                         className="h-11 px-6 border-2 rounded-xl hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all font-semibold"
                       >
                         Cancel
@@ -5882,7 +6051,11 @@ const TaskManagement: React.FC = () => {
                 )}
               </CardContent>
             </Card>
-          </div >
+            <TaskImagePreviewDialog
+        image={previewTaskImage}
+        onClose={() => setPreviewTaskImage(null)}
+      />
+    </div >
         </TabsContent >
       </Tabs >
 
@@ -6676,6 +6849,11 @@ const TaskManagement: React.FC = () => {
                         </div>
                       )}
                     </div>
+
+                    <TaskDetailsImagesSection
+                      images={sessionTaskAttachments[selectedTask.id] || []}
+                      onPreviewImage={setPreviewTaskImage}
+                    />
 
                     {selectedTask.tags && selectedTask.tags.length > 0 && (
                       <div className="p-4 rounded-lg bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 border-2 border-[#000000] min-w-0 overflow-hidden">
@@ -7763,6 +7941,10 @@ const TaskManagement: React.FC = () => {
 
 
 
+      <TaskImagePreviewDialog
+        image={previewTaskImage}
+        onClose={() => setPreviewTaskImage(null)}
+      />
     </div >
   );
 };

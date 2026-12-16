@@ -374,6 +374,8 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [historyPage, setHistoryPage] = useState(1);
+  const historyItemsPerPage = 5;
 
   // Details Modal
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeBalanceRow | null>(null);
@@ -825,8 +827,20 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
     );
   }, [selectedEmployee, employeeBalanceRows]);
 
+  const historyTransactions = useMemo(
+    () => activeSelectedEmployee?.transactions ?? [],
+    [activeSelectedEmployee?.transactions],
+  );
+  const historyTotalPages = Math.max(1, Math.ceil(historyTransactions.length / historyItemsPerPage));
+  const safeHistoryPage = Math.min(historyPage, historyTotalPages);
+  const paginatedHistoryTransactions = useMemo(() => {
+    const start = (safeHistoryPage - 1) * historyItemsPerPage;
+    return historyTransactions.slice(start, start + historyItemsPerPage);
+  }, [historyTransactions, safeHistoryPage, historyItemsPerPage]);
+
   const handleViewDetails = async (row: EmployeeBalanceRow) => {
     setSelectedEmployee(row);
+    setHistoryPage(1);
     setIsDetailsModalOpen(true);
     setIsLoadingEmployeeHistory(true);
 
@@ -960,14 +974,14 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
 
       {/* Main Directory & Leave Balance Card */}
       <Card className="border-2 border-black dark:border-gray-700 rounded-2xl shadow-lg bg-white dark:bg-gray-900 overflow-hidden">
-        <CardHeader className="border-b border-gray-200 dark:border-gray-800 bg-gray-50/60 dark:bg-gray-900/50 p-6">
+        <CardHeader className="border-b-2 border-black dark:border-gray-700 bg-[#bae6fd] dark:bg-sky-950/60 text-slate-900 dark:text-white p-6">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="min-w-0">
-              <CardTitle className="text-xl font-black text-black dark:text-white flex items-center gap-2">
-                <Calendar className="h-5 w-5 text-indigo-600 shrink-0" />
+              <CardTitle className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <Calendar className="h-5 w-5 text-indigo-700 dark:text-indigo-400 shrink-0" />
                 <span>Leave Balance &amp; History</span>
               </CardTitle>
-              <CardDescription className="text-sm font-medium text-muted-foreground mt-1">
+              <CardDescription className="text-sm font-semibold text-slate-700 dark:text-slate-300 mt-1">
                 Employee-wise leave allocation, approved usage, remaining balance, and detailed leave history.
               </CardDescription>
             </div>
@@ -978,7 +992,7 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
                 size="sm"
                 onClick={() => fetchData(true)}
                 disabled={isLoading || isRefreshing}
-                className="border-2 border-black rounded-xl font-bold h-10 px-4"
+                className="border-2 border-black rounded-xl font-bold h-10 px-4 bg-white hover:bg-slate-100 text-black dark:bg-gray-900 dark:text-white dark:hover:bg-gray-800"
               >
                 <RefreshCw
                   className={`h-4 w-4 mr-1.5 ${isRefreshing ? "animate-spin" : ""}`}
@@ -1206,19 +1220,19 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
         <DialogContent className="!flex flex-col w-[calc(100vw-2rem)] max-w-4xl max-h-[90vh] overflow-hidden border-2 border-black rounded-2xl p-0 bg-white dark:bg-gray-900">
           {activeSelectedEmployee && (
             <>
-              <DialogHeader className="p-6 !pr-14 border-b border-gray-200 dark:border-gray-800 bg-gradient-to-r from-indigo-50 via-white to-purple-50 dark:from-gray-900 dark:to-gray-800 w-full min-w-0 shrink-0">
+              <DialogHeader className="p-6 !pr-14 !bg-[#bae6fd] dark:!bg-sky-950/60 !text-slate-900 dark:!text-white !border-b-2 !border-[#858282] w-full min-w-0 shrink-0">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 w-full min-w-0">
                   <div className="min-w-0 flex-1">
-                    <DialogTitle className="text-xl font-black text-black dark:text-white flex items-center gap-2 flex-wrap">
+                    <DialogTitle className="text-xl font-black text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
                       <span className="break-words [overflow-wrap:anywhere] min-w-0">
                         {activeSelectedEmployee.name}
                       </span>
-                      <Badge variant="outline" className="border-black font-bold shrink-0">
+                      <Badge variant="outline" className="border-black bg-white/80 text-black font-bold shrink-0">
                         {activeSelectedEmployee.employeeId}
                       </Badge>
                       {renderEmployeeStatusBadge(activeSelectedEmployee.statusCategory)}
                     </DialogTitle>
-                    <DialogDescription className="text-sm font-medium text-muted-foreground mt-1 break-words [overflow-wrap:anywhere]">
+                    <DialogDescription className="text-sm font-semibold text-slate-700 dark:text-slate-300 mt-1 break-words [overflow-wrap:anywhere]">
                       {activeSelectedEmployee.department} &bull; {activeSelectedEmployee.designation}
                     </DialogDescription>
                   </div>
@@ -1354,7 +1368,7 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {activeSelectedEmployee.transactions.map((tx) => (
+                          {paginatedHistoryTransactions.map((tx) => (
                             <TableRow key={tx.id}>
                               <TableCell className="w-[15%] px-2 py-3 text-center font-semibold text-xs sm:text-sm text-black dark:text-white break-words [overflow-wrap:anywhere]">
                                 {tx.leaveTypeLabel}
@@ -1383,6 +1397,20 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
                           ))}
                         </TableBody>
                       </Table>
+                    </div>
+                  )}
+
+                  {activeSelectedEmployee.transactions.length > 0 && (
+                    <div className="pt-2">
+                      <Pagination
+                        currentPage={safeHistoryPage}
+                        totalPages={historyTotalPages}
+                        totalItems={activeSelectedEmployee.transactions.length}
+                        itemsPerPage={historyItemsPerPage}
+                        onPageChange={setHistoryPage}
+                        showItemsPerPage={false}
+                        entriesLabel="records"
+                      />
                     </div>
                   )}
                 </div>

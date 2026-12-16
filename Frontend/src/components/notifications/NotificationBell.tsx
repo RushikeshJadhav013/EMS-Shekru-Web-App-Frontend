@@ -16,7 +16,7 @@ import TruncatedText from '@/components/ui/TruncatedText';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useNotificationSound } from '@/hooks/useNotificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getChatNavigationUrl, getAttendanceNavigationUrl, getExpenseNavigationUrl, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+import { getNotificationNavigationTarget } from '@/utils/navigation';
 
 export const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
@@ -83,47 +83,9 @@ export const NotificationBell: React.FC = () => {
     if (!notification.read) {
       markAsRead(notification.id);
     }
-    const userRole = normalizeRole(user?.role);
-    const isApprover = ['admin', 'hr', 'manager', 'team_lead'].some(r => userRole.includes(r));
-    const roleBase = getRoleBasePath(userRole);
-    if (notification.type === 'leave') {
-      setIsOpen(false);
-      const leaveIdParam = notification.metadata?.leaveId ? `&leaveId=${notification.metadata.leaveId}` : '';
-      if (isApprover) {
-        navigate(`${roleBase}/leaves?tab=approvals${leaveIdParam}`);
-      } else {
-        navigate(`${roleBase}/leaves?tab=my-leaves${leaveIdParam}`);
-      }
-    } else if (notification.type === 'wfh') {
-      setIsOpen(false);
-      const wfhId = notification.metadata?.wfhId || notification.wfh_id || notification.wfhId;
-      const targetUrl = getAttendanceNavigationUrl(userRole, 'wfh_requests', wfhId ? { wfhId } : undefined);
-      navigate(targetUrl);
-    } else if (notification.type === 'chat') {
-      setIsOpen(false);
-      const chatId = notification.metadata?.chatId || notification.chat_id || notification.chatId;
-      const senderId = notification.metadata?.senderId || notification.sender_id || notification.senderId;
-      const { url, state } = getChatNavigationUrl(userRole, chatId, senderId);
-      navigate(url, { state });
-    } else if (notification.type === 'expenses') {
-      setIsOpen(false);
-      const expenseId = notification.metadata?.expenseId || notification.expense_id || notification.expenseId;
-      const titleLower = String(notification.title || '').toLowerCase();
-      const msgLower = String(notification.message || '').toLowerCase();
-      const isExpenseApprover = userRole === 'admin' || userRole === 'hr';
-      const isSubmission =
-        isExpenseApprover &&
-        (titleLower.includes('submitted') || titleLower.includes('new expense') || msgLower.includes('submitted'));
-      const targetUrl = getExpenseNavigationUrl(
-        userRole,
-        expenseId,
-        isSubmission ? { tab: 'approval' } : undefined
-      );
-      navigate(targetUrl);
-    } else if (notification.actionUrl) {
-      setIsOpen(false);
-      navigate(notification.actionUrl);
-    }
+    setIsOpen(false);
+    const { url, state } = getNotificationNavigationTarget(notification, user?.role);
+    navigate(url, state ? { state } : undefined);
   };
 
   const getNotificationIcon = (type: string) => {

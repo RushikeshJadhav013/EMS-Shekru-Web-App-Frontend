@@ -108,6 +108,15 @@ const MeetingsPage: React.FC = () => {
     const [viewMeeting, setViewMeeting] = useState<Meeting | null>(null);
     const [participantSearchQuery, setParticipantSearchQuery] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [formErrors, setFormErrors] = useState<{
+        type?: string;
+        title?: string;
+        start_time?: string;
+        end_time?: string;
+        team_id?: string;
+        project_id?: string;
+        meeting_url?: string;
+    }>({});
     const ITEMS_PER_PAGE = 9;
     const [allPage, setAllPage] = useState(1);
     const [myPage, setMyPage] = useState(1);
@@ -547,10 +556,68 @@ const PaginationBar = ({ page, total, onChange }: { page: number; total: number;
 };
 
 const handleCreateMeeting = async () => {
-    if (!formData.title || !formData.meeting_url || !formData.start_time || !formData.end_time) {
+    const nextErrors: {
+        type?: string;
+        title?: string;
+        start_time?: string;
+        end_time?: string;
+        team_id?: string;
+        project_id?: string;
+        meeting_url?: string;
+    } = {};
+
+    if (!formData.type) {
+        nextErrors.type = "Meeting type is required";
+    }
+    if (!formData.title.trim()) {
+        nextErrors.title = "Meeting title is required";
+    }
+    if (!formData.start_time) {
+        nextErrors.start_time = "Start time is required";
+    }
+    if (!formData.end_time) {
+        nextErrors.end_time = "End time is required";
+    } else if (formData.start_time && new Date(formData.end_time) <= new Date(formData.start_time)) {
+        nextErrors.end_time = "End time must be after start time";
+    }
+    if (formData.type === "team" && !isTeamLead && !formData.team_id) {
+        nextErrors.team_id = "Department is required";
+    }
+    if (formData.type === "project" && !formData.project_id) {
+        nextErrors.project_id = "Project is required";
+    }
+    if (!formData.meeting_url.trim()) {
+        nextErrors.meeting_url = "Meeting URL is required";
+    }
+
+    setFormErrors(nextErrors);
+
+    const orderedFields: Array<{ key: keyof typeof nextErrors; id: string }> = [
+        { key: "type", id: "meeting-type" },
+        { key: "title", id: "meeting-title" },
+        { key: "start_time", id: "meeting-start-time" },
+        { key: "end_time", id: "meeting-end-time" },
+        { key: "team_id", id: "meeting-team-id" },
+        { key: "project_id", id: "meeting-project-id" },
+        { key: "meeting_url", id: "meeting-url" },
+    ];
+
+    const firstInvalid = orderedFields.find((f) => Boolean(nextErrors[f.key]));
+    if (firstInvalid) {
+        window.requestAnimationFrame(() => {
+            const el = document.getElementById(firstInvalid.id);
+            el?.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (el && typeof el.focus === "function") {
+                try {
+                    el.focus({ preventScroll: true });
+                } catch {
+                    el.focus();
+                }
+            }
+        });
         toast({
             title: "Missing Information",
-            description: "Please fill in all required fields.",
+            description: nextErrors[firstInvalid.key] || "Please fill in all required fields.",
             variant: "destructive",
         });
         return;
@@ -633,10 +700,12 @@ const resetForm = () => {
     });
     setSelectedMeeting(null);
     setParticipantSearchQuery("");
+    setFormErrors({});
 };
 
 const openEditDialog = (meeting: Meeting) => {
     setSelectedMeeting(meeting);
+    setFormErrors({});
     setFormData({
         title: meeting.title,
         description: meeting.description || "",
@@ -836,8 +905,10 @@ const toggleParticipant = (userId: number) => {
 
                             <div className="!p-6 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                                    <div className="grid gap-2 min-w-0">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Type</Label>
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-type" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Meeting Type <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select
                                             value={formData.type || "one-to-one"}
                                             onValueChange={(v: any) => {
@@ -863,10 +934,14 @@ const toggleParticipant = (userId: number) => {
                                                     }
                                                 }
                                                 setFormData(newFormData);
+                                                setFormErrors(prev => ({ ...prev, type: undefined, team_id: undefined, project_id: undefined }));
                                             }}
-
                                         >
-                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectTrigger
+                                                id="meeting-type"
+                                                aria-invalid={Boolean(formErrors.type)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.type ? "border-red-500 focus:ring-red-500" : "border-slate-200"}`}
+                                            >
                                                 <SelectValue placeholder="Select type" />
                                             </SelectTrigger>
                                             <SelectContent className="rounded-xl">
@@ -876,47 +951,126 @@ const toggleParticipant = (userId: number) => {
                                                 {canCreateOneToOne && <SelectItem value="one-to-one">1:1 meeting</SelectItem>}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.type && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.type}</p>
+                                        )}
                                     </div>
-                                    <div className="grid gap-2 min-w-0">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Title</Label>
-                                        <Input placeholder="Meeting title" className="rounded-xl h-11 w-full" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-title" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Meeting Title <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-title"
+                                            placeholder="Meeting title"
+                                            aria-invalid={Boolean(formErrors.title)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.title ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.title}
+                                            onChange={e => {
+                                                const value = e.target.value;
+                                                setFormData({ ...formData, title: value });
+                                                setFormErrors(prev => ({ ...prev, title: value.trim() ? undefined : "Meeting title is required" }));
+                                            }}
+                                        />
+                                        {formErrors.title && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.title}</p>
+                                        )}
                                     </div>
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                                    <div className="grid gap-2 min-w-0">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Start Time</Label>
-                                        <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-start-time" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Start Time <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-start-time"
+                                            type="datetime-local"
+                                            aria-invalid={Boolean(formErrors.start_time)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.start_time ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.start_time}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setFormData({ ...formData, start_time: val });
+                                                setFormErrors(prev => ({
+                                                    ...prev,
+                                                    start_time: val ? undefined : "Start time is required",
+                                                    end_time: formData.end_time && val && new Date(formData.end_time) <= new Date(val)
+                                                        ? "End time must be after start time"
+                                                        : (formData.end_time ? undefined : prev.end_time),
+                                                }));
+                                            }}
+                                        />
+                                        {formErrors.start_time && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.start_time}</p>
+                                        )}
                                     </div>
-                                    <div className="grid gap-2 min-w-0">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">End Time</Label>
-                                        <Input type="datetime-local" className="rounded-xl h-11 w-full" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-end-time" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            End Time <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-end-time"
+                                            type="datetime-local"
+                                            aria-invalid={Boolean(formErrors.end_time)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.end_time ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.end_time}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setFormData({ ...formData, end_time: val });
+                                                setFormErrors(prev => ({
+                                                    ...prev,
+                                                    end_time: !val
+                                                        ? "End time is required"
+                                                        : formData.start_time && new Date(val) <= new Date(formData.start_time)
+                                                            ? "End time must be after start time"
+                                                            : undefined,
+                                                }));
+                                            }}
+                                        />
+                                        {formErrors.end_time && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.end_time}</p>
+                                        )}
                                     </div>
                                 </div>
 
                                 {formData.type === 'team' && !isTeamLead && (
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Department</Label>
+                                    <div className="grid gap-1.5">
+                                        <Label htmlFor="meeting-team-id" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Select Department <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select value={formData.team_id?.toString() || ""} onValueChange={(v) => {
                                             const tId = v ? parseInt(v) : undefined;
                                             setFormData({ ...formData, team_id: tId, participant_ids: [] });
+                                            setFormErrors(prev => ({ ...prev, team_id: tId ? undefined : "Department is required" }));
                                         }}>
-                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Department" /></SelectTrigger>
+                                            <SelectTrigger
+                                                id="meeting-team-id"
+                                                aria-invalid={Boolean(formErrors.team_id)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.team_id ? "border-red-500 focus:ring-red-500" : ""}`}
+                                            >
+                                                <SelectValue placeholder="Choose Department" />
+                                            </SelectTrigger>
                                             <SelectContent>
                                                 {departments.map((d: any) => <SelectItem key={d.id} value={d.id?.toString()}>{d.name || "Unnamed"}</SelectItem>)}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.team_id && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.team_id}</p>
+                                        )}
                                     </div>
                                 )}
 
                                 {formData.type === 'project' && (
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Project</Label>
+                                    <div className="grid gap-1.5">
+                                        <Label htmlFor="meeting-project-id" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Select Project <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select
                                             value={formData.project_id?.toString() || ""}
                                             onValueChange={async (v) => {
                                                 const pId = v ? parseInt(v) : undefined;
                                                 const newFormData = { ...formData, project_id: pId, participant_ids: [] };
+                                                setFormErrors(prev => ({ ...prev, project_id: pId ? undefined : "Project is required" }));
                                                 if (pId) {
                                                     try {
                                                         const members = await apiService.getProjectMembers(pId);
@@ -931,17 +1085,42 @@ const toggleParticipant = (userId: number) => {
                                                 setFormData(newFormData);
                                             }}
                                         >
-                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Project" /></SelectTrigger>
+                                            <SelectTrigger
+                                                id="meeting-project-id"
+                                                aria-invalid={Boolean(formErrors.project_id)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.project_id ? "border-red-500 focus:ring-red-500" : ""}`}
+                                            >
+                                                <SelectValue placeholder="Choose Project" />
+                                            </SelectTrigger>
                                             <SelectContent>
                                                 {projects.map((p: any) => <SelectItem key={p.project_id || p.id} value={(p.project_id || p.id)?.toString()}>{p.name}</SelectItem>)}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.project_id && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.project_id}</p>
+                                        )}
                                     </div>
                                 )}
 
-                                <div className="grid gap-2">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting URL</Label>
-                                    <Input placeholder="https://..." className="rounded-xl h-11" value={formData.meeting_url} onChange={(e) => setFormData({ ...formData, meeting_url: e.target.value })} />
+                                <div className="grid gap-1.5">
+                                    <Label htmlFor="meeting-url" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                        Meeting URL <span className="text-red-500">*</span>
+                                    </Label>
+                                    <Input
+                                        id="meeting-url"
+                                        placeholder="https://..."
+                                        aria-invalid={Boolean(formErrors.meeting_url)}
+                                        className={`rounded-xl h-11 w-full ${formErrors.meeting_url ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                        value={formData.meeting_url}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setFormData({ ...formData, meeting_url: val });
+                                            setFormErrors(prev => ({ ...prev, meeting_url: val.trim() ? undefined : "Meeting URL is required" }));
+                                        }}
+                                    />
+                                    {formErrors.meeting_url && (
+                                        <p className="text-xs font-semibold text-red-500">{formErrors.meeting_url}</p>
+                                    )}
                                 </div>
 
                                 <div className="grid gap-2">

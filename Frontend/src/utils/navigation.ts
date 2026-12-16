@@ -173,3 +173,131 @@ export const getExpenseNavigationUrl = (
   const query = searchParams.toString();
   return `${path}${query ? `?${query}` : ''}`;
 };
+
+export interface NotificationNavigationTarget {
+  url: string;
+  state?: { chatId?: string; senderId?: string };
+}
+
+export interface NotificationRouteSource {
+  type: string;
+  title?: string;
+  message?: string;
+  actionUrl?: string;
+  metadata?: {
+    leaveId?: string;
+    taskId?: string;
+    wfhId?: string;
+    chatId?: string;
+    senderId?: string;
+    expenseId?: string;
+  };
+  wfh_id?: string | number;
+  wfhId?: string | number;
+  chat_id?: string | number;
+  chatId?: string | number;
+  sender_id?: string | number;
+  senderId?: string | number;
+  expense_id?: string | number;
+  expenseId?: string | number;
+}
+
+/**
+ * Resolves the role-aware target URL (and optional router state) when clicking
+ * an in-app or desktop notification across all Staffly modules.
+ */
+export const getNotificationNavigationTarget = (
+  notification: NotificationRouteSource,
+  role?: string | null,
+  customSlug?: string | null
+): NotificationNavigationTarget => {
+  const effectiveRole = normalizeRole(role);
+  const roleBase = getRoleBasePath(effectiveRole, customSlug);
+  const slug = customSlug !== undefined ? customSlug : getActiveCompanySlug();
+  const slugPrefix = slug ? `/${slug}` : '';
+  const isApprover = ['admin', 'hr', 'manager', 'team_lead'].some((r) => effectiveRole.includes(r));
+
+  if (notification.type === 'leave') {
+    const leaveId = notification.metadata?.leaveId;
+    const leaveIdParam = leaveId ? `&leaveId=${encodeURIComponent(String(leaveId))}` : '';
+    return {
+      url: isApprover
+        ? `${roleBase}/leaves?tab=approvals${leaveIdParam}`
+        : `${roleBase}/leaves?tab=my-leaves${leaveIdParam}`,
+    };
+  }
+
+  if (notification.type === 'wfh') {
+    const wfhId = notification.metadata?.wfhId ?? notification.wfh_id ?? notification.wfhId;
+    return {
+      url: getAttendanceNavigationUrl(effectiveRole, 'wfh_requests', wfhId ? { wfhId } : undefined, customSlug),
+    };
+  }
+
+  if (notification.type === 'chat') {
+    const chatId = notification.metadata?.chatId ?? notification.chat_id ?? notification.chatId;
+    const senderId = notification.metadata?.senderId ?? notification.sender_id ?? notification.senderId;
+    return getChatNavigationUrl(effectiveRole, chatId, senderId, customSlug);
+  }
+
+  if (notification.type === 'expenses') {
+    const expenseId = notification.metadata?.expenseId ?? notification.expense_id ?? notification.expenseId;
+    const titleLower = String(notification.title || '').toLowerCase();
+    const msgLower = String(notification.message || '').toLowerCase();
+    const isExpenseApprover = effectiveRole === 'admin' || effectiveRole === 'hr';
+    const isSubmission =
+      isExpenseApprover &&
+      (titleLower.includes('submitted') || titleLower.includes('new expense') || msgLower.includes('submitted'));
+    return {
+      url: getExpenseNavigationUrl(
+        effectiveRole,
+        expenseId,
+        isSubmission ? { tab: 'approval' } : undefined,
+        customSlug
+      ),
+    };
+  }
+
+  if (notification.type === 'task') {
+    const taskId = notification.metadata?.taskId;
+    return {
+      url: taskId
+        ? `${roleBase}/tasks?taskId=${encodeURIComponent(String(taskId))}`
+        : `${roleBase}/tasks`,
+    };
+  }
+
+  if (notification.type === 'project') {
+    return { url: `${roleBase}/projects` };
+  }
+
+  if (notification.type === 'meeting') {
+    return { url: `${slugPrefix}/meetings` };
+  }
+
+  if (notification.type === 'salary') {
+    return { url: `${slugPrefix}/salary` };
+  }
+
+  if (notification.type === 'attendance') {
+    return { url: `${roleBase}/attendance` };
+  }
+
+  if (notification.type === 'hiring') {
+    return { url: `${roleBase}/hiring` };
+  }
+
+  if (notification.type === 'shift') {
+    if (effectiveRole === 'manager') {
+      return { url: `${roleBase}/shift-schedule` };
+    }
+    return { url: `${roleBase}/team` };
+  }
+
+  if (notification.actionUrl) {
+    return { url: notification.actionUrl };
+  }
+
+  return { url: roleBase };
+};
+
