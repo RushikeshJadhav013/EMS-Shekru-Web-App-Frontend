@@ -123,13 +123,13 @@ interface Interview {
   round_type: string;
   panel_members: number[];
   status:
-    | "scheduled"
-    | "completed"
-    | "cancelled"
-    | "rescheduled"
-    | "no_show"
-    | "selected"
-    | "rejected";
+  | "scheduled"
+  | "completed"
+  | "cancelled"
+  | "rescheduled"
+  | "no_show"
+  | "selected"
+  | "rejected";
   scheduled_by?: number;
   scheduled_at: string;
   updated_at: string | null;
@@ -315,18 +315,39 @@ export default function HiringManagement() {
   );
 
   // Fetch core departments from the Departments API (not scraped from employees)
+  // Ensure department dropdown options never contain empty/whitespace strings
+  const normalizeDepartmentNames = (items: unknown[]): string[] =>
+    Array.from(
+      new Set<string>(
+        items
+          .filter(
+            (item): item is string =>
+              typeof item === "string" && item.trim().length > 0,
+          )
+          .map((item) => item.trim()),
+      ),
+    );
+
   useEffect(() => {
     const fetchDepartments = async () => {
       try {
         const data = await apiService.getDepartments();
-        const activeDeptNames = (data || [])
-          .filter(
-            (dept: any) =>
-              (dept.status || "").toLowerCase() === "active" ||
-              (dept.status === undefined && dept.name),
-          )
-          .map((dept: any) => dept.name as string)
-          .sort();
+        const deptList = Array.isArray(data)
+          ? data
+          : Array.isArray((data as any)?.departments)
+            ? (data as any).departments
+            : Array.isArray((data as any)?.data)
+              ? (data as any).data
+              : [];
+        const activeDeptNames = normalizeDepartmentNames(
+          deptList
+            .filter(
+              (dept: any) =>
+                (dept?.status || "").toLowerCase() === "active" ||
+                dept?.status === undefined,
+            )
+            .map((dept: any) => dept?.name),
+        ).sort();
         setDepartments(activeDeptNames);
       } catch (error) {
         console.error("Failed to fetch departments:", error);
@@ -1926,11 +1947,13 @@ export default function HiringManagement() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Departments</SelectItem>
-                      {departments.map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                        {
+                          normalizeDepartmentNames(departments).map((dept) => (
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
+                          ))
+                        }
                     </SelectContent>
                   </Select>
                 )}
@@ -2536,9 +2559,9 @@ export default function HiringManagement() {
                           >
                             {candidate.applied_at
                               ? formatDateIST(
-                                  candidate.applied_at,
-                                  "MMM dd, yyyy",
-                                )
+                                candidate.applied_at,
+                                "MMM dd, yyyy",
+                              )
                               : "N/A"}
                           </TableCell>
                           <TableCell className="px-2.5 whitespace-nowrap">
@@ -2945,9 +2968,9 @@ export default function HiringManagement() {
                               >
                                 {interview.start_time
                                   ? formatDateIST(
-                                      interview.start_time,
-                                      "MMM dd, yyyy",
-                                    )
+                                    interview.start_time,
+                                    "MMM dd, yyyy",
+                                  )
                                   : "N/A"}
                               </span>
                               <span
@@ -2960,9 +2983,9 @@ export default function HiringManagement() {
                               >
                                 {interview.start_time
                                   ? formatDateIST(
-                                      interview.start_time,
-                                      "hh:mm a",
-                                    )
+                                    interview.start_time,
+                                    "hh:mm a",
+                                  )
                                   : ""}
                                 {interview.end_time
                                   ? ` - ${formatDateIST(interview.end_time, "hh:mm a")}`
@@ -3076,15 +3099,15 @@ export default function HiringManagement() {
                                 className={cn(
                                   "w-[120px] h-8 capitalize border-2 border-[#000000]",
                                   interview.status === "scheduled" &&
-                                    "text-blue-600 bg-blue-50 border-blue-200",
+                                  "text-blue-600 bg-blue-50 border-blue-200",
                                   interview.status === "completed" &&
-                                    "text-emerald-600 bg-emerald-50 border-emerald-200",
+                                  "text-emerald-600 bg-emerald-50 border-emerald-200",
                                   interview.status === "cancelled" &&
-                                    "text-red-600 bg-red-50 border-red-200",
+                                  "text-red-600 bg-red-50 border-red-200",
                                   interview.status === "rescheduled" &&
-                                    "text-amber-600 bg-amber-50 border-amber-200",
+                                  "text-amber-600 bg-amber-50 border-amber-200",
                                   interview.status === "no_show" &&
-                                    "text-slate-600 bg-slate-50 border-slate-200",
+                                  "text-slate-600 bg-slate-50 border-slate-200",
                                 )}
                               >
                                 <SelectValue>
@@ -3314,11 +3337,13 @@ export default function HiringManagement() {
                       <SelectValue placeholder="Select department" />
                     </SelectTrigger>
                     <SelectContent>
-                      {departments.filter(Boolean).map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                        {
+                          normalizeDepartmentNames(departments).map((dept) => (
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
+                          ))
+                        }
                     </SelectContent>
                   </Select>
                 </div>
@@ -3722,15 +3747,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                                "bg-blue-50 text-blue-700 border-blue-200",
+                              "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                                "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                                "bg-red-50 text-red-700 border-red-200",
+                              "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                                "bg-amber-50 text-amber-700 border-amber-200",
+                              "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                                "bg-slate-50 text-slate-700 border-slate-200",
+                              "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -3792,9 +3817,9 @@ export default function HiringManagement() {
                       Applied on{" "}
                       {selectedCandidate.applied_at
                         ? formatDateTimeIST(
-                            selectedCandidate.applied_at,
-                            "MMM dd, yyyy",
-                          )
+                          selectedCandidate.applied_at,
+                          "MMM dd, yyyy",
+                        )
                         : "N/A"}
                     </p>
                   </div>
@@ -3835,9 +3860,9 @@ export default function HiringManagement() {
                         <span className="font-medium">
                           {selectedCandidate.interview_date
                             ? formatDateIST(
-                                selectedCandidate.interview_date,
-                                "MMM dd, yyyy",
-                              )
+                              selectedCandidate.interview_date,
+                              "MMM dd, yyyy",
+                            )
                             : "N/A"}
                         </span>
                       </div>
@@ -4018,15 +4043,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                                "bg-blue-50 text-blue-700 border-blue-200",
+                              "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                                "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                                "bg-red-50 text-red-700 border-red-200",
+                              "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                                "bg-amber-50 text-amber-700 border-amber-200",
+                              "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                                "bg-slate-50 text-slate-700 border-slate-200",
+                              "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -4163,38 +4188,37 @@ export default function HiringManagement() {
                   <SelectValue placeholder="Select a job opening" />
                 </SelectTrigger>
                 <SelectContent>
-                  {vacancies.map((v) => {
-                    // Show if open OR if it's the candidate's currently selected vacancy
-                    if (
-                      v.status === "open" ||
-                      (selectedCandidate &&
-                        Number(v.vacancy_id) ===
-                          Number(selectedCandidate.vacancy_id))
-                    ) {
-                      return (
-                        <SelectItem
-                          key={v.vacancy_id}
-                          value={String(v.vacancy_id)}
-                        >
-                          {v.title} ({v.department}){" "}
-                          {v.status !== "open" && ` - ${v.status}`}
-                        </SelectItem>
-                      );
+                      {
+                        (() => {
+                          const selectableVacancies = vacancies.filter(
+                            (v) =>
+                              v &&
+                              v.vacancy_id !== null &&
+                              v.vacancy_id !== undefined &&
+                              String(v.vacancy_id).trim() !== "" &&
+                              (v.status === "open" ||
+                                (selectedCandidate &&
+                                  Number(v.vacancy_id) ===
+                                  Number(selectedCandidate.vacancy_id))),
+                          );
+                          if (selectableVacancies.length === 0) {
+                            return (
+                                <SelectItem value="none" disabled>
+                                  No vacancies available
+                                </SelectItem>
+                                );
                     }
-                    return null;
-                  })}
-                  {vacancies.filter(
-                    (v) =>
-                      v.status === "open" ||
-                      (selectedCandidate &&
-                        Number(v.vacancy_id) ===
-                          Number(selectedCandidate.vacancy_id)),
-                  ).length === 0 && (
-                    <SelectItem value="none" disabled>
-                      No vacancies available
-                    </SelectItem>
-                  )}
-                </SelectContent>
+                    return selectableVacancies.map((v) => {
+                      const val = String(v.vacancy_id).trim();
+                                return (
+                                <SelectItem key={val} value={val}>
+                                  {v.title} ({v.department}){" "}
+                                  {v.status !== "open" && ` - ${v.status}`}
+                                </SelectItem>
+                                );
+                    });
+                  })()}
+                              </SelectContent>
               </Select>
             </div>
 
@@ -4397,23 +4421,22 @@ export default function HiringManagement() {
                             const id = Number(empId);
                             const newMembers = isSelected
                               ? shortlistFormData.panel_members.filter(
-                                  (m) => m !== id,
-                                )
+                                (m) => m !== id,
+                              )
                               : [...shortlistFormData.panel_members, id];
                             setShortlistFormData({
                               ...shortlistFormData,
                               panel_members: newMembers,
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isSelected
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
                               ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm"
                               : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                          }`}
+                            }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => {}} // Handled by div onClick
+                            onCheckedChange={() => { }} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -4558,20 +4581,30 @@ export default function HiringManagement() {
                     <SelectValue placeholder="Select candidate" />
                   </SelectTrigger>
                   <SelectContent>
-                    {candidates.length > 0 ? (
-                      candidates.map((c) => (
-                        <SelectItem
-                          key={c.candidate_id}
-                          value={String(c.candidate_id)}
-                        >
-                          {c.name} ({c.vacancy_title || "No Vacancy"})
-                        </SelectItem>
-                      ))
-                    ) : (
-                      <SelectItem value="none" disabled>
-                        No candidates found
-                      </SelectItem>
-                    )}
+                    {(() => {
+                      const validCandidates = candidates.filter(
+                        (c) =>
+                          c &&
+                          c.candidate_id !== null &&
+                          c.candidate_id !== undefined &&
+                          String(c.candidate_id).trim() !== "",
+                      );
+                      if (validCandidates.length === 0) {
+                        return (
+                          <SelectItem value="none" disabled>
+                            No candidates found
+                          </SelectItem>
+                        );
+                      }
+                      return validCandidates.map((c) => {
+                        const val = String(c.candidate_id).trim();
+                        return (
+                          <SelectItem key={val} value={val}>
+                            {c.name} ({c.vacancy_title || "No Vacancy"})
+                          </SelectItem>
+                        );
+                      });
+                    })()}
                   </SelectContent>
                 </Select>
               </div>
@@ -4596,7 +4629,7 @@ export default function HiringManagement() {
                         if (!isNaN(start.getTime())) {
                           const end = new Date(
                             start.getTime() +
-                              interviewFormData.duration_minutes * 60000,
+                            interviewFormData.duration_minutes * 60000,
                           );
                           // Adjust for local timezone to get proper local ISO string for datetime-local
                           const offset = end.getTimezoneOffset() * 60000;
@@ -4692,15 +4725,15 @@ export default function HiringManagement() {
                       className={cn(
                         "capitalize font-medium rounded-xl border-2 border-[#000000]",
                         interviewFormData.status === "scheduled" &&
-                          "text-blue-600 bg-blue-50 border-blue-200",
+                        "text-blue-600 bg-blue-50 border-blue-200",
                         interviewFormData.status === "completed" &&
-                          "text-emerald-600 bg-emerald-50 border-emerald-200",
+                        "text-emerald-600 bg-emerald-50 border-emerald-200",
                         interviewFormData.status === "cancelled" &&
-                          "text-red-600 bg-red-50 border-red-200",
+                        "text-red-600 bg-red-50 border-red-200",
                         interviewFormData.status === "rescheduled" &&
-                          "text-amber-600 bg-amber-50 border-amber-200",
+                        "text-amber-600 bg-amber-50 border-amber-200",
                         interviewFormData.status === "no_show" &&
-                          "text-slate-600 bg-slate-50 border-slate-200",
+                        "text-slate-600 bg-slate-50 border-slate-200",
                       )}
                     >
                       <SelectValue>
@@ -4773,8 +4806,8 @@ export default function HiringManagement() {
                           onClick={() => {
                             const newMembers = isSelected
                               ? interviewFormData.panel_members.filter(
-                                  (m) => m !== empId,
-                                )
+                                (m) => m !== empId,
+                              )
                               : [...interviewFormData.panel_members, empId];
 
                             const names = newMembers.map((id) => {
@@ -4791,15 +4824,14 @@ export default function HiringManagement() {
                               interviewer_name: names.join(", "),
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isSelected
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
                               ? "bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm"
                               : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                          }`}
+                            }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => {}} // Handled by div onClick
+                            onCheckedChange={() => { }} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -4941,15 +4973,15 @@ export default function HiringManagement() {
                   className={cn(
                     "capitalize px-3 py-1 font-semibold text-xs shrink-0 self-start sm:self-center border shadow-sm",
                     selectedInterview?.status === "scheduled" &&
-                      "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
+                    "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
                     selectedInterview?.status === "completed" &&
-                      "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
+                    "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
                     selectedInterview?.status === "cancelled" &&
-                      "bg-red-600 hover:bg-red-700 text-white border-red-700",
+                    "bg-red-600 hover:bg-red-700 text-white border-red-700",
                     selectedInterview?.status === "rescheduled" &&
-                      "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
+                    "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
                     selectedInterview?.status === "no_show" &&
-                      "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
+                    "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
                   )}
                 >
                   {selectedInterview?.status === "no_show"
@@ -4970,9 +5002,9 @@ export default function HiringManagement() {
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                     {selectedInterview.start_time
                       ? formatDateIST(
-                          selectedInterview.start_time,
-                          "MMM dd, yyyy",
-                        )
+                        selectedInterview.start_time,
+                        "MMM dd, yyyy",
+                      )
                       : "N/A"}{" "}
                     |{" "}
                     {selectedInterview.start_time
@@ -5006,15 +5038,15 @@ export default function HiringManagement() {
                   <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed text-slate-800 dark:text-slate-200">
                     {selectedInterview.interviewer_name ||
                       (selectedInterview.panel_members &&
-                      selectedInterview.panel_members.length > 0
+                        selectedInterview.panel_members.length > 0
                         ? selectedInterview.panel_members
-                            .map((id) => {
-                              const emp = allEmployees.find(
-                                (e) => Number(e.id || e.user_id) === Number(id),
-                              );
-                              return emp ? emp.name : `ID: ${id}`;
-                            })
-                            .join(", ")
+                          .map((id) => {
+                            const emp = allEmployees.find(
+                              (e) => Number(e.id || e.user_id) === Number(id),
+                            );
+                            return emp ? emp.name : `ID: ${id}`;
+                          })
+                          .join(", ")
                         : "Not assigned")}
                   </p>
                 </div>

@@ -47,8 +47,6 @@ import {
   Loader2,
   ExternalLink,
   Download,
-  ChevronLeft,
-  ChevronRight,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -91,7 +89,10 @@ import {
   getTodayYMD,
   getPastMonthsYMD,
 } from '@/constants/expenseConstants';
-import { getPaginationPageRange, ExpensePagination } from '@/components/expenses/ExpensePagination';
+import {
+  ExpensePagination,
+  ExpenseApprovalHistoryPagination,
+} from '@/components/expenses/ExpensePagination';
 
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
 
@@ -131,7 +132,19 @@ export default function EmployeeExpensesPage() {
   const [approvalSubTab, setApprovalSubTab] = useState<'pending' | 'decisions'>('pending');
   const [processingApprovalId, setProcessingApprovalId] = useState<number | null>(null);
   const [pendingCurrentPage, setPendingCurrentPage] = useState(1);
-  const pendingItemsPerPage = 5;
+  const [pendingItemsPerPage, setPendingItemsPerPage] = useState(10);
+
+  const handlePendingItemsPerPageChange = (nextItemsPerPage: number) => {
+    setPendingItemsPerPage(nextItemsPerPage);
+    setPendingCurrentPage(1);
+  };
+  const [recentDecisionsCurrentPage, setRecentDecisionsCurrentPage] = useState(1);
+  const [recentDecisionsItemsPerPage, setRecentDecisionsItemsPerPage] = useState(10);
+
+  const handleRecentDecisionsItemsPerPageChange = (nextItemsPerPage: number) => {
+    setRecentDecisionsItemsPerPage(nextItemsPerPage);
+    setRecentDecisionsCurrentPage(1);
+  };
   const [approvalDocsByExpenseId, setApprovalDocsByExpenseId] = useState<Record<number, ExpenseDocumentResponse[]>>({});
   const [approvalDocStatusByExpenseId, setApprovalDocStatusByExpenseId] = useState<Record<number, 'loading' | 'loaded' | 'error'>>({});
   const fetchedApprovalDocIdsRef = useRef<Set<number>>(new Set());
@@ -1092,10 +1105,6 @@ export default function EmployeeExpensesPage() {
     pendingStartIndex,
     pendingStartIndex + pendingItemsPerPage
   );
-  const pendingVisiblePages = useMemo<(number | '...')[]>(
-    () => getPaginationPageRange(pendingTotalPages, safePendingPage),
-    [pendingTotalPages, safePendingPage]
-  );
   const recentDecisionExpenses = isHrApprover
     ? sortAndDedupeExpenses(
       allExpenses.filter((item) => {
@@ -1109,6 +1118,14 @@ export default function EmployeeExpensesPage() {
     )
     : [];
 
+  const recentDecisionsTotalPages = Math.ceil(recentDecisionExpenses.length / recentDecisionsItemsPerPage) || 1;
+  const safeRecentDecisionsPage = Math.min(Math.max(1, recentDecisionsCurrentPage), recentDecisionsTotalPages);
+  const recentDecisionsStartIndex = (safeRecentDecisionsPage - 1) * recentDecisionsItemsPerPage;
+  const paginatedRecentDecisionExpenses = recentDecisionExpenses.slice(
+    recentDecisionsStartIndex,
+    recentDecisionsStartIndex + recentDecisionsItemsPerPage
+  );
+
   useEffect(() => {
     setPendingCurrentPage(1);
   }, [pendingApprovalRequests.length]);
@@ -1118,6 +1135,12 @@ export default function EmployeeExpensesPage() {
       setPendingCurrentPage(Math.max(1, pendingTotalPages));
     }
   }, [pendingTotalPages, pendingCurrentPage]);
+
+  useEffect(() => {
+    if (recentDecisionsCurrentPage > recentDecisionsTotalPages) {
+      setRecentDecisionsCurrentPage(Math.max(1, recentDecisionsTotalPages));
+    }
+  }, [recentDecisionsTotalPages, recentDecisionsCurrentPage]);
 
   const isComponentMountedRef = useRef(true);
   useEffect(() => {
@@ -2054,62 +2077,14 @@ export default function EmployeeExpensesPage() {
                 )}
               </div>
 
-              {pendingApprovalRequests.length > 0 && (
-                <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-4 px-4 py-3 bg-white dark:bg-slate-900 border-2 border-black dark:border-slate-700 rounded-[14px]">
-                  <div className="text-sm font-semibold text-gray-700 dark:text-gray-300">
-                    Showing {pendingStartIndex + 1} to {Math.min(pendingStartIndex + pendingItemsPerPage, pendingApprovalRequests.length)} of {pendingApprovalRequests.length} {pendingApprovalRequests.length === 1 ? 'entry' : 'entries'}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPendingCurrentPage((prev) => Math.max(prev - 1, 1))}
-                      disabled={safePendingPage === 1}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Previous
-                    </Button>
-
-                    <div className="flex flex-wrap items-center gap-1">
-                      {pendingVisiblePages.map((page, index) =>
-                        page === '...' ? (
-                          <span
-                            key={`hr-pending-ellipsis-${index}`}
-                            className="px-2 py-1 text-sm font-bold text-gray-500 dark:text-gray-400 select-none"
-                          >
-                            ...
-                          </span>
-                        ) : (
-                          <button
-                            key={page}
-                            type="button"
-                            onClick={() => setPendingCurrentPage(page)}
-                            style={safePendingPage === page ? { backgroundColor: '#2563EB', color: '#FFFFFF' } : undefined}
-                            className={`h-9 min-w-[36px] px-2.5 rounded-md text-sm font-bold transition-colors ${safePendingPage === page
-                              ? 'bg-[#2563EB] text-white shadow-sm'
-                              : 'border-2 border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700'
-                              }`}
-                          >
-                            {page}
-                          </button>
-                        )
-                      )}
-                    </div>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setPendingCurrentPage((prev) => Math.min(prev + 1, pendingTotalPages))}
-                      disabled={safePendingPage === pendingTotalPages}
-                      className="h-9 px-3 gap-1 border-2 border-slate-300 dark:border-slate-700 text-sm font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:pointer-events-none"
-                    >
-                      Next
-                      <ChevronRight className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              )}
+              <ExpenseApprovalHistoryPagination
+                currentPage={safePendingPage}
+                totalItems={pendingApprovalRequests.length}
+                itemsPerPage={pendingItemsPerPage}
+                onPageChange={setPendingCurrentPage}
+                onItemsPerPageChange={handlePendingItemsPerPageChange}
+                keyPrefix="hr-pending-requests"
+              />
             </>
           )}
 
@@ -2120,45 +2095,56 @@ export default function EmployeeExpensesPage() {
                   <p className="font-semibold text-sm">No recent decisions found.</p>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  {recentDecisionExpenses.slice(0, 10).map((expense) => (
-                    <div
-                      key={expense.id}
-                      className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 shadow-sm min-w-0"
-                    >
-                      <div className="flex flex-col space-y-1.5 flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee || 'Staff Member'}</span>
-                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
-                            {(expense as any).role || 'EMPLOYEE'}
-                          </span>
-                          <span className="font-bold text-[14px] text-black dark:text-white">
-                            {getCategoryLabel(expense.category)}
-                          </span>
+                <>
+                  <div className="space-y-3">
+                    {paginatedRecentDecisionExpenses.map((expense) => (
+                      <div
+                        key={expense.id}
+                        className="border-[1.5px] border-black dark:border-slate-700 rounded-[14px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 shadow-sm min-w-0"
+                      >
+                        <div className="flex flex-col space-y-1.5 flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-[16px] text-black dark:text-white">{expense.employee || 'Staff Member'}</span>
+                            <span className="bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">
+                              {(expense as any).role || 'EMPLOYEE'}
+                            </span>
+                            <span className="font-bold text-[14px] text-black dark:text-white">
+                              {getCategoryLabel(expense.category)}
+                            </span>
+                          </div>
+                          <div className="text-[13px] font-bold text-black dark:text-white line-clamp-2 break-words [overflow-wrap:anywhere]">
+                            {expense.date} • {expense.description}
+                          </div>
+                          <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
+                            Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
+                          </div>
                         </div>
-                        <div className="text-[13px] font-bold text-black dark:text-white line-clamp-2 break-words [overflow-wrap:anywhere]">
-                          {expense.date} • {expense.description}
-                        </div>
-                        <div className="text-[14px] font-bold text-[#4545E9] dark:text-[#818cf8]">
-                          Amount: ₹{Number(expense.amount || 0).toLocaleString('en-IN')}
+                        <div className="shrink-0">
+                          {expense.status === 'Approved' ? (
+                            <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                              <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
+                              <span>Approved</span>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
+                              <XCircle className="w-4 h-4 stroke-[2.5]" />
+                              <span>Rejected</span>
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <div className="shrink-0">
-                        {expense.status === 'Approved' ? (
-                          <div className="flex items-center gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                            <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
-                            <span>Approved</span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-1.5 bg-[#ef4444] text-white px-4 py-1.5 rounded-full font-bold text-[13px]">
-                            <XCircle className="w-4 h-4 stroke-[2.5]" />
-                            <span>Rejected</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+
+                  <ExpenseApprovalHistoryPagination
+                    currentPage={safeRecentDecisionsPage}
+                    totalItems={recentDecisionExpenses.length}
+                    itemsPerPage={recentDecisionsItemsPerPage}
+                    onPageChange={setRecentDecisionsCurrentPage}
+                    onItemsPerPageChange={handleRecentDecisionsItemsPerPageChange}
+                    keyPrefix="hr-approval-history"
+                  />
+                </>
               )}
             </div>
           )}
@@ -2266,7 +2252,7 @@ export default function EmployeeExpensesPage() {
 
 
 
-      {/ DOCUMENT PREVIEW DIALOG (PDF & Image) */}
+      {/* DOCUMENT PREVIEW DIALOG (PDF & Image) */}
       {previewDocument && (
         <Dialog open={!!previewDocument} onOpenChange={(open) => !open && closePreviewDocument()}>
           <DialogContent className="max-w-[95vw] md:max-w-4xl max-h-[90vh] flex flex-col border-2 border-black rounded-[24px] p-0 overflow-hidden bg-white dark:bg-slate-900">
