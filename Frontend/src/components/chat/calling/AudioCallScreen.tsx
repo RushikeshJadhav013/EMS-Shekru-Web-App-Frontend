@@ -1,0 +1,168 @@
+import React, { useEffect, useRef } from 'react';
+import { Phone, Users, AlertTriangle, Radio } from 'lucide-react';
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
+import { CallControls } from './CallControls';
+import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
+import type { CallSession, MediaDeviceOption } from '@/types/calling';
+
+interface AudioCallScreenProps {
+  call: CallSession;
+  isMuted: boolean;
+  formattedDuration: string;
+  audioOutputs: MediaDeviceOption[];
+  selectedAudioOutputId: string;
+  isAudioOutputSupported: boolean;
+  onToggleMute: () => void;
+  onSelectAudioOutput: (deviceId: string) => void;
+  onEndCall: () => void;
+}
+
+export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
+  call,
+  isMuted,
+  formattedDuration,
+  audioOutputs,
+  selectedAudioOutputId,
+  isAudioOutputSupported,
+  onToggleMute,
+  onSelectAudioOutput,
+  onEndCall,
+}) => {
+  const remoteParticipants = call.participants.filter((p) => !p.isLocal);
+  const primaryPeer = remoteParticipants[0];
+  const remoteAudioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  useEffect(() => {
+    remoteParticipants.forEach((p) => {
+      const audioEl = remoteAudioRefs.current.get(p.userId);
+      if (audioEl) {
+        audioEl.srcObject = p.stream || null;
+        if (selectedAudioOutputId) {
+          applyAudioOutputDevice(audioEl, selectedAudioOutputId);
+        }
+      }
+    });
+  }, [remoteParticipants, selectedAudioOutputId]);
+
+  const initials = call.chatName
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('') || 'C';
+
+  const statusText = (() => {
+    if (call.isTransportConnected && call.status === 'connected') return formattedDuration;
+    if (call.status === 'reconnecting') return 'Reconnecting...';
+    if (call.status === 'connecting') return 'Connecting audio...';
+    if (call.status === 'ringing') return 'Ringing...';
+    return 'Not connected to remote peer';
+  })();
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-gradient-to-b from-[#132028] via-[#0b141a] to-[#080f14] text-white flex flex-col justify-between p-4 sm:p-6 animate-in fade-in duration-200">
+      {/* Hidden audio sinks for remote streams when transport is connected */}
+      {remoteParticipants.map((p) => (
+        <audio
+          key={`audio-sink-${p.userId}`}
+          ref={(el) => {
+            if (el) remoteAudioRefs.current.set(p.userId, el);
+            else remoteAudioRefs.current.delete(p.userId);
+          }}
+          autoPlay
+          playsInline
+          className="hidden"
+        />
+      ))}
+
+      {/* Top Header */}
+      <div className="flex flex-col items-center gap-2 pt-2">
+        <Badge
+          className={
+            call.isTransportConnected
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 gap-1.5 px-3 py-1'
+              : 'bg-amber-500/15 text-amber-200 border border-amber-500/30 gap-1.5 px-3 py-1'
+          }
+        >
+          <Radio className="h-3.5 w-3.5" />
+          {call.callMode === 'group' ? 'Group Audio Call' : 'Voice Call'} • {statusText}
+        </Badge>
+      </div>
+
+      {/* Center Stage */}
+      <div className="flex-1 flex flex-col items-center justify-center text-center space-y-6 max-w-xl mx-auto px-4">
+        {call.callMode === 'group' ? (
+          <div className="space-y-4 w-full">
+            <div className="mx-auto h-20 w-20 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
+              <Users className="h-9 w-9 text-emerald-400" />
+            </div>
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">{call.chatName}</h2>
+              <p className="text-xs text-slate-400 mt-1">{call.participants.length} members in group</p>
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 pt-2">
+              {call.participants.map((p) => (
+                <div
+                  key={p.userId}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs"
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      p.connectionState === 'connected' ? 'bg-emerald-400' : 'bg-slate-500'
+                    }`}
+                  />
+                  <span className="truncate max-w-[130px]">
+                    {p.isLocal ? `${p.name} (You)` : p.name}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <Avatar className="h-28 w-28 mx-auto border-4 border-slate-700/80 shadow-2xl">
+              <AvatarImage src={primaryPeer?.avatar} alt={call.chatName} />
+              <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-3xl font-bold">
+                {initials}
+              </AvatarFallback>
+            </Avatar>
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight">{call.chatName}</h2>
+              <p className="text-sm text-slate-300 mt-1 flex items-center justify-center gap-1.5">
+                <Phone className="h-3.5 w-3.5 text-emerald-400" />
+                <span>{statusText}</span>
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!call.isTransportConnected && call.statusMessage && (
+          <div className="w-full rounded-2xl bg-amber-500/10 border border-amber-500/30 p-3.5 text-xs text-amber-200 flex items-start gap-2.5 text-left">
+            <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+            <span>{call.statusMessage}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Controls */}
+      <CallControls
+        callType="audio"
+        isMuted={isMuted}
+        isCameraOn={false}
+        isScreenSharing={false}
+        screenShareState="idle"
+        isScreenShareSupported={false}
+        isAudioOutputSupported={isAudioOutputSupported}
+        audioOutputs={audioOutputs}
+        selectedAudioOutputId={selectedAudioOutputId}
+        onToggleMute={onToggleMute}
+        onToggleCamera={() => { /* Audio call */ }}
+        onStartScreenShare={() => { /* Video only */ }}
+        onStopScreenShare={() => { /* Video only */ }}
+        onSelectAudioOutput={onSelectAudioOutput}
+        onEndCall={onEndCall}
+      />
+    </div>
+  );
+};

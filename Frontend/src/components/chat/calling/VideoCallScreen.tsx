@@ -1,0 +1,174 @@
+import React from 'react';
+import { AlertTriangle, Radio, Video } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { CallParticipant } from './CallParticipant';
+import { CallControls } from './CallControls';
+import { ScreenShareLayout } from './ScreenShareLayout';
+import type { CallSession, MediaDeviceOption, ScreenShareState } from '@/types/calling';
+
+interface VideoCallScreenProps {
+  call: CallSession;
+  isMuted: boolean;
+  isCameraOn: boolean;
+  formattedDuration: string;
+  canSwitchCamera: boolean;
+  audioOutputs: MediaDeviceOption[];
+  selectedAudioOutputId: string;
+  isAudioOutputSupported: boolean;
+  screenShare: {
+    startScreenShare: () => Promise<boolean>;
+    stopScreenShare: () => void;
+    screenStream: MediaStream | null;
+    screenShareState: ScreenShareState;
+    isScreenSharing: boolean;
+    isScreenShareSupported: boolean;
+    displaySurface?: string;
+    screenShareInfo: string | null;
+    screenShareError: string | null;
+    presenterName: string;
+  };
+  onToggleMute: () => void;
+  onToggleCamera: () => void;
+  onSwitchCamera: () => void;
+  onSelectAudioOutput: (deviceId: string) => void;
+  onEndCall: () => void;
+}
+
+export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
+  call,
+  isMuted,
+  isCameraOn,
+  formattedDuration,
+  canSwitchCamera,
+  audioOutputs,
+  selectedAudioOutputId,
+  isAudioOutputSupported,
+  screenShare,
+  onToggleMute,
+  onToggleCamera,
+  onSwitchCamera,
+  onSelectAudioOutput,
+  onEndCall,
+}) => {
+  const localParticipant = call.participants.find((p) => p.isLocal) || call.participants[0];
+  const remoteParticipant = call.participants.find((p) => !p.isLocal);
+
+  const statusText = call.isTransportConnected && call.status === 'connected'
+    ? formattedDuration
+    : call.status === 'reconnecting'
+      ? 'Reconnecting...'
+      : call.status === 'connecting'
+        ? 'Connecting...'
+        : 'Preview ready (Signaling offline)';
+
+  return (
+    <div className="fixed inset-0 z-[60] bg-[#0b141a] text-white flex flex-col overflow-hidden animate-in fade-in duration-200">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 bg-[#111b21]/95 border-b border-slate-800 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-9 w-9 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+            <Video className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-white truncate">{call.chatName}</h2>
+            <p className="text-[11px] text-slate-400">{statusText}</p>
+          </div>
+        </div>
+
+        <Badge
+          className={
+            call.isTransportConnected
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 gap-1.5'
+              : 'bg-amber-500/15 text-amber-200 border border-amber-500/30 gap-1.5'
+          }
+        >
+          <Radio className="h-3 w-3" />
+          {call.isTransportConnected ? 'Connected' : 'Local Stage Preview'}
+        </Badge>
+      </div>
+
+      {/* Notices (Signaling Status or Screen Share Error) */}
+      {(!call.isTransportConnected && call.statusMessage) || screenShare.screenShareError ? (
+        <div className="px-4 pt-3 space-y-2 shrink-0">
+          {!call.isTransportConnected && call.statusMessage && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+              <span>{call.statusMessage}</span>
+            </div>
+          )}
+          {screenShare.screenShareError && (
+            <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3.5 py-2 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-rose-400 shrink-0" />
+              <span>{screenShare.screenShareError}</span>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {/* Main Content Area: Presentation Mode OR WhatsApp-style Video Layout */}
+      {screenShare.isScreenSharing ? (
+        <ScreenShareLayout
+          screenStream={screenShare.screenStream}
+          presenterName={screenShare.presenterName}
+          isLocalPresenter
+          displaySurface={screenShare.displaySurface}
+          screenShareInfo={screenShare.screenShareInfo}
+          isTransportConnected={call.isTransportConnected}
+          participants={call.participants}
+          audioOutputDeviceId={selectedAudioOutputId}
+          onStopSharing={() => screenShare.stopScreenShare('stopped')}
+        />
+      ) : (
+        <div className="flex-1 min-h-0 relative p-3 sm:p-5 flex items-center justify-center overflow-hidden">
+          {/* Remote participant main stage (or waiting card if not connected) */}
+          {remoteParticipant ? (
+            <CallParticipant
+              participant={remoteParticipant}
+              audioOutputDeviceId={selectedAudioOutputId}
+              className="w-full h-full max-w-5xl"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-slate-400 text-sm">
+              Waiting for participant...
+            </div>
+          )}
+
+          {/* Small floating local video preview (WhatsApp PiP style) */}
+          {localParticipant && (
+            <div className="absolute bottom-5 right-5 sm:bottom-8 sm:right-8 w-36 sm:w-52 aspect-video z-20 shadow-2xl rounded-2xl overflow-hidden border-2 border-slate-700/90">
+              <CallParticipant
+                participant={localParticipant}
+                compact
+                mirrored
+                className="w-full h-full min-h-0 border-0 rounded-none"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating Bottom Controls */}
+      <CallControls
+        callType="video"
+        isMuted={isMuted}
+        isCameraOn={isCameraOn}
+        isScreenSharing={screenShare.isScreenSharing}
+        screenShareState={screenShare.screenShareState}
+        isScreenShareSupported={screenShare.isScreenShareSupported}
+        canSwitchCamera={canSwitchCamera}
+        isAudioOutputSupported={isAudioOutputSupported}
+        audioOutputs={audioOutputs}
+        selectedAudioOutputId={selectedAudioOutputId}
+        onToggleMute={onToggleMute}
+        onToggleCamera={onToggleCamera}
+        onStartScreenShare={() => {
+          screenShare.startScreenShare();
+        }}
+        onStopScreenShare={() => screenShare.stopScreenShare('stopped')}
+        onSwitchCamera={onSwitchCamera}
+        onSelectAudioOutput={onSelectAudioOutput}
+        onEndCall={onEndCall}
+      />
+    </div>
+  );
+};

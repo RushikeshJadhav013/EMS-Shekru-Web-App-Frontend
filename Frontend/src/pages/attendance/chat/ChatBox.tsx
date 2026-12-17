@@ -28,6 +28,8 @@ import {
 import { chatService } from '@/services/chatService';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
+import { useCall } from '@/contexts/CallContext';
+import { CallButton } from '@/components/chat/calling/CallButton';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -99,6 +101,7 @@ const ChatBox: React.FC = () => {
   const { user } = useAuth();
   const { themeMode } = useTheme();
   const { toast } = useToast();
+  const { activeCall, startCall } = useCall();
   const [messageText, setMessageText] = useState('');
   const [replyingTo, setReplyingTo] = useState<string | null>(null);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -609,7 +612,7 @@ const ChatBox: React.FC = () => {
 
       {/* Modern Header */}
       <div className={cn(
-        "flex-shrink-0 flex items-center justify-between p-3 sm:p-3.5 px-4 sm:px-6 relative z-10 border-b transition-colors",
+        "flex-shrink-0 flex items-center justify-between p-3 sm:p-3.5 px-4 sm:px-6 relative z-20 border-b transition-colors",
         themeClasses.headerBg,
         themeClasses.border
       )}>
@@ -667,9 +670,29 @@ const ChatBox: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">
+          <CallButton
+            callType="audio"
+            isGroup={displayedChat.type === 'group'}
+            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'audio' && activeCall.status === 'requesting_media')}
+            disabled={
+              Boolean(activeCall) ||
+              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
+            }
+            onClick={() => startCall(displayedChat, 'audio')}
+          />
+          <CallButton
+            callType="video"
+            isGroup={displayedChat.type === 'group'}
+            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'video' && activeCall.status === 'requesting_media')}
+            disabled={
+              Boolean(activeCall) ||
+              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
+            }
+            onClick={() => startCall(displayedChat, 'video')}
+          />
           <DropdownMenu open={isOptionsMenuOpen} onOpenChange={setIsOptionsMenuOpen}>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors">
+              <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors">
                 <MoreVertical className="h-5 w-5" />
               </Button>
             </DropdownMenuTrigger>

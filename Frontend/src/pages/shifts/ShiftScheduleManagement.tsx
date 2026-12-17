@@ -129,28 +129,41 @@ export default function ShiftScheduleManagement() {
   const loadDepartments = async () => {
     try {
       const data = await apiService.getDepartmentNames();
-      setDepartmentsList((data || []).map((d: any) => d.name));
+      const validDepartmentNames = Array.from(
+        new Set(
+          (Array.isArray(data) ? data : [])
+            .map((d: any) => (typeof d?.name === 'string' ? d.name.trim() : ''))
+            .filter((name: string) => name.length > 0)
+        )
+      );
+      setDepartmentsList(validDepartmentNames);
     } catch (error) {
       console.error('Failed to load departments:', error);
     }
   };
   useEffect(() => {
+    if (!user) return;
     loadShifts();
     loadSchedule();
     setShiftsPage(1);
     setLeavesPage(1);
     setUnassignedPage(1);
-  }, [selectedDate, selectedDepartmentFilter]);
+  }, [user, selectedDate, selectedDepartmentFilter]);
 
   const loadShifts = async () => {
+    if (!user) return;
     try {
       setIsLoading(true);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
       const data = await apiService.getShifts(dept);
       setShifts((data || []).filter((s: Shift) => s.is_active));
     } catch (error: any) {
-      // Only show toast for non-network errors
-      if (error.message && !error.message.includes('Cannot connect to backend')) {
+      // Only show toast for non-network, non-unauthenticated errors
+      if (
+        error.message &&
+        !error.message.includes('Cannot connect to backend') &&
+        !error.message.includes('Not authenticated')
+      ) {
         toast({
           title: 'Error',
           description: error.message || 'Failed to load shifts',
@@ -165,14 +178,19 @@ export default function ShiftScheduleManagement() {
   };
 
   const loadSchedule = async () => {
+    if (!user) return;
     try {
       setIsLoading(true);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
       const data = await apiService.getDepartmentSchedule(selectedDate, dept);
       setSchedule(data);
     } catch (error: any) {
-      // Only show toast for non-network errors
-      if (error.message && !error.message.includes('Cannot connect to backend')) {
+      // Only show toast for non-network, non-unauthenticated errors
+      if (
+        error.message &&
+        !error.message.includes('Cannot connect to backend') &&
+        !error.message.includes('Not authenticated')
+      ) {
         toast({
           title: 'Error',
           description: error.message || 'Failed to load schedule',
@@ -646,11 +664,13 @@ export default function ShiftScheduleManagement() {
                       <SelectValue placeholder="Select Department" />
                     </SelectTrigger>
                     <SelectContent>
-                      {departmentsList.map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                      {departmentsList
+                        .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
+                        .map((dept) => (
+                          <SelectItem key={dept} value={dept}>
+                            {dept}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -730,11 +750,13 @@ export default function ShiftScheduleManagement() {
                       <SelectValue placeholder="Select Department" />
                     </SelectTrigger>
                     <SelectContent>
-                      {departmentsList.map((dept) => (
-                        <SelectItem key={dept} value={dept}>
-                          {dept}
-                        </SelectItem>
-                      ))}
+                      {departmentsList
+                        .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
+                        .map((dept) => (
+                          <SelectItem key={dept} value={dept}>
+                            {dept}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -875,9 +897,11 @@ export default function ShiftScheduleManagement() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All Departments</SelectItem>
-                        {departmentsList.map(dept => (
-                          <SelectItem key={dept} value={dept}>{dept}</SelectItem>
-                        ))}
+                        {departmentsList
+                          .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
+                          .map((dept) => (
+                            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1258,9 +1282,11 @@ export default function ShiftScheduleManagement() {
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="all">All Departments</SelectItem>
-                        {departmentsList.map(dept => (
-                          <SelectItem key={dept} value={dept}>{dept}</SelectItem>
-                        ))}
+                        {departmentsList
+                          .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
+                          .map((dept) => (
+                            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+                          ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1390,18 +1416,20 @@ export default function ShiftScheduleManagement() {
                 </div>
               ) : (
                 <Select
-                  value={assignFormData.shift_id.toString()}
+                  value={assignFormData.shift_id > 0 ? assignFormData.shift_id.toString() : ''}
                   onValueChange={(value) => setAssignFormData({ ...assignFormData, shift_id: parseInt(value) })}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Select a shift" />
                   </SelectTrigger>
                   <SelectContent>
-                    {shifts.map((shift) => (
-                      <SelectItem key={shift.shift_id} value={shift.shift_id.toString()}>
-                        {shift.name} ({shift.start_time} - {shift.end_time})
-                      </SelectItem>
-                    ))}
+                    {shifts
+                      .filter((shift) => shift.shift_id !== undefined && shift.shift_id !== null && String(shift.shift_id).trim() !== '')
+                      .map((shift) => (
+                        <SelectItem key={shift.shift_id} value={shift.shift_id.toString()}>
+                          {shift.name} ({shift.start_time} - {shift.end_time})
+                        </SelectItem>
+                      ))}
                   </SelectContent>
                 </Select>
               )}
@@ -1514,7 +1542,7 @@ export default function ShiftScheduleManagement() {
                     </SelectTrigger>
                     <SelectContent>
                       {shifts
-                        .filter(s => s.shift_id !== selectedAssignment.shift_id)
+                        .filter((s) => s.shift_id !== selectedAssignment.shift_id && s.shift_id !== undefined && s.shift_id !== null && String(s.shift_id).trim() !== '')
                         .map((shift) => (
                           <SelectItem key={shift.shift_id} value={shift.shift_id.toString()}>
                             {shift.name} ({shift.start_time} - {shift.end_time})

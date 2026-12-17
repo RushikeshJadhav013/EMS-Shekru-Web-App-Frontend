@@ -1,0 +1,134 @@
+import React from 'react';
+import { createPortal } from 'react-dom';
+import { useCall } from '@/contexts/CallContext';
+import { IncomingCallModal } from './IncomingCallModal';
+import { OutgoingCallModal } from './OutgoingCallModal';
+import { AudioCallScreen } from './AudioCallScreen';
+import { VideoCallScreen } from './VideoCallScreen';
+import { GroupCallScreen } from './GroupCallScreen';
+
+export const CallModalHost: React.FC = () => {
+  const {
+    activeCall,
+    incomingCall,
+    localStream,
+    isMuted,
+    isCameraOn,
+    videoInputs,
+    audioOutputs,
+    selectedAudioOutputId,
+    setSelectedAudioOutputId,
+    isAudioOutputSupported,
+    formattedDuration,
+    screenShare,
+    acceptIncomingCall,
+    rejectIncomingCall,
+    endCall,
+    toggleMute,
+    toggleCamera,
+    switchCamera,
+  } = useCall();
+
+  if (incomingCall && !activeCall) {
+    const incomingNode = (
+      <IncomingCallModal
+        call={incomingCall}
+        onAccept={() => {
+          acceptIncomingCall();
+        }}
+        onReject={() => rejectIncomingCall('rejected')}
+      />
+    );
+    return typeof document !== 'undefined' ? createPortal(incomingNode, document.body) : incomingNode;
+  }
+
+  if (!activeCall) {
+    return null;
+  }
+
+  let content: React.ReactNode;
+
+  // Dedicated outgoing / terminal feedback screen before entering the live/preview call stage
+  if (
+    activeCall.status === 'requesting_media' ||
+    activeCall.status === 'ringing' ||
+    activeCall.status === 'rejected' ||
+    activeCall.status === 'busy' ||
+    activeCall.status === 'missed' ||
+    activeCall.status === 'error'
+  ) {
+    content = (
+      <OutgoingCallModal
+        call={activeCall}
+        localStream={localStream}
+        onEndCall={endCall}
+      />
+    );
+  } else if (activeCall.callMode === 'group' && activeCall.callType === 'video') {
+    content = (
+      <GroupCallScreen
+        call={activeCall}
+        isMuted={isMuted}
+        isCameraOn={isCameraOn}
+        formattedDuration={formattedDuration}
+        canSwitchCamera={videoInputs.length > 1}
+        audioOutputs={audioOutputs}
+        selectedAudioOutputId={selectedAudioOutputId}
+        isAudioOutputSupported={isAudioOutputSupported}
+        screenShare={screenShare}
+        onToggleMute={toggleMute}
+        onToggleCamera={() => {
+          toggleCamera();
+        }}
+        onSwitchCamera={() => {
+          switchCamera();
+        }}
+        onSelectAudioOutput={setSelectedAudioOutputId}
+        onEndCall={endCall}
+      />
+    );
+  } else if (activeCall.callType === 'video') {
+    content = (
+      <VideoCallScreen
+        call={activeCall}
+        isMuted={isMuted}
+        isCameraOn={isCameraOn}
+        formattedDuration={formattedDuration}
+        canSwitchCamera={videoInputs.length > 1}
+        audioOutputs={audioOutputs}
+        selectedAudioOutputId={selectedAudioOutputId}
+        isAudioOutputSupported={isAudioOutputSupported}
+        screenShare={screenShare}
+        onToggleMute={toggleMute}
+        onToggleCamera={() => {
+          toggleCamera();
+        }}
+        onSwitchCamera={() => {
+          switchCamera();
+        }}
+        onSelectAudioOutput={setSelectedAudioOutputId}
+        onEndCall={onEndCallOrClose(endCall)}
+      />
+    );
+  } else {
+    content = (
+      <AudioCallScreen
+        call={activeCall}
+        isMuted={isMuted}
+        formattedDuration={formattedDuration}
+        audioOutputs={audioOutputs}
+        selectedAudioOutputId={selectedAudioOutputId}
+        isAudioOutputSupported={isAudioOutputSupported}
+        onToggleMute={toggleMute}
+        onSelectAudioOutput={setSelectedAudioOutputId}
+        onEndCall={endCall}
+      />
+    );
+  }
+
+  return typeof document !== 'undefined' ? createPortal(content, document.body) : <>{content}</>;
+};
+
+function onEndCallOrClose(fn: () => void): () => void {
+  return fn;
+}

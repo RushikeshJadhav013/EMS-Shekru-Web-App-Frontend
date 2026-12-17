@@ -1,0 +1,147 @@
+export const INCOMING_CALL_RINGTONE_URL = '/assets/audio/modern-phone-ring.mp3';
+
+type AutoplayListener = (blocked: boolean) => void;
+
+/**
+ * Singleton audio controller for incoming Audio and Video call ringtones.
+ * Plays `/assets/audio/modern-phone-ring.mp3` in a loop while an incoming call
+ * is active, prevents duplicate playback for the same callId, recovers gracefully
+ * from browser autoplay blocks on next user interaction, and stops immediately
+ * on accept, reject, cancel, miss, end, or unmount.
+ */
+class CallRingtoneService {
+  private audio: HTMLAudioElement | null = null;
+  private activeCallId: string | null = null;
+  private isRinging = false;
+  private autoplayBlocked = false;
+  private autoplayListeners = new Set<AutoplayListener>();
+  private unlockAttached = false;
+
+  private ensureAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+      return null;
+    }
+    if (!this.audio) {
+      const el = new Audio(INCOMING_CALL_RINGTONE_URL);
+      el.loop = true;
+      el.preload = 'auto';
+      this.audio = el;
+    }
+    return this.audio;
+  }
+
+  private setAutoplayBlocked(blocked: boolean): void {
+    if (this.autoplayBlocked === blocked) return;
+    this.autoplayBlocked = blocked;
+    this.autoplayListeners.forEach((cb) => cb(blocked));
+  }
+
+  private handleUnlockInteraction = (): void => {
+    if (!this.isRinging || !this.audio) {
+      this.detachUnlockListeners();
+      return;
+    }
+
+    this.audio
+      .play()
+      .then(() => {
+        this.setAutoplayBlocked(false);
+        this.detachUnlockListeners();
+      })
+      .catch(() => {
+        // Still waiting for an eligible gesture
+      });
+  };
+
+  private attachUnlockListeners(): void {
+    if (typeof window === 'undefined' || this.unlockAttached) return;
+    this.unlockAttached = true;
+    window.addEventListener('pointerdown', this.handleUnlockInteraction, { capture: true, passive: true });
+    window.addEventListener('keydown', this.handleUnlockInteraction, { capture: true, passive: true });
+    window.addEventListener('touchstart', this.handleUnlockInteraction, { capture: true, passive: true });
+  }
+
+  private detachUnlockListeners(): void {
+    if (typeof window === 'undefined' || !this.unlockAttached) return;
+    this.unlockAttached = false;
+    window.removeEventListener('pointerdown', this.handleUnlockInteraction, { capture: true });
+    window.removeEventListener('keydown', this.handleUnlockInteraction, { capture: true });
+    window.removeEventListener('touchstart', this.handleUnlockInteraction, { capture: true });
+  }
+
+  start(callId: string): void {
+    if (!callId) return;
+
+    // Prevent duplicate playback for the same incoming call
+    if (this.isRinging && this.activeCallId === callId) {
+      return;
+    }
+
+    const audio = this.ensureAudio();
+    if (!audio) return;
+
+    if (this.isRinging && this.activeCallId !== callId) {
+      this.stop();
+    }
+
+    this.activeCallId = callId;
+    this.isRinging = true;
+    audio.loop = true;
+    audio.currentTime = 0;
+
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          // Guard in case stop() happened while play() promise was pending
+          if (!this.isRinging || this.activeCallId !== callId) {
+            audio.pause();
+            audio.currentTime = 0;
+            return;
+          }
+          this.setAutoplayBlocked(false);
+          this.detachUnlockListeners();
+        })
+        .catch(() => {
+          if (!this.isRinging || this.activeCallId !== callId) return;
+          this.setAutoplayBlocked(true);
+          this.attachUnlockListeners();
+        });
+    }
+  }
+
+  stop(callId?: string): void {
+    if (callId && this.activeCallId && this.activeCallId !== callId) {
+      return;
+    }
+
+    this.isRinging = false;
+    this.activeCallId = null;
+    this.setAutoplayBlocked(false);
+    this.detachUnlockListeners();
+
+    if (this.audio) {
+      try {
+        this.audio.pause();
+        this.audio.currentTime = 0;
+      } catch {
+        // Ignore audio element reset errors
+      }
+    }
+  }
+
+  retryPlay(): void {
+    if (!this.isRinging || !this.audio) return;
+    this.handleUnlockInteraction();
+  }
+
+  subscribeAutoplayBlocked(listener: AutoplayListener): () => void {
+    this.autoplayListeners.add(listener);
+    listener(this.autoplayBlocked);
+    return () => {
+      this.autoplayListeners.delete(listener);
+    };
+  }
+}
+
+export const callRingtoneService = new CallRingtoneService();
