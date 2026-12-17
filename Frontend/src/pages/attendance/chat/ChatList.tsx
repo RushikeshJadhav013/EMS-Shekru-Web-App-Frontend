@@ -1,9 +1,11 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Plus, Search, Users, MessageCircle, Settings2 } from 'lucide-react';
+import { Plus, Search, Users, MessageCircle, Settings2, Phone } from 'lucide-react';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
+import { useCall } from '@/contexts/CallContext';
+import { CallHistory } from '@/components/chat/calling/CallHistory';
 import { chatService } from '@/services/chatService';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,11 +23,12 @@ const ChatList: React.FC = () => {
   const { chats, isLoading, setActiveChat, activeChat, availableUsers } = useChat();
   const { user } = useAuth();
   const { themeMode } = useTheme();
+  const { callHistory } = useCall();
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddChatModal, setShowAddChatModal] = useState(false);
   const [showTypeSelector, setShowTypeSelector] = useState(false);
   const [selectedType, setSelectedType] = useState<'individual' | 'group'>('individual');
-  const [filter, setFilter] = useState<'all' | 'individual' | 'group'>('all');
+  const [filter, setFilter] = useState<'all' | 'individual' | 'group' | 'calls'>('all');
 
 
   const permissions = user ? chatService.getChatPermissions(user.role) : null;
@@ -193,11 +196,11 @@ const ChatList: React.FC = () => {
   return (
     <div className={cn("flex flex-col h-full overflow-hidden", themeClasses.background)}>
       {/* Header Area */}
-      <div className={cn("p-4 lg:p-5 border-b", themeClasses.headerBg, themeClasses.border)}>
-        <div className="flex items-center justify-between mb-5">
+      <div className={cn("p-4 border-b", themeClasses.headerBg, themeClasses.border)}>
+        <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
             <div className="flex items-center justify-center h-9 w-9 rounded-xl bg-emerald-500 shadow-md shadow-emerald-500/20">
-              <MessageCircle className="h-4.5 w-4.5 text-white" />
+              <MessageCircle className="h-[18px] w-[18px] text-white" />
             </div>
             <h1 className={cn("text-base font-bold tracking-tight", themeClasses.text)}>Messages</h1>
           </div>
@@ -207,7 +210,7 @@ const ChatList: React.FC = () => {
             onClick={() => setShowTypeSelector(true)}
             className="h-9 w-9 rounded-full hover:bg-emerald-500/10 hover:text-emerald-500 transition-colors"
           >
-            <Plus className="h-4.5 w-4.5" />
+            <Plus className="h-[18px] w-[18px]" />
           </Button>
         </div>
 
@@ -226,20 +229,22 @@ const ChatList: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center gap-1.5 mt-3.5 w-full">
+        <div className="flex flex-wrap items-center gap-1 mt-3.5 w-full">
           {[
             { id: 'all', label: 'All', icon: MessageCircle, count: chatCounts.all },
             { id: 'individual', label: 'Direct', icon: MessageCircle, count: chatCounts.individual },
             { id: 'group', label: 'Groups', icon: Users, count: chatCounts.group },
+            { id: 'calls', label: 'Calls', icon: Phone, count: callHistory.length },
           ].map((type) => {
             const Icon = type.icon;
             const isSelected = filter === type.id;
             return (
               <button
                 key={type.id}
+                type="button"
                 onClick={() => setFilter(type.id as any)}
                 className={cn(
-                  "flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-full text-[11px] sm:text-xs font-semibold uppercase tracking-tight transition-all duration-200 border flex-1 min-w-0 animate-in fade-in whitespace-nowrap",
+                  "flex-auto inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-full text-[10px] font-semibold uppercase tracking-tight transition-all duration-200 border animate-in fade-in whitespace-nowrap",
                   isSelected
                     ? "bg-emerald-500 border-emerald-500 text-white shadow-sm shadow-emerald-500/20"
                     : isDark
@@ -251,7 +256,7 @@ const ChatList: React.FC = () => {
                 <span className="whitespace-nowrap font-bold">{type.label}</span>
                 {type.count > 0 && (
                   <span className={cn(
-                    "ml-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 leading-none",
+                    "px-1 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 leading-none",
                     isSelected ? "bg-white/20 text-white" : "bg-emerald-500/10 text-emerald-500"
                   )}>
                     {type.count}
@@ -263,8 +268,17 @@ const ChatList: React.FC = () => {
         </div>
       </div>
 
-      {/* Conversations List */}
-      <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
+      {/* Conversations List or Call History */}
+      {filter === 'calls' ? (
+        <CallHistory
+          isDark={isDark}
+          onSelectChat={(cid) => {
+            const found = chats.find((c) => String(c.id) === String(cid));
+            if (found) handleChatClick(found);
+          }}
+        />
+      ) : (
+        <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
         {filteredChats.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center px-4">
             <div className="p-5 rounded-2xl bg-slate-100 dark:bg-slate-800/50 mb-4">
@@ -305,7 +319,7 @@ const ChatList: React.FC = () => {
                   )}>
                     <AvatarImage src={getChatAvatar(chat)} />
                     <AvatarFallback className="bg-gradient-to-br from-green-500 to-green-600 text-white font-black text-xs">
-                      {getChatName(chat).charAt(0).toUpperCase()}
+                      {getChatName(chat).trim().charAt(0).toUpperCase() || 'C'}
                     </AvatarFallback>
                   </Avatar>
                   <div className={cn(
@@ -353,7 +367,8 @@ const ChatList: React.FC = () => {
             );
           })
         )}
-      </div>
+        </div>
+      )}
 
       <ChatTypeSelectorModal
         isOpen={showTypeSelector}

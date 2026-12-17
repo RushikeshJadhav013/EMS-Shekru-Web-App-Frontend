@@ -16,6 +16,8 @@ import MainLayout from "@/components/layout/MainLayout";
 import RouteRestorer from "@/components/RouteRestorer";
 import { WFHProvider } from "@/contexts/WFHContext";
 import { DesktopNotificationBridge } from "@/components/notifications/DesktopNotificationBridge";
+import { CallProvider } from "@/contexts/CallContext";
+import { CallModalHost } from "@/components/chat/calling/CallModalHost";
 
 const LandingPage = lazy(() => import("@/pages/LandingPage"));
 const Login = lazy(() => import("@/pages/Login"));
@@ -76,9 +78,11 @@ const App = () => {
                         <NotificationProvider>
                           <DesktopNotificationBridge />
                           <ChatProvider>
-                            <Toaster />
-                            <Sonner />
-                            <Suspense fallback={<PageFallback />}>
+                            <CallProvider>
+                              <CallModalHost />
+                              <Toaster />
+                              <Sonner />
+                              <Suspense fallback={<PageFallback />}>
                             <Routes>
                               {/* Public Routes */}
                               <Route path="/" element={<LandingPage />} />
@@ -501,7 +505,8 @@ const App = () => {
                               {/* 404 Route */}
                               <Route path="*" element={<NotFound />} />
                             </Routes>
-                            </Suspense>
+                              </Suspense>
+                            </CallProvider>
                           </ChatProvider>
                         </NotificationProvider>
                       </HolidayProvider>
