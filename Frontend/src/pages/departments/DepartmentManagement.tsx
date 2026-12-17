@@ -28,7 +28,6 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
-import { Pagination } from "@/components/ui/pagination";
 import { toast } from "@/hooks/use-toast";
 import {
   Plus,
@@ -36,7 +35,6 @@ import {
   Building2,
   Users,
   Search,
-  ChevronRight,
   Eye,
   Loader2,
   CheckCircle2,
@@ -45,6 +43,7 @@ import {
   Activity,
   ToggleLeft,
   ToggleRight,
+  Trash2,
 } from "lucide-react";
 import { Branch, BranchData } from "@/lib/api";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -90,6 +89,10 @@ export default function BranchManagement() {
   const [selectedBranch, setSelectedBranch] = useState<ExtendedBranch | null>(
     null,
   );
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [departmentToDelete, setDepartmentToDelete] =
+    useState<ExtendedBranch | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [formData, setFormData] = useState<Partial<ExtendedBranch>>({
     name: "",
     code: "",
@@ -103,7 +106,7 @@ export default function BranchManagement() {
 
   // Pagination states
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(20);
+  const [itemsPerPage, setItemsPerPage] = useState(5);
 
   const managerName = (managerId?: string) => {
     if (!managerId) return undefined;
@@ -111,10 +114,10 @@ export default function BranchManagement() {
       (emp) =>
         String(
           emp.id ||
-            emp.user_id ||
-            emp.userId ||
-            emp.employee_id ||
-            emp.employeeId,
+          emp.user_id ||
+          emp.userId ||
+          emp.employee_id ||
+          emp.employeeId,
         ) === String(managerId),
     );
     return found?.name || found?.full_name;
@@ -146,6 +149,9 @@ export default function BranchManagement() {
   }, [filteredBranchs, currentPage, itemsPerPage]);
 
   const totalPages = Math.ceil(filteredBranchs.length / itemsPerPage);
+  const startItem =
+    filteredBranchs.length === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1;
+  const endItem = Math.min(currentPage * itemsPerPage, filteredBranchs.length);
 
   // Reset to first page when filters change
   useEffect(() => {
@@ -156,6 +162,12 @@ export default function BranchManagement() {
   useEffect(() => {
     setCurrentPage(1);
   }, [itemsPerPage]);
+
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [totalPages, currentPage]);
 
   const handleCreateBranch = () => {
     if (!formData.name || !formData.code) {
@@ -244,18 +256,18 @@ export default function BranchManagement() {
           prev.map((dept) =>
             dept.id === selectedBranch.id
               ? {
-                  ...dept,
-                  name: updated.name,
-                  code: updated.code,
-                  manager_id: updated.manager_id?.toString() ?? "none",
-                  description: updated.description ?? "",
-                  status: updated.status as "active" | "inactive",
-                  employeeCount: updated.employee_count ?? dept.employeeCount,
-                  location: updated.location ?? "",
-                  updatedAt: updated.updated_at,
-                  updated_at: updated.updated_at,
-                  created_at: dept.created_at,
-                }
+                ...dept,
+                name: updated.name,
+                code: updated.code,
+                manager_id: updated.manager_id?.toString() ?? "none",
+                description: updated.description ?? "",
+                status: updated.status as "active" | "inactive",
+                employeeCount: updated.employee_count ?? dept.employeeCount,
+                location: updated.location ?? "",
+                updatedAt: updated.updated_at,
+                updated_at: updated.updated_at,
+                created_at: dept.created_at,
+              }
               : dept,
           ),
         );
@@ -335,6 +347,46 @@ export default function BranchManagement() {
   const openViewDialog = (department: ExtendedBranch) => {
     setViewBranch(department);
     setIsViewDialogOpen(true);
+  };
+
+  const openDeleteDialog = (department: ExtendedBranch) => {
+    setDepartmentToDelete(department);
+    setIsDeleteDialogOpen(true);
+  };
+
+  const handleDeleteCancel = () => {
+    if (isDeleting) return;
+    setIsDeleteDialogOpen(false);
+    setDepartmentToDelete(null);
+  };
+
+  const handleDeleteDepartment = async () => {
+    if (!departmentToDelete || isDeleting) return;
+
+    setIsDeleting(true);
+    try {
+      await apiService.deleteDepartment(Number(departmentToDelete.id));
+      setIsDeleteDialogOpen(false);
+      setDepartmentToDelete(null);
+      await loadBranchs();
+      loadManagers();
+      toast({
+        title: "Success",
+        description: "Department deleted successfully",
+      });
+    } catch (error) {
+      console.error("Failed to delete department:", error);
+      toast({
+        title: "Error",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Failed to delete department",
+        variant: "destructive",
+      });
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   // Compute real employee count from actual employee records
@@ -939,10 +991,10 @@ export default function BranchManagement() {
                       (emp) =>
                         String(
                           emp.id ||
-                            emp.user_id ||
-                            emp.userId ||
-                            emp.employee_id ||
-                            emp.employeeId,
+                          emp.user_id ||
+                          emp.userId ||
+                          emp.employee_id ||
+                          emp.employeeId,
                         ) === String(department.manager_id ?? ""),
                     );
                     const managerNameStr = manager
@@ -1100,6 +1152,15 @@ export default function BranchManagement() {
                                 <ToggleLeft className="h-5 w-5 text-slate-400 dark:text-slate-500" />
                               )}
                             </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openDeleteDialog(department)}
+                              className="h-8 w-8 p-0 text-red-600 hover:bg-red-100 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-900/40"
+                              title="Delete department"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
                           </div>
                         </TableCell>
                       </TableRow>
@@ -1111,15 +1172,36 @@ export default function BranchManagement() {
           </div>
 
           <div className="px-6 py-5 border-t border-slate-200 dark:border-slate-800">
-            <Pagination
-              currentPage={currentPage}
-              totalPages={totalPages}
-              totalItems={filteredBranchs.length}
-              itemsPerPage={itemsPerPage}
-              onPageChange={setCurrentPage}
-              onItemsPerPageChange={setItemsPerPage}
-              showItemsPerPage={true}
-            />
+            <div
+              className="flex flex-col sm:flex-row items-center justify-end gap-4 w-full text-sm font-bold text-black dark:text-white"
+              style={{
+                fontFamily: "Inter, system-ui, -apple-system, sans-serif",
+              }}
+            >
+              <span>
+                Showing {startItem}–{endItem} of {filteredBranchs.length}{" "}
+                entries
+              </span>
+
+              <div className="flex items-center gap-2">
+                <span>Show:</span>
+                <Select
+                  value={itemsPerPage.toString()}
+                  onValueChange={(value) => setItemsPerPage(parseInt(value, 10))}
+                >
+                  <SelectTrigger className="w-20 h-8">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="5">5</SelectItem>
+                    <SelectItem value="10">10</SelectItem>
+                    <SelectItem value="20">20</SelectItem>
+                    <SelectItem value="50">50</SelectItem>
+                    <SelectItem value="100">100</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -1278,6 +1360,66 @@ export default function BranchManagement() {
               className="bg-blue-600 hover:bg-blue-700 text-white"
             >
               Edit Department
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Confirmation Dialog */}
+      <Dialog
+        open={isDeleteDialogOpen}
+        onOpenChange={(open) => {
+          if (!isDeleting) {
+            setIsDeleteDialogOpen(open);
+            if (!open) {
+              setDepartmentToDelete(null);
+            }
+          }
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md border-2 border-[#000000]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-3 text-slate-900 dark:text-white">
+              <div className="h-10 w-10 rounded-lg bg-red-100 dark:bg-red-900/40 flex items-center justify-center">
+                <Trash2 className="h-5 w-5 text-red-600 dark:text-red-400" />
+              </div>
+              <span>Delete Department</span>
+            </DialogTitle>
+          </DialogHeader>
+          <div className="py-2 space-y-2">
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Are you sure you want to delete this department?
+            </p>
+            {departmentToDelete && (
+              <p className="text-sm font-medium text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                {departmentToDelete.name} ({departmentToDelete.code})
+              </p>
+            )}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleDeleteCancel}
+              disabled={isDeleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleDeleteDepartment}
+              disabled={isDeleting}
+              className="bg-red-600 hover:bg-red-700 text-white"
+            >
+              {isDeleting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  Deleting...
+                </>
+              ) : (
+                "Delete"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

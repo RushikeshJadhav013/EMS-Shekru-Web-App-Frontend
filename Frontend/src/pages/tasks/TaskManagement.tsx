@@ -5510,10 +5510,10 @@ const TaskManagement: React.FC = () => {
                             filteredProjects.length === 0
                               ? "No projects available to export"
                               : expandedProjectsForExport.length === 1
-                              ? `Export PDF report for ${expandedProjectsForExport[0].name}`
-                              : expandedProjectsForExport.length > 1
-                              ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
-                              : "Export PDF report for all projects"
+                                ? `Export PDF report for ${expandedProjectsForExport[0].name}`
+                                : expandedProjectsForExport.length > 1
+                                  ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
+                                  : "Export PDF report for all projects"
                           }
                           className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-4 2xl:px-6 whitespace-nowrap disabled:opacity-50"
                         >
