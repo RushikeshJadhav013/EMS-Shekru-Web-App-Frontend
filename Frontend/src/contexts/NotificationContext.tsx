@@ -4,15 +4,14 @@ import { useAuth } from './AuthContext';
 import { apiService } from '@/lib/api';
 import { playNotificationChime, unlockAudio } from '@/utils/notificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getNotificationNavigationTarget, getRoleBasePath, normalizeRole } from '@/utils/navigation';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
 
-// Polling disabled - only fetch on app init/auth
-const FETCH_INTERVAL_MS = 0; // Disabled
-const POLLING_IDLE_TIMEOUT_MS = 10 * 60_000; // 10 minutes idle timeout
+// Background polling keeps in-app and desktop notifications active even when minimized or unfocused
+const FETCH_INTERVAL_MS = 30_000;
 const RETRY_DELAY_MS = 10_000; // Retry after 10 seconds on failure
-const MIN_FETCH_INTERVAL_MS = 30_000; // Minimum 30 seconds between fetches (except manual refresh)
+const MIN_FETCH_INTERVAL_MS = 28_000; // Slightly under 30s so scheduled poll ticks are not skipped by jitter
 
 export interface Notification {
   id: string;
@@ -32,6 +31,8 @@ export interface Notification {
     wfhId?: string;
     meetingId?: string;
     chatId?: string;
+    msgId?: string;
+    senderId?: string;
     expenseId?: string;
   };
   backendId?: number;
@@ -219,7 +220,16 @@ const isExpenseNotificationLike = (n: Partial<Notification> & Record<string, any
   return actionUrl === '/expenses' || actionUrl.endsWith('/expenses') || actionUrl.includes('/expenses?');
 };
 
-type RawNotificationRecord = Partial<Notification> & Record<string, unknown>;
+type NotificationLike = Partial<Notification> & {
+  notification_type?: unknown;
+  module?: unknown;
+  category?: unknown;
+  wfh_id?: unknown;
+  wfhId?: unknown;
+  wfh_request_id?: unknown;
+};
+
+type RawNotificationRecord = NotificationLike & Record<string, unknown>;
 
 type RawWFHNotification = {
   notification_id?: number;
@@ -279,7 +289,7 @@ type RawEmployeeRecord = {
   last_name?: string;
 };
 
-const isWFHNotificationLike = (n: RawNotificationRecord): boolean => {
+const isWFHNotificationLike = (n: NotificationLike): boolean => {
   const rawType = String(n?.type || n?.notification_type || n?.module || n?.category || '').toLowerCase();
   if (rawType === 'wfh' || rawType.includes('wfh') || rawType.includes('work_from_home') || rawType.includes('work from home')) {
     return true;
@@ -339,6 +349,18 @@ const canRoleReceiveWFHRequestNotification = (viewerRole?: string | null, reques
     default:
       return false;
   }
+};
+
+const isSelfGeneratedNotification = (n: Notification, currentUserId?: string): boolean => {
+  if (!currentUserId) return false;
+  if (n.metadata?.senderId && String(n.metadata.senderId) === currentUserId) return true;
+  if (n.passDetails?.from && String(n.passDetails.from) === currentUserId && String(n.passDetails.to ?? '') !== currentUserId) {
+    return true;
+  }
+  if (n.type === 'task' && n.metadata?.requesterId && String(n.metadata.requesterId) === currentUserId) {
+    return true;
+  }
+  return false;
 };
 
 const isClientPersistedNotificationId = (id: string): boolean =>
@@ -508,7 +530,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       type: 'task',
       read: notification.is_read,
       createdAt: notification.created_at,
-      actionUrl: userRole ? `/${userRole}/tasks` : '/tasks',
+      actionUrl: userRole ? `${getRoleBasePath(userRole)}/tasks` : '/tasks',
       metadata: {
         taskId: String(notification.task_id),
         requesterId: fromValue !== undefined ? String(fromValue) : undefined,
@@ -546,7 +568,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       type: 'leave',
       read: isRead,
       createdAt: notification.created_at || notification.createdAt || new Date().toISOString(),
-      actionUrl: normRole ? `/${normRole}/leaves` : '/leaves',
+      actionUrl: normRole ? `${getRoleBasePath(normRole)}/leaves` : '/leaves',
       metadata: {
         leaveId: leaveId ? String(leaveId) : undefined,
       },
@@ -679,7 +701,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       type: 'project',
       read: notification.is_read,
       createdAt: notification.created_at,
-      actionUrl: '/projects',
+      actionUrl: userRole ? `${getRoleBasePath(userRole)}/projects` : '/projects',
     };
   }, []);
 
@@ -689,6 +711,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     const chatId = notification.chat_id ? String(notification.chat_id) : '';
     const senderId = notification.sender_id ? String(notification.sender_id) : undefined;
+    if (senderId && currentUserId && senderId === currentUserId) return null;
     const { url: actionUrl } = getChatNavigationUrl(userRole, chatId, senderId);
 
     return {
@@ -1247,19 +1270,28 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           const newOnes = sortedNotifications.filter(
             n => !n.read && !seenNotificationIdsRef.current.has(n.id)
           );
-          if (newOnes.length > 0) {
+          const notifyableNewOnes = newOnes.filter(n => !isSelfGeneratedNotification(n, currentUserId));
+          if (notifyableNewOnes.length > 0) {
             // Play chime once regardless of how many new notifications arrived
             playNotificationChime();
-            // Fire desktop notification for each new one
-            newOnes.forEach(n => {
-              sendDesktopNotification(n.title, { body: n.message });
+            // Fire native desktop notification for each new non-self notification
+            notifyableNewOnes.forEach(n => {
+              const target = getNotificationNavigationTarget(n, userRole);
+              const tag = n.type === 'chat' && n.metadata?.msgId
+                ? `staffly-chat-msg-${n.metadata.msgId}`
+                : `staffly-${n.id}`;
+              sendDesktopNotification(n.title, {
+                body: n.message,
+                tag,
+                url: target.url,
+                state: target.state,
+                notificationId: n.id,
+                type: n.type,
+              });
             });
-            // Mark them as seen to prevent duplicate sounds
-            newOnes.forEach(n => seenNotificationIdsRef.current.add(n.id));
-          } else {
-            // Seed any remaining unseen IDs (e.g. read ones)
-            sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
           }
+          // Mark all new/unseen IDs as seen to prevent duplicate sounds or alerts
+          sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
           previousUnreadCountRef.current = currentUnreadCount;
         }
 
@@ -1286,11 +1318,6 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [user, mapBackendTaskNotification, mapBackendLeaveNotification, mapBackendShiftNotification, mapBackendWFHNotification, mapBackendMeetingNotification, mapBackendSalaryNotification, mapBackendProjectNotification, mapBackendChatNotification, mapBackendAttendanceNotification, mapBackendHiringNotification, mapBackendExpenseNotification, stopPolling, sendDesktopNotification]);
 
-  const schedulePollingStop = useCallback(() => {
-    if (pollIdleTimeoutRef.current) window.clearTimeout(pollIdleTimeoutRef.current);
-    pollIdleTimeoutRef.current = window.setTimeout(() => stopPolling(), POLLING_IDLE_TIMEOUT_MS);
-  }, [stopPolling]);
-
   useEffect(() => {
     if (!user) {
       stopPolling();
@@ -1307,9 +1334,18 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       fetchBackendNotifications(true);
     }
 
+    // Keep background polling active so desktop notifications fire when minimized or in another app
+    if (pollIntervalRef.current) {
+      window.clearInterval(pollIntervalRef.current);
+    }
+    pollIntervalRef.current = window.setInterval(() => {
+      fetchBackendNotifications(false);
+    }, FETCH_INTERVAL_MS);
+
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') fetchBackendNotifications(false);
-      else stopPolling();
+      if (document.visibilityState === 'visible') {
+        fetchBackendNotifications(false);
+      }
     };
 
     const handleWfhUpdated = () => {
@@ -1334,7 +1370,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const addNotification = (notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
     if (!user || !areNotificationsEnabled()) return;
 
-    // Self-filter logic
+    // Self-filter logic: never notify about actions performed by the current user
+    if (notification.metadata?.senderId && String(notification.metadata.senderId) === String(user.id)) {
+      return;
+    }
     if ((notification.type === 'task' || notification.type === 'leave' || notification.type === 'wfh' || notification.type === 'expenses') && notification.metadata?.requesterId) {
       if (String(notification.metadata.requesterId) === String(user.id)) return;
     }
@@ -1384,7 +1423,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     // Play sound & desktop notification for programmatic additions
     playNotificationChime();
-    sendDesktopNotification(notification.title, { body: notification.message });
+    const target = getNotificationNavigationTarget(newNotification, user.role);
+    sendDesktopNotification(notification.title, {
+      body: notification.message,
+      tag: `staffly-${newNotification.id}`,
+      url: target.url,
+      state: target.state,
+      notificationId: newNotification.id,
+      type: newNotification.type,
+    });
 
     // Track as seen to avoid duplicate sound on next fetch
     seenNotificationIdsRef.current.add(newNotification.id);

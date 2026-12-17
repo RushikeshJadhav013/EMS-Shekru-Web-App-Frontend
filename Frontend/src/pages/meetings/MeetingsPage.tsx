@@ -108,6 +108,15 @@ const MeetingsPage: React.FC = () => {
     const [viewMeeting, setViewMeeting] = useState<Meeting | null>(null);
     const [participantSearchQuery, setParticipantSearchQuery] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [formErrors, setFormErrors] = useState<{
+        type?: string;
+        title?: string;
+        start_time?: string;
+        end_time?: string;
+        team_id?: string;
+        project_id?: string;
+        meeting_url?: string;
+    }>({});
     const ITEMS_PER_PAGE = 9;
     const [allPage, setAllPage] = useState(1);
     const [myPage, setMyPage] = useState(1);
@@ -547,10 +556,68 @@ const PaginationBar = ({ page, total, onChange }: { page: number; total: number;
 };
 
 const handleCreateMeeting = async () => {
-    if (!formData.title || !formData.meeting_url || !formData.start_time || !formData.end_time) {
+    const nextErrors: {
+        type?: string;
+        title?: string;
+        start_time?: string;
+        end_time?: string;
+        team_id?: string;
+        project_id?: string;
+        meeting_url?: string;
+    } = {};
+
+    if (!formData.type) {
+        nextErrors.type = "Meeting type is required";
+    }
+    if (!formData.title.trim()) {
+        nextErrors.title = "Meeting title is required";
+    }
+    if (!formData.start_time) {
+        nextErrors.start_time = "Start time is required";
+    }
+    if (!formData.end_time) {
+        nextErrors.end_time = "End time is required";
+    } else if (formData.start_time && new Date(formData.end_time) <= new Date(formData.start_time)) {
+        nextErrors.end_time = "End time must be after start time";
+    }
+    if (formData.type === "team" && !isTeamLead && !formData.team_id) {
+        nextErrors.team_id = "Department is required";
+    }
+    if (formData.type === "project" && !formData.project_id) {
+        nextErrors.project_id = "Project is required";
+    }
+    if (!formData.meeting_url.trim()) {
+        nextErrors.meeting_url = "Meeting URL is required";
+    }
+
+    setFormErrors(nextErrors);
+
+    const orderedFields: Array<{ key: keyof typeof nextErrors; id: string }> = [
+        { key: "type", id: "meeting-type" },
+        { key: "title", id: "meeting-title" },
+        { key: "start_time", id: "meeting-start-time" },
+        { key: "end_time", id: "meeting-end-time" },
+        { key: "team_id", id: "meeting-team-id" },
+        { key: "project_id", id: "meeting-project-id" },
+        { key: "meeting_url", id: "meeting-url" },
+    ];
+
+    const firstInvalid = orderedFields.find((f) => Boolean(nextErrors[f.key]));
+    if (firstInvalid) {
+        window.requestAnimationFrame(() => {
+            const el = document.getElementById(firstInvalid.id);
+            el?.scrollIntoView({ behavior: "smooth", block: "center" });
+            if (el && typeof el.focus === "function") {
+                try {
+                    el.focus({ preventScroll: true });
+                } catch {
+                    el.focus();
+                }
+            }
+        });
         toast({
             title: "Missing Information",
-            description: "Please fill in all required fields.",
+            description: nextErrors[firstInvalid.key] || "Please fill in all required fields.",
             variant: "destructive",
         });
         return;
@@ -633,10 +700,12 @@ const resetForm = () => {
     });
     setSelectedMeeting(null);
     setParticipantSearchQuery("");
+    setFormErrors({});
 };
 
 const openEditDialog = (meeting: Meeting) => {
     setSelectedMeeting(meeting);
+    setFormErrors({});
     setFormData({
         title: meeting.title,
         description: meeting.description || "",
@@ -824,8 +893,8 @@ const toggleParticipant = (userId: number) => {
                     </Button>
 
                     <Dialog open={isCreateDialogOpen} onOpenChange={(open) => { setIsCreateDialogOpen(open); if (!open) resetForm(); }}>
-                        <DialogContent className="sm:max-w-[650px] rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden">
-                            <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-5 text-white">
+                        <DialogContent className="w-[95vw] sm:max-w-[650px] max-h-[90vh] flex flex-col rounded-[2rem] border-none shadow-2xl p-0 overflow-hidden [&>button]:text-white [&>button:hover]:bg-white/20">
+                            <div className="dialog-header shrink-0 bg-gradient-to-br from-blue-600 to-indigo-700 px-6 py-5 pr-14 text-white">
                                 <DialogTitle className="text-xl font-black uppercase tracking-tighter !text-white">
                                     {selectedMeeting ? 'Edit Meeting' : 'Schedule Meeting'}
                                 </DialogTitle>
@@ -834,10 +903,12 @@ const toggleParticipant = (userId: number) => {
                                 </DialogDescription>
                             </div>
 
-                            <div className="p-5 space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar">
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Type</Label>
+                            <div className="!p-6 space-y-4 flex-1 min-h-0 overflow-y-auto custom-scrollbar">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-type" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Meeting Type <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select
                                             value={formData.type || "one-to-one"}
                                             onValueChange={(v: any) => {
@@ -863,10 +934,14 @@ const toggleParticipant = (userId: number) => {
                                                     }
                                                 }
                                                 setFormData(newFormData);
+                                                setFormErrors(prev => ({ ...prev, type: undefined, team_id: undefined, project_id: undefined }));
                                             }}
-
                                         >
-                                            <SelectTrigger className="rounded-xl h-11 border-slate-200">
+                                            <SelectTrigger
+                                                id="meeting-type"
+                                                aria-invalid={Boolean(formErrors.type)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.type ? "border-red-500 focus:ring-red-500" : "border-slate-200"}`}
+                                            >
                                                 <SelectValue placeholder="Select type" />
                                             </SelectTrigger>
                                             <SelectContent className="rounded-xl">
@@ -876,47 +951,126 @@ const toggleParticipant = (userId: number) => {
                                                 {canCreateOneToOne && <SelectItem value="one-to-one">1:1 meeting</SelectItem>}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.type && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.type}</p>
+                                        )}
                                     </div>
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting Title</Label>
-                                        <Input placeholder="Meeting title" className="rounded-xl h-11" value={formData.title} onChange={e => setFormData({ ...formData, title: e.target.value })} />
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-title" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Meeting Title <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-title"
+                                            placeholder="Meeting title"
+                                            aria-invalid={Boolean(formErrors.title)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.title ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.title}
+                                            onChange={e => {
+                                                const value = e.target.value;
+                                                setFormData({ ...formData, title: value });
+                                                setFormErrors(prev => ({ ...prev, title: value.trim() ? undefined : "Meeting title is required" }));
+                                            }}
+                                        />
+                                        {formErrors.title && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.title}</p>
+                                        )}
                                     </div>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Start Time</Label>
-                                        <Input type="datetime-local" className="rounded-xl h-11" value={formData.start_time} onChange={(e) => setFormData({ ...formData, start_time: e.target.value })} />
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-start-time" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Start Time <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-start-time"
+                                            type="datetime-local"
+                                            aria-invalid={Boolean(formErrors.start_time)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.start_time ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.start_time}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setFormData({ ...formData, start_time: val });
+                                                setFormErrors(prev => ({
+                                                    ...prev,
+                                                    start_time: val ? undefined : "Start time is required",
+                                                    end_time: formData.end_time && val && new Date(formData.end_time) <= new Date(val)
+                                                        ? "End time must be after start time"
+                                                        : (formData.end_time ? undefined : prev.end_time),
+                                                }));
+                                            }}
+                                        />
+                                        {formErrors.start_time && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.start_time}</p>
+                                        )}
                                     </div>
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">End Time</Label>
-                                        <Input type="datetime-local" className="rounded-xl h-11" value={formData.end_time} onChange={(e) => setFormData({ ...formData, end_time: e.target.value })} />
+                                    <div className="grid gap-1.5 min-w-0">
+                                        <Label htmlFor="meeting-end-time" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            End Time <span className="text-red-500">*</span>
+                                        </Label>
+                                        <Input
+                                            id="meeting-end-time"
+                                            type="datetime-local"
+                                            aria-invalid={Boolean(formErrors.end_time)}
+                                            className={`rounded-xl h-11 w-full ${formErrors.end_time ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                            value={formData.end_time}
+                                            onChange={(e) => {
+                                                const val = e.target.value;
+                                                setFormData({ ...formData, end_time: val });
+                                                setFormErrors(prev => ({
+                                                    ...prev,
+                                                    end_time: !val
+                                                        ? "End time is required"
+                                                        : formData.start_time && new Date(val) <= new Date(formData.start_time)
+                                                            ? "End time must be after start time"
+                                                            : undefined,
+                                                }));
+                                            }}
+                                        />
+                                        {formErrors.end_time && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.end_time}</p>
+                                        )}
                                     </div>
                                 </div>
 
                                 {formData.type === 'team' && !isTeamLead && (
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Department</Label>
+                                    <div className="grid gap-1.5">
+                                        <Label htmlFor="meeting-team-id" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Select Department <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select value={formData.team_id?.toString() || ""} onValueChange={(v) => {
                                             const tId = v ? parseInt(v) : undefined;
                                             setFormData({ ...formData, team_id: tId, participant_ids: [] });
+                                            setFormErrors(prev => ({ ...prev, team_id: tId ? undefined : "Department is required" }));
                                         }}>
-                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Department" /></SelectTrigger>
+                                            <SelectTrigger
+                                                id="meeting-team-id"
+                                                aria-invalid={Boolean(formErrors.team_id)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.team_id ? "border-red-500 focus:ring-red-500" : ""}`}
+                                            >
+                                                <SelectValue placeholder="Choose Department" />
+                                            </SelectTrigger>
                                             <SelectContent>
                                                 {departments.map((d: any) => <SelectItem key={d.id} value={d.id?.toString()}>{d.name || "Unnamed"}</SelectItem>)}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.team_id && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.team_id}</p>
+                                        )}
                                     </div>
                                 )}
 
                                 {formData.type === 'project' && (
-                                    <div className="grid gap-2">
-                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Select Project</Label>
+                                    <div className="grid gap-1.5">
+                                        <Label htmlFor="meeting-project-id" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Select Project <span className="text-red-500">*</span>
+                                        </Label>
                                         <Select
                                             value={formData.project_id?.toString() || ""}
                                             onValueChange={async (v) => {
                                                 const pId = v ? parseInt(v) : undefined;
                                                 const newFormData = { ...formData, project_id: pId, participant_ids: [] };
+                                                setFormErrors(prev => ({ ...prev, project_id: pId ? undefined : "Project is required" }));
                                                 if (pId) {
                                                     try {
                                                         const members = await apiService.getProjectMembers(pId);
@@ -931,17 +1085,42 @@ const toggleParticipant = (userId: number) => {
                                                 setFormData(newFormData);
                                             }}
                                         >
-                                            <SelectTrigger className="rounded-xl h-11"><SelectValue placeholder="Choose Project" /></SelectTrigger>
+                                            <SelectTrigger
+                                                id="meeting-project-id"
+                                                aria-invalid={Boolean(formErrors.project_id)}
+                                                className={`rounded-xl h-11 w-full ${formErrors.project_id ? "border-red-500 focus:ring-red-500" : ""}`}
+                                            >
+                                                <SelectValue placeholder="Choose Project" />
+                                            </SelectTrigger>
                                             <SelectContent>
                                                 {projects.map((p: any) => <SelectItem key={p.project_id || p.id} value={(p.project_id || p.id)?.toString()}>{p.name}</SelectItem>)}
                                             </SelectContent>
                                         </Select>
+                                        {formErrors.project_id && (
+                                            <p className="text-xs font-semibold text-red-500">{formErrors.project_id}</p>
+                                        )}
                                     </div>
                                 )}
 
-                                <div className="grid gap-2">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">Meeting URL</Label>
-                                    <Input placeholder="https://..." className="rounded-xl h-11" value={formData.meeting_url} onChange={(e) => setFormData({ ...formData, meeting_url: e.target.value })} />
+                                <div className="grid gap-1.5">
+                                    <Label htmlFor="meeting-url" className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                        Meeting URL <span className="text-red-500">*</span>
+                                    </Label>
+                                    <Input
+                                        id="meeting-url"
+                                        placeholder="https://..."
+                                        aria-invalid={Boolean(formErrors.meeting_url)}
+                                        className={`rounded-xl h-11 w-full ${formErrors.meeting_url ? "border-red-500 focus-visible:ring-red-500" : ""}`}
+                                        value={formData.meeting_url}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setFormData({ ...formData, meeting_url: val });
+                                            setFormErrors(prev => ({ ...prev, meeting_url: val.trim() ? undefined : "Meeting URL is required" }));
+                                        }}
+                                    />
+                                    {formErrors.meeting_url && (
+                                        <p className="text-xs font-semibold text-red-500">{formErrors.meeting_url}</p>
+                                    )}
                                 </div>
 
                                 <div className="grid gap-2">
@@ -949,19 +1128,21 @@ const toggleParticipant = (userId: number) => {
                                     <Textarea placeholder="Agenda..." className="rounded-xl" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} />
                                 </div>
 
-                                <div className="space-y-4">
-                                    <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest flex items-center justify-between">
-                                        Participants
+                                <div className="space-y-3">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <Label className="text-[10px] uppercase font-black text-slate-400 tracking-widest">
+                                            Participants
+                                        </Label>
                                         <div className="flex items-center gap-3">
-                                            <span className="text-blue-600 font-black">{formData.participant_ids.length} selected</span>
-                                                {(isEmployee || formData.type !== 'one-to-one') && (
-                                                    <div className="flex gap-2">
-                                                        <button type="button" onClick={selectAllParticipants} className="text-[9px] uppercase font-black text-blue-600">Select All</button>
-                                                        <button type="button" onClick={deselectAll} className="text-[9px] uppercase font-black text-rose-600">Clear</button>
-                                                    </div>
-                                                )}
+                                            <span className="text-xs uppercase text-blue-600 font-bold tracking-wide">{formData.participant_ids.length} selected</span>
+                                            {(isEmployee || formData.type !== 'one-to-one') && (
+                                                <div className="flex gap-2">
+                                                    <button type="button" onClick={selectAllParticipants} className="text-xs uppercase font-bold text-blue-600 hover:underline">Select All</button>
+                                                    <button type="button" onClick={deselectAll} className="text-xs uppercase font-bold text-rose-600 hover:underline">Clear</button>
+                                                </div>
+                                            )}
                                         </div>
-                                    </Label>
+                                    </div>
 
                                     {selectedParticipantItems.length > 0 && (
                                         <div className="flex flex-wrap gap-1.5 max-h-[72px] overflow-y-auto custom-scrollbar">
@@ -988,10 +1169,10 @@ const toggleParticipant = (userId: number) => {
                                     )}
 
                                     <div className="relative">
-                                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3 w-3 text-slate-400" />
+                                        <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                                         <Input
                                             placeholder={isEmployee ? "Filter project members by name..." : "Filter by name or department..."}
-                                            className="pl-9 h-9 rounded-xl text-[10px]"
+                                            className="pl-10 h-11 rounded-xl text-sm"
                                             value={participantSearchQuery}
                                             onChange={(e) => setParticipantSearchQuery(e.target.value)}
                                         />
@@ -1025,34 +1206,34 @@ const toggleParticipant = (userId: number) => {
                                                                     : "No participants available."}
                                                         </div>
                                                     ) : (
-                                                    <div className="grid grid-cols-2 gap-3 max-h-[200px] overflow-y-auto custom-scrollbar">
-                                                        {filteredParticipants.map((emp: any) => {
-                                                            const empId = Number(emp.user_id ?? emp.id);
-                                                            const isSelected = formData.participant_ids.includes(empId);
-                                                            return (
-                                                                <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
-                                                                    <Checkbox checked={isSelected} className="pointer-events-none shrink-0" />
-                                                                    <div className="flex flex-col truncate min-w-0">
-                                                                        <span className="text-[10px] font-bold truncate">{emp.name}</span>
-                                                                        {isEmployee && Array.isArray(emp.projectNames) && emp.projectNames.length > 0 ? (
-                                                                            <span className="text-[8px] text-slate-400 truncate font-medium">
-                                                                                {emp.projectNames.join(', ')}
-                                                                            </span>
-                                                                        ) : (
-                                                                            emp.role && <span className="text-[8px] text-slate-400 uppercase font-medium">{emp.role.replace(/_/g, ' ')}</span>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                            );
-                                        })}
-                                    </div>
-                                )}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[200px] overflow-y-auto overflow-x-hidden custom-scrollbar pr-1">
+                                            {filteredParticipants.map((emp: any) => {
+                                                const empId = Number(emp.user_id ?? emp.id);
+                                                const isSelected = formData.participant_ids.includes(empId);
+                                                return (
+                                                    <div key={empId} onClick={() => toggleParticipant(empId)} className={`flex items-center gap-3 p-3 rounded-2xl cursor-pointer border min-w-0 transition-colors ${isSelected ? 'bg-blue-50 border-blue-200' : 'hover:bg-slate-50 border-slate-100'}`}>
+                                                        <Checkbox checked={isSelected} className="pointer-events-none shrink-0" />
+                                                        <div className="flex flex-col min-w-0 flex-1">
+                                                            <span className="text-sm font-semibold text-slate-900 truncate">{emp.name}</span>
+                                                            {isEmployee && Array.isArray(emp.projectNames) && emp.projectNames.length > 0 ? (
+                                                                <span className="text-xs text-slate-500 truncate font-medium">
+                                                                    {emp.projectNames.join(', ')}
+                                                                </span>
+                                                            ) : (
+                                                                emp.role && <span className="text-xs text-slate-500 uppercase font-medium truncate">{emp.role.replace(/_/g, ' ')}</span>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
                                 </div>
                             </div>
 
-                            <DialogFooter className="p-5 bg-slate-50 flex justify-center gap-3 border-t">
-                                <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-xs">Cancel</Button>
-                                <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-black text-xs px-10">
+                            <DialogFooter className="shrink-0 !px-6 !py-4 bg-slate-50 dark:bg-slate-900/50 flex justify-end gap-3 border-t">
+                                <Button variant="ghost" onClick={() => setIsCreateDialogOpen(false)} className="rounded-xl h-11 px-6 font-bold text-sm">Cancel</Button>
+                                <Button disabled={isSubmitting} onClick={handleCreateMeeting} className="rounded-xl h-11 bg-blue-600 text-white font-bold text-sm px-8">
                                     {isSubmitting ? "Saving..." : selectedMeeting ? "Update Meeting" : "Schedule Meeting"}
                                 </Button>
                             </DialogFooter>
@@ -1111,20 +1292,20 @@ const toggleParticipant = (userId: number) => {
                         </div>
 
                         <Tabs value={typeFilter} onValueChange={handleTypeFilterChange} className="w-full">
-                            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
-                                <TabsList className="h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto">
-                                    <TabsTrigger value="all" className="rounded-2xl px-6 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
-                                    <TabsTrigger value="one-to-one" className="rounded-2xl px-6 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
-                                    <TabsTrigger value="company" className="rounded-2xl px-6 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
-                                    <TabsTrigger value="project" className="rounded-2xl px-6 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
-                                    <TabsTrigger value="team" className="rounded-2xl px-6 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
+                            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 mb-8">
+                                <TabsList className="h-auto min-h-14 p-1.5 rounded-[1.5rem] bg-white dark:bg-slate-900 shadow-sm border-2 border-[#000000] mx-auto xl:mx-0 flex-wrap justify-center">
+                                    <TabsTrigger value="all" className="rounded-2xl px-5 data-[state=active]:bg-slate-900 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>All Meetings</TabsTrigger>
+                                    <TabsTrigger value="one-to-one" className="rounded-2xl px-5 data-[state=active]:bg-amber-500 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>1:1 meeting</TabsTrigger>
+                                    <TabsTrigger value="company" className="rounded-2xl px-5 data-[state=active]:bg-indigo-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Townhall meeting</TabsTrigger>
+                                    <TabsTrigger value="project" className="rounded-2xl px-5 data-[state=active]:bg-blue-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Project meeting</TabsTrigger>
+                                    <TabsTrigger value="team" className="rounded-2xl px-5 data-[state=active]:bg-rose-600 data-[state=active]:text-white" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "bold" }}>Team meeting</TabsTrigger>
                                 </TabsList>
-                                <div className="flex items-center gap-3">
+                                <div className="flex flex-wrap items-center justify-center xl:justify-end gap-3 shrink-0">
                                     <div className="relative">
                                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                                        <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+                                        <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm w-[200px] sm:w-[220px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
                                     </div>
-                                    <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[150px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+                                    <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
                                 </div>
                             </div>
 

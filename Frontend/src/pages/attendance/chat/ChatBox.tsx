@@ -188,6 +188,20 @@ const ChatBox: React.FC = () => {
     return displayedChat?.createdBy?.toString() === user?.id?.toString() || user?.role === 'admin';
   }, [displayedChat, user]);
 
+  const isOtherParticipantOnline = useMemo(() => {
+    if (!displayedChat || displayedChat.type === 'group') return false;
+    const currentUserId = user?.id?.toString();
+    const otherParticipant = displayedChat.participants?.find(
+      (p) => p.userId?.toString() !== currentUserId
+    );
+    if (!otherParticipant) return false;
+    if (otherParticipant.isOnline === true) return true;
+    const matchedUser = availableUsers?.find(
+      (u) => u.id?.toString() === otherParticipant.userId?.toString()
+    );
+    return matchedUser?.isOnline === true;
+  }, [displayedChat, availableUsers, user?.id]);
+
   useEffect(() => {
     if (activeChat && chatId && String(activeChat.id) === String(chatId) && messages.length > 0) {
       const unreadMessageIds = messages
@@ -617,7 +631,7 @@ const ChatBox: React.FC = () => {
             <div className={cn(
               "absolute -bottom-0.5 -right-0.5 h-3 w-3 border-2 rounded-full shadow-sm",
               isDark ? "border-[#202c33]" : "border-white",
-              displayedChat?.type === 'group' ? "bg-indigo-500" : (displayedChat?.isOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600")
+              displayedChat?.type === 'group' ? "bg-indigo-500" : (isOtherParticipantOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600")
             )} />
           </div>
 
@@ -646,7 +660,7 @@ const ChatBox: React.FC = () => {
               </p>
             ) : (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                {displayedChat?.isOnline ? 'Online' : 'Offline'}
+                {isOtherParticipantOnline ? 'Online' : 'Offline'}
               </p>
             )}
           </div>

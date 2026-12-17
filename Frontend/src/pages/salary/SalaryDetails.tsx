@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiService } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
+import { nowIST } from '@/utils/timezone';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -34,7 +35,7 @@ import {
     Calendar,
     CalendarDays,
     Clock,
-    DollarSign,
+    IndianRupee,
     TrendingUp,
     AlertCircle,
     Edit,
@@ -80,6 +81,62 @@ interface SalarySlipHistoryItem {
     email_sent_at?: string;
     generated_at: string;
     file_path?: string;
+    payment_status?: string;
+    payment_reference?: string;
+    reference_number?: string;
+    utr_number?: string;
+    transaction_id?: string;
+    ref_no?: string;
+    payment_date?: string;
+    paid_at?: string;
+    payment_mode?: string;
+    annual_ctc?: number;
+    total_deductions?: number;
+    leave_deduction?: number;
+    working_days?: number;
+    paid_days?: number;
+    employee_name?: string;
+    employee_id?: string;
+    designation?: string;
+    department?: string;
+    basic_salary?: number;
+    hra?: number;
+    special_allowance?: number;
+    medical_allowance?: number;
+    conveyance_allowance?: number;
+    other_allowance?: number;
+    professional_tax?: number;
+    pf_employee?: number;
+    other_deduction?: number;
+    optional_deduction_1_label?: string;
+    optional_deduction_1_amount?: number;
+    optional_deduction_2_label?: string;
+    optional_deduction_2_amount?: number;
+    optional_deduction_3_label?: string;
+    optional_deduction_3_amount?: number;
+    optional_deduction_4_label?: string;
+    optional_deduction_4_amount?: number;
+    earnings?: Array<{ name?: string; label?: string; amount?: number }>;
+    deductions?: Array<{ name?: string; label?: string; amount?: number }>;
+    [key: string]: unknown;
+}
+
+interface EmployeeProfileSummary {
+    id?: string | number;
+    employee_id?: string;
+    employeeId?: string;
+    name?: string;
+    email?: string;
+    designation?: string;
+    department?: string;
+    role?: string;
+    phone?: string;
+}
+
+interface SalarySlipViewDetail {
+    slip: SalarySlipHistoryItem;
+    salaryDetails: SalaryStructure | null;
+    rawSalaryDetails: Record<string, unknown> | null;
 }
 
 const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => {
@@ -99,10 +156,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const [isSalarySlipSending, setIsSalarySlipSending] = useState(false);
     const [userName, setUserName] = useState<string | null>(null);
     const [userEmail, setUserEmail] = useState<string | null>(null);
+    const [employeeProfile, setEmployeeProfile] = useState<EmployeeProfileSummary | null>(null);
     const [showIncrementForm, setShowIncrementForm] = useState(false);
     const [isCreatingIncrement, setIsCreatingIncrement] = useState(false);
     const [salarySlipHistory, setSalarySlipHistory] = useState<SalarySlipHistoryItem[]>([]);
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+    const historyRequestIdRef = React.useRef(0);
+    const [viewingSlipDetail, setViewingSlipDetail] = useState<SalarySlipViewDetail | null>(null);
+    const [isLoadingSlipDetail, setIsLoadingSlipDetail] = useState(false);
     const [isOfferLetterDialogOpen, setIsOfferLetterDialogOpen] = useState(false);
     const [offerLetterForm, setOfferLetterForm] = useState({
         letter_date: '',
@@ -124,7 +185,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const canEdit = userRole === 'admin' || (userRole === 'hr' && !isSelf);
 
     const [showSensitive, setShowSensitive] = useState(false);
-    const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
+    const [selectedYear, setSelectedYear] = useState(() => nowIST().getFullYear());
     const [selectedMonth, setSelectedMonth] = useState<string>("all");
     const [isAnnexureSending, setIsAnnexureSending] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
@@ -167,22 +228,51 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
         return [...increments].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }, [increments]);
 
-    const uniqueArchiveSlips = React.useMemo(() => {
+    const uniqueSelectedYearSlips = React.useMemo(() => {
         return Array.from(
             salarySlipHistory
-                .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+                .filter((slip) => {
+                    const slipYear = Number(slip.year);
+                    const slipMonth = Number(slip.month);
+                    const matchesUser =
+                        !targetUserId ||
+                        slip.user_id == null ||
+                        String(slip.user_id) === String(targetUserId);
+                    return (
+                        matchesUser &&
+                        slipYear === Number(selectedYear) &&
+                        slipMonth >= 1 &&
+                        slipMonth <= 12
+                    );
+                })
                 .reduce((acc, slip) => {
-                    const key = `${slip.year}-${slip.month}`;
-                    if (!acc.has(key) || new Date(slip.generated_at).getTime() > new Date(acc.get(key)!.generated_at).getTime()) {
+                    const key = `${Number(slip.year)}-${Number(slip.month)}`;
+                    const existing = acc.get(key);
+                    const slipTime = slip.generated_at ? new Date(slip.generated_at).getTime() : 0;
+                    const existingTime = existing?.generated_at ? new Date(existing.generated_at).getTime() : 0;
+                    if (!existing || slipTime > existingTime) {
                         acc.set(key, slip);
                     }
                     return acc;
                 }, new Map<string, SalarySlipHistoryItem>()).values()
-        ).sort((a, b) => {
-            if (b.year !== a.year) return b.year - a.year;
-            return b.month - a.month;
-        });
-    }, [salarySlipHistory, selectedMonth]);
+        );
+    }, [salarySlipHistory, selectedYear, targetUserId]);
+
+    const selectedYearNetSelection = React.useMemo(() => {
+        return uniqueSelectedYearSlips.reduce((total, slip) => {
+            const net = Number(slip.net_salary ?? 0);
+            return total + (Number.isFinite(net) ? net : 0);
+        }, 0);
+    }, [uniqueSelectedYearSlips]);
+
+    const uniqueArchiveSlips = React.useMemo(() => {
+        return uniqueSelectedYearSlips
+            .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+            .sort((a, b) => {
+                if (b.year !== a.year) return b.year - a.year;
+                return b.month - a.month;
+            });
+    }, [uniqueSelectedYearSlips, selectedMonth]);
 
     const months = [
         "January", "February", "March", "April", "May", "June",
@@ -412,10 +502,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             };
 
             const userData = await apiService.getEmployeeWithPAN(targetUserId);
-            if (userData && userData.name) {
-                setUserName(userData.name);
-                setUserEmail(userData.email);
-                console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card });
+            if (userData) {
+                setEmployeeProfile(userData);
+                if (userData.name) {
+                    setUserName(userData.name);
+                    setUserEmail(userData.email);
+                    console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card });
+                }
             }
 
             setSalaryData(mappedSalary);
@@ -442,11 +535,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 return;
             }
             const userData = await apiService.getEmployeeWithPAN(targetUserId);
-            if (userData && userData.name) {
-                setUserName(userData.name);
-                setUserEmail(userData.email);
-                setIsVerified(userData.is_verified ?? null);
-                console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card, verified: userData.is_verified });
+            if (userData) {
+                setEmployeeProfile(userData);
+                if (userData.name) {
+                    setUserName(userData.name);
+                    setUserEmail(userData.email);
+                    setIsVerified(userData.is_verified ?? null);
+                    console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card, verified: userData.is_verified });
+                }
             }
         } catch (err: any) {
             console.error("Failed to load user details", err);
@@ -478,11 +574,15 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     }, [targetUserId, toast]);
 
     const loadSalarySlipHistory = useCallback(async () => {
+        const requestId = ++historyRequestIdRef.current;
         try {
             setIsLoadingHistory(true);
             const data = await apiService.getSalarySlipHistory(targetUserId!, selectedYear);
-            setSalarySlipHistory(data?.history || []);
+            if (requestId !== historyRequestIdRef.current) return;
+            const history: SalarySlipHistoryItem[] = data?.history || [];
+            setSalarySlipHistory(history);
         } catch (error: any) {
+            if (requestId !== historyRequestIdRef.current) return;
             // Silently ignore 404 (no employee / no salary record) — expected for users
             // without a salary record. Only surface unexpected errors to the user.
             const msg = error?.message || '';
@@ -498,7 +598,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             }
             setSalarySlipHistory([]);
         } finally {
-            setIsLoadingHistory(false);
+            if (requestId === historyRequestIdRef.current) {
+                setIsLoadingHistory(false);
+            }
         }
     }, [targetUserId, selectedYear, toast]);
 
@@ -631,6 +733,78 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
         const len = value.length;
         if (len <= visibleChars) return value;
         return '*'.repeat(len - visibleChars) + value.slice(-visibleChars);
+    };
+
+    const handleViewSlip = async (slip: SalarySlipHistoryItem) => {
+        setViewingSlipDetail({
+            slip,
+            salaryDetails: salaryData,
+            rawSalaryDetails: (salaryData as unknown as Record<string, unknown>) || null,
+        });
+
+        if (!targetUserId) return;
+        setIsLoadingSlipDetail(true);
+        try {
+            const [monthSalaryRes, empRes] = await Promise.all([
+                apiService
+                    .getSalaryDetails(targetUserId, slip.month, slip.year)
+                    .catch(() => null),
+                employeeProfile
+                    ? Promise.resolve(employeeProfile)
+                    : apiService.getEmployeeWithPAN(targetUserId).catch(() => null),
+            ]);
+
+            if (empRes && !employeeProfile) {
+                setEmployeeProfile(empRes);
+            }
+
+            if (monthSalaryRes && typeof monthSalaryRes === 'object') {
+                const mappedMonthSalary: SalaryStructure = {
+                    ...(salaryData || ({} as SalaryStructure)),
+                    id: monthSalaryRes.id || salaryData?.id || `sal_${targetUserId}`,
+                    userId: String(monthSalaryRes.user_id || monthSalaryRes.userId || targetUserId),
+                    annualCtc: monthSalaryRes.display_ctc_annual ?? monthSalaryRes.package_ctc_annual ?? monthSalaryRes.annualCtc ?? salaryData?.annualCtc ?? 0,
+                    variablePayType: monthSalaryRes.variable_pay_type || monthSalaryRes.variablePayType || salaryData?.variablePayType || 'none',
+                    variablePayValue: monthSalaryRes.variable_pay_value ?? monthSalaryRes.variablePayValue ?? salaryData?.variablePayValue ?? 0,
+                    paymentMode: monthSalaryRes.payment_mode || monthSalaryRes.paymentMode || salaryData?.paymentMode || 'bank_transfer',
+                    bankName: monthSalaryRes.bank_name || monthSalaryRes.bankName || salaryData?.bankName || '',
+                    accountNumber: monthSalaryRes.bank_account || monthSalaryRes.accountNumber || salaryData?.accountNumber || '',
+                    ifscCode: monthSalaryRes.ifsc_code || monthSalaryRes.ifscCode || salaryData?.ifscCode || '',
+                    panNumber: monthSalaryRes.pan_number || monthSalaryRes.panNumber || salaryData?.panNumber || '',
+                    uanNumber: monthSalaryRes.uan_number || monthSalaryRes.uanNumber || salaryData?.uanNumber || '',
+                    pfNumber: monthSalaryRes.pf_no || monthSalaryRes.pfNumber || salaryData?.pfNumber || '',
+                    workingDays: monthSalaryRes.working_days_per_month ?? monthSalaryRes.workingDays ?? salaryData?.workingDays ?? 26,
+                    monthlyBasic: monthSalaryRes.monthlyBasic ?? ((monthSalaryRes.basic_annual ?? 0) / 12),
+                    hra: monthSalaryRes.hra ?? ((monthSalaryRes.hra_annual ?? 0) / 12),
+                    specialAllowance: monthSalaryRes.specialAllowance ?? ((monthSalaryRes.special_allowance_annual ?? 0) / 12),
+                    medicalAllowance: monthSalaryRes.medicalAllowance ?? ((monthSalaryRes.medical_allowance_annual ?? 0) / 12),
+                    conveyanceAllowance: monthSalaryRes.conveyanceAllowance ?? ((monthSalaryRes.conveyance_annual ?? 0) / 12),
+                    otherAllowance: monthSalaryRes.otherAllowance ?? ((monthSalaryRes.other_allowance_annual ?? 0) / 12),
+                    pfEmployee: monthSalaryRes.pfEmployee ?? ((monthSalaryRes.pf_annual ?? 0) / 12),
+                    pfEmployer: monthSalaryRes.pfEmployer ?? ((monthSalaryRes.pf_annual ?? 0) / 12),
+                    professionalTax: monthSalaryRes.professionalTax ?? monthSalaryRes.monthly_professional_tax ?? 0,
+                    otherDeduction: monthSalaryRes.otherDeduction ?? ((monthSalaryRes.other_deduction_annual ?? 0) / 12),
+                    variablePay: monthSalaryRes.variable_pay ?? monthSalaryRes.variablePay ?? 0,
+                    monthlyGross: monthSalaryRes.display_monthly_ctc ?? monthSalaryRes.monthly_ctc ?? monthSalaryRes.monthlyGross ?? 0,
+                    monthlyDeductions: monthSalaryRes.total_deductions_annual != null
+                        ? monthSalaryRes.total_deductions_annual / 12
+                        : (monthSalaryRes.monthlyDeductions ?? 0),
+                    monthlyInHand: monthSalaryRes.monthly_in_hand ?? monthSalaryRes.monthlyInHand ?? 0,
+                    effectiveDate: monthSalaryRes.created_at || salaryData?.effectiveDate || '',
+                    createdAt: monthSalaryRes.created_at || salaryData?.createdAt || '',
+                    updatedAt: monthSalaryRes.updated_at || salaryData?.updatedAt || '',
+                    is_active: monthSalaryRes.is_active ?? salaryData?.is_active ?? true,
+                };
+
+                setViewingSlipDetail({
+                    slip,
+                    salaryDetails: mappedMonthSalary,
+                    rawSalaryDetails: monthSalaryRes as Record<string, unknown>,
+                });
+            }
+        } finally {
+            setIsLoadingSlipDetail(false);
+        }
     };
 
     const handleDownloadSlip = async (month: number, year: number) => {
@@ -1100,18 +1274,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     {(() => {
                         const raw = salaryData as any;
-                        const viewMonth = selectedMonth !== "all" ? parseInt(selectedMonth) : (new Date().getMonth() + 1);
 
                         // 1. Annual CTC → display_ctc_annual
                         const annualCtc = raw?.display_ctc_annual ?? raw?.annualCtc ?? 0;
 
                         // 2. Monthly Gross → display_monthly_ctc
                         const monthlyGross = raw?.display_monthly_ctc ?? raw?.monthlyGross ?? 0;
-
-                        // 3. Monthly In-Hand → feb_monthly_in_hand (Feb) / other_monthly_in_hand (others)
-                        const monthlyInHand = viewMonth === 2
-                            ? (raw?.feb_monthly_in_hand ?? raw?.febMonthlyInHand ?? raw?.monthly_in_hand ?? 0)
-                            : (raw?.other_monthly_in_hand ?? raw?.otherMonthlyInHand ?? raw?.monthly_in_hand ?? 0);
 
                         return (
                             <>
@@ -1123,9 +1291,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     iconBg="bg-blue-50"
                                 />
                                 <SummaryCard
-                                    title={viewMonth === 2 ? "Monthly In-Hand (Feb)" : "Monthly In-Hand"}
-                                    value={formatCurrency(monthlyInHand)}
-                                    icon={DollarSign}
+                                    title="Net Selection"
+                                    value={formatCurrency(selectedYearNetSelection)}
+                                    icon={IndianRupee}
                                     iconColor="text-green-600"
                                     iconBg="bg-green-50"
                                 />
@@ -1166,7 +1334,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             <div className="flex flex-wrap items-center gap-3">
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Year</Label>
-                                    <Select value={selectedYear.toString()} onValueChange={(v) => setSelectedYear(parseInt(v))}>
+                                    <Select value={selectedYear.toString()} onValueChange={(v) => { setSelectedYear(parseInt(v, 10)); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[85px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1179,7 +1347,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Month</Label>
-                                    <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                                    <Select value={selectedMonth} onValueChange={(v) => { setSelectedMonth(v); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[120px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1217,7 +1385,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                             <TableHead className="uppercase tracking-wider pl-6 py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>PERIOD</TableHead>
                                             <TableHead className="uppercase tracking-wider py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>PAYMENT SUMMARY</TableHead>
                                             <TableHead className="uppercase tracking-wider py-4 text-center font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>STATUS</TableHead>
-                                            <TableHead className="text-right uppercase tracking-wider pr-6 py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>ACTIONS</TableHead>
+                                            <TableHead className="text-center uppercase tracking-wider pr-6 py-4 w-[160px] min-w-[160px] whitespace-nowrap font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>ACTIONS</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -1267,14 +1435,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                 <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {date.toLocaleDateString()}</div>
                                                             </TableCell>
                                                             <TableCell className="py-4">
-                                                                <div className="flex gap-4">
+                                                                <div className="flex flex-wrap gap-6">
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>GROSS EARNINGS</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary != null ? Math.round(slip.gross_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>NET SELECTION</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary != null ? Math.round(slip.net_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                 </div>
                                                             </TableCell>
@@ -1292,8 +1460,17 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                     )}
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="text-right pr-6 py-4">
-                                                                <div className="flex justify-end gap-2">
+                                                            <TableCell className="text-center pr-6 py-4 w-[160px] min-w-[160px] whitespace-nowrap">
+                                                                <div className="flex justify-center items-center gap-2">
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={() => handleViewSlip(slip)}
+                                                                        className="h-8 w-8 p-0 rounded-lg border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white transition-all active:scale-95"
+                                                                        title="View Salary Slip Details"
+                                                                    >
+                                                                        <EyeIcon className="h-4 w-4" />
+                                                                    </Button>
                                                                     <Button
                                                                         variant="outline"
                                                                         size="sm"
@@ -1345,26 +1522,23 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 {canViewAll && (
                     <div className="flex justify-center mb-6">
-                        <TabsList className="h-14 p-1.5 bg-slate-100/50 dark:bg-slate-800/50 backdrop-blur-lg border-2 border-[#000000] rounded-2xl shadow-inner w-fit">
+                        <TabsList className="inline-flex flex-wrap sm:flex-nowrap items-center justify-center h-auto sm:h-[52px] p-1.5 bg-white dark:bg-slate-900 border-2 border-[#000000] rounded-full shadow-sm gap-1.5 max-w-full">
                             <TabsTrigger
                                 value="breakdown"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Breakdown
                             </TabsTrigger>
                             <TabsTrigger
                                 value="documents"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Documents
                             </TabsTrigger>
                             {isAdminOrHr && (
                                 <TabsTrigger
                                     value="history"
-                                    className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                    className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                                 >
                                     Increment
                                 </TabsTrigger>
@@ -1375,16 +1549,16 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
 
                 {canViewAll && (
                     <TabsContent value="breakdown" className="space-y-6 pt-4">
-                        <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-12">
+                        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-12 items-stretch">
                             {/* Monthly Earnings & Deductions Comparison */}
-                            <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="md:col-span-2 lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
                                 {/* Earnings Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-emerald-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6" />
                                             </div>
                                             <div>
@@ -1394,7 +1568,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1451,12 +1625,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
 
                                 {/* Deductions Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-rose-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6 rotate-180" />
                                             </div>
                                             <div>
@@ -1466,7 +1640,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1518,8 +1692,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             {/* Net Take Home & High-level Summary */}
-                            <div className="lg:col-span-4 space-y-6">
-                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group h-[320px] flex flex-col justify-between border-2 border-[#000000]">
+                            <div className="md:col-span-2 lg:col-span-4 flex flex-col justify-between gap-6 h-full">
+                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group flex-1 min-h-[280px] flex flex-col justify-between border-2 border-[#000000]">
                                     <div className="absolute top-0 right-0 -mr-20 -mt-20 h-80 w-80 bg-white/10 rounded-full blur-3xl group-hover:scale-110 transition-transform duration-700" />
 
                                     <div className="relative">
@@ -1580,18 +1754,18 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 <div className="relative overflow-hidden rounded-[2.5rem] bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-2xl">
                                     <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
 
-                                    <div className="p-8 pb-6 flex items-center justify-between">
-                                        <div className="flex items-center gap-4">
-                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300">
+                                    <div className="p-6 sm:p-8 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                        <div className="flex items-center gap-4 min-w-0">
+                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300 shrink-0">
                                                 <CreditCard className="h-7 w-7 text-indigo-600 dark:text-indigo-400" />
                                             </div>
-                                            <div>
+                                            <div className="min-w-0">
                                                 <h3 className="tracking-tight font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px" }}>Bank & Statutory Details</h3>
                                                 <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "500" }}>Payment endpoints & identification numbers</p>
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center gap-3">
+                                        <div className="flex flex-wrap items-center gap-3 shrink-0">
                                             <Button
                                                 variant="outline"
                                                 onClick={toggleSensitive}
@@ -1614,8 +1788,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="px-8 pb-8 pt-4">
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+                                    <div className="px-6 sm:px-8 pb-8 pt-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5 items-stretch">
                                             {[
                                                 { label: 'Primary Bank', value: displaySalaryData.bankName, icon: '🏦', color: 'blue' },
                                                 { label: 'Account Number', value: displaySalaryData.accountNumber, mask: 4, icon: '💳', color: 'indigo' },
@@ -1623,13 +1797,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                 { label: 'UAN Identity', value: displaySalaryData.uanNumber, icon: '🔖', color: 'slate' },
                                                 { label: 'PF Identity', value: displaySalaryData.pfNumber, icon: '🆔', color: 'emerald' }
                                             ].map((item, idx) => (
-                                                <div key={idx} className="group relative">
-                                                    <div className="relative z-10 p-5 rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <span className="uppercase tracking-[0.15em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.label}</span>
-                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all">{item.icon}</span>
+                                                <div key={idx} className="group relative h-full">
+                                                    <div className="relative z-10 p-5 h-full flex flex-col justify-between rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
+                                                        <div className="flex items-center justify-between gap-2 mb-3">
+                                                            <span className="uppercase tracking-[0.12em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{item.label}</span>
+                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all shrink-0">{item.icon}</span>
                                                         </div>
-                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-all">
+                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-words [overflow-wrap:anywhere]">
                                                             {maskData(item.value, item.mask)}
                                                         </p>
                                                     </div>
@@ -1947,14 +2121,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             <div className="overflow-x-auto">
-                                <Table>
+                                <Table className="w-full min-w-[780px] lg:min-w-0">
                                     <TableHeader className="bg-slate-50/50 dark:bg-slate-800/50">
                                         <TableRow className="border-b border-slate-100 dark:border-slate-800 hover:bg-transparent">
                                             <TableHead className="pl-8 py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Date & Impact</TableHead>
                                             <TableHead className="py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>CTC Transformation</TableHead>
                                             <TableHead className="py-5 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Growth Factor</TableHead>
                                             <TableHead className="py-5 min-w-[180px] max-w-[260px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Reasoning</TableHead>
-                                            <TableHead className="text-right pr-8 py-5 w-[140px] min-w-[140px] shrink-0 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
+                                            <TableHead className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -2016,8 +2190,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                     <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-1">Record UUID: {inc.id.toString().slice(0, 8)}...</p>
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="text-right pr-8 py-5 w-[140px] min-w-[140px] shrink-0 whitespace-nowrap">
-                                                                <div className="flex justify-end gap-2 items-center">
+                                                            <TableCell className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap">
+                                                                <div className="flex justify-center gap-2 items-center">
                                                                     <Button
                                                                         variant="ghost"
                                                                         size="sm"
@@ -2390,9 +2564,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             {/* Increment Detail Dialog */}
             <Dialog open={isViewingIncrement} onOpenChange={setIsViewingIncrement}>
                 <DialogContent className="sm:max-w-[520px] w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden !border-2 !border-[#000000] !rounded-3xl shadow-2xl bg-white dark:bg-slate-900">
-                    <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !border-b-2 !border-[#000000] !w-full relative shrink-0">
+                    <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !pr-14 !border-b-2 !border-[#000000] !w-full relative shrink-0">
                         <DialogTitle className="text-xl font-bold tracking-tight flex items-center gap-2.5 !text-slate-900">
-                            <History className="h-5 w-5 text-indigo-600" />
+                            <History className="h-5 w-5 text-indigo-600 shrink-0" />
                             Growth Details
                         </DialogTitle>
                         <DialogDescription className="text-slate-600 font-bold uppercase tracking-wider text-[11px] mt-0.5">
@@ -2400,33 +2574,33 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                         </DialogDescription>
                     </DialogHeader>
 
-                    <div className="p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
+                    <div className="p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 bg-white dark:bg-slate-900">
                         {isLoadingIncrementDetail ? (
                             <div className="py-12 flex flex-col items-center justify-center space-y-4">
                                 <Loader2 className="h-10 w-10 animate-spin text-indigo-600" />
                                 <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Retrieving Secure Data...</p>
                             </div>
                         ) : selectedIncrementDetail ? (
-                            <div className="space-y-5 min-w-0">
-                                <div className="grid grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full">
-                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000] min-w-0 overflow-hidden">
+                            <div className="space-y-4 min-w-0">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full items-stretch">
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
                                         <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 truncate">Previous CTC</p>
-                                        <p className="text-base sm:text-lg font-black text-slate-700 dark:text-slate-300 truncate" title={formatCurrency(selectedIncrementDetail.previous_salary)}>
+                                        <p className="text-base sm:text-lg font-black text-slate-700 dark:text-slate-300 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.previous_salary)}>
                                             {formatCurrency(selectedIncrementDetail.previous_salary)}
                                         </p>
                                     </div>
-                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000] min-w-0 overflow-hidden">
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
                                         <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mb-1 truncate">New CTC</p>
-                                        <p className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-400 truncate" title={formatCurrency(selectedIncrementDetail.new_salary)}>
+                                        <p className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-400 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.new_salary)}>
                                             {formatCurrency(selectedIncrementDetail.new_salary)}
                                         </p>
                                     </div>
                                 </div>
 
-                                <div className="space-y-3 min-w-0 w-full rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 p-4">
+                                <div className="space-y-3 min-w-0 w-full rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 p-4">
                                     <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
                                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Hike Amount</span>
-                                        <span className="text-sm font-black text-indigo-600 truncate">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
+                                        <span className="text-sm font-black text-indigo-600 truncate tabular-nums">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
                                     </div>
                                     <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
                                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Growth %</span>
@@ -2440,17 +2614,17 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     </div>
                                 </div>
 
-                                <div className="p-4 rounded-2xl bg-slate-900 text-white shadow-md border-2 border-[#000000] min-w-0 overflow-hidden">
-                                    <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">Revision Reason</p>
+                                <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 shadow-sm border-2 border-[#000000] min-w-0 overflow-hidden">
+                                    <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider mb-1.5">Revision Reason</p>
                                     <p 
-                                        className="text-sm font-medium leading-relaxed italic break-words whitespace-pre-wrap min-w-0 max-w-full"
+                                        className="text-sm font-medium text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap min-w-0 max-w-full"
                                         style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
                                     >
-                                        "{selectedIncrementDetail.reason}"
+                                        {selectedIncrementDetail.reason}
                                     </p>
                                 </div>
 
-                                <div className="pt-1 text-[10px] text-center text-slate-400 font-bold uppercase tracking-widest break-all">
+                                <div className="pt-1 text-[10px] text-center text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest break-all">
                                     System ID: {selectedIncrementDetail.id}
                                 </div>
                             </div>
@@ -2459,11 +2633,11 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                         )}
                     </div>
 
-                    <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex justify-center bg-slate-50/50 dark:bg-slate-900/50 shrink-0">
+                    <div className="dialog-footer !px-6 !py-4 border-t border-slate-200 dark:border-slate-800 flex justify-center bg-slate-50/80 dark:bg-slate-900/50 shrink-0">
                         <Button
                             type="button"
                             onClick={() => setIsViewingIncrement(false)}
-                            className="w-full sm:w-auto min-w-[140px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold h-10 transition-all border-none"
+                            className="w-full sm:w-auto min-w-[140px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold h-10 shadow-md transition-all border-none"
                         >
                             Close
                         </Button>
@@ -2713,6 +2887,325 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 </DialogContent>
             </Dialog>
             {/* Send Salary Slip Dialog removed — email is sent directly on button click */}
+
+            {/* View Salary Slip Details Modal */}
+            <Dialog open={Boolean(viewingSlipDetail)} onOpenChange={(open) => { if (!open) setViewingSlipDetail(null); }}>
+                <DialogContent className="sm:max-w-[740px] w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden !border-2 !border-[#000000] !rounded-3xl shadow-2xl bg-white dark:bg-slate-900 [&>button]:text-slate-900">
+                    {viewingSlipDetail && (() => {
+                        const { slip, salaryDetails: slipSalary, rawSalaryDetails } = viewingSlipDetail;
+                        const safeText = (value: unknown, fallback = 'N/A'): string => {
+                            if (value === null || value === undefined) return fallback;
+                            const str = String(value).trim();
+                            if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') return fallback;
+                            return str;
+                        };
+                        const formatSlipDateSafe = (value: unknown, fallback = 'N/A'): string => {
+                            if (!value) return fallback;
+                            const parsed = new Date(String(value));
+                            if (isNaN(parsed.getTime())) return fallback;
+                            return parsed.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+                        };
+
+                        const periodLabel = `${months[(Number(slip.month) || 1) - 1] || `Month ${slip.month}`} ${slip.year}`;
+                        const empName = safeText(slip.employee_name ?? employeeProfile?.name ?? userName);
+                        const empId = safeText(slip.employee_id ?? employeeProfile?.employee_id ?? employeeProfile?.employeeId);
+                        const empDesignation = safeText(slip.designation ?? employeeProfile?.designation);
+                        const empDepartment = safeText(slip.department ?? employeeProfile?.department);
+                        const empEmail = safeText(employeeProfile?.email ?? userEmail, '');
+
+                        const rawAnnualCtc = slip.annual_ctc ?? rawSalaryDetails?.display_ctc_annual ?? slipSalary?.annualCtc ?? salaryData?.annualCtc ?? 0;
+                        const grossEarnings = Number(slip.gross_salary ?? slipSalary?.monthlyGross ?? 0);
+                        const netSelection = Number(slip.net_salary ?? 0);
+                        const computedDeductions = grossEarnings > 0 && netSelection >= 0
+                            ? Math.max(0, grossEarnings - netSelection)
+                            : Number(slipSalary?.monthlyDeductions ?? 0);
+                        const totalDeductions = Number(slip.total_deductions ?? computedDeductions);
+                        const paymentModeDisplay = safeText(
+                            slip.payment_mode ?? rawSalaryDetails?.payment_mode ?? slipSalary?.paymentMode ?? salaryData?.paymentMode,
+                            'Bank Transfer'
+                        ).replace(/_/g, ' ');
+
+                        const earningsItems: Array<{ label: string; amount: number }> = Array.isArray(slip.earnings) && slip.earnings.length > 0
+                            ? slip.earnings.map((e) => ({
+                                label: safeText(e.name ?? e.label, 'Earning'),
+                                amount: Number(e.amount ?? 0),
+                            }))
+                            : [
+                                { label: 'Basic Salary', amount: Number(slip.basic_salary ?? slipSalary?.monthlyBasic ?? 0) },
+                                { label: 'HRA', amount: Number(slip.hra ?? slipSalary?.hra ?? 0) },
+                                { label: 'Special Allowance', amount: Number(slip.special_allowance ?? slipSalary?.specialAllowance ?? 0) },
+                                { label: 'Medical Allowance', amount: Number(slip.medical_allowance ?? slipSalary?.medicalAllowance ?? 0) },
+                                { label: 'Conveyance Allowance', amount: Number(slip.conveyance_allowance ?? slipSalary?.conveyanceAllowance ?? 0) },
+                                { label: 'Other Allowance', amount: Number(slip.other_allowance ?? slipSalary?.otherAllowance ?? 0) },
+                                { label: 'Variable Pay', amount: Number(slipSalary?.variablePay ?? 0) },
+                            ].filter((item, idx) => idx < 3 || item.amount > 0);
+
+                        const optionalDeductions: Array<{ label: string; amount: number }> = [1, 2, 3, 4]
+                            .map((i) => ({
+                                label: safeText(slip[`optional_deduction_${i}_label`], `Optional Deduction ${i}`),
+                                amount: Number(slip[`optional_deduction_${i}_amount`] ?? 0),
+                            }))
+                            .filter((item) => item.amount > 0);
+
+                        const deductionsItems: Array<{ label: string; amount: number }> = Array.isArray(slip.deductions) && slip.deductions.length > 0
+                            ? slip.deductions.map((d) => ({
+                                label: safeText(d.name ?? d.label, 'Deduction'),
+                                amount: Number(d.amount ?? 0),
+                            }))
+                            : [
+                                { label: 'Professional Tax', amount: Number(slip.professional_tax ?? slipSalary?.professionalTax ?? 0) },
+                                { label: 'Provident Fund (EPF)', amount: Number(slip.pf_employee ?? slipSalary?.pfEmployee ?? 0) },
+                                ...(Number(slip.other_deduction ?? slipSalary?.otherDeduction ?? 0) > 0
+                                    ? [{ label: 'Other Deductions', amount: Number(slip.other_deduction ?? slipSalary?.otherDeduction ?? 0) }]
+                                    : []),
+                                ...(Number(slip.leave_deduction ?? 0) > 0
+                                    ? [{ label: 'Leave Deduction', amount: Number(slip.leave_deduction ?? 0) }]
+                                    : []),
+                                ...optionalDeductions,
+                            ];
+
+                        const paymentStatusText = safeText(
+                            slip.payment_status,
+                            slip.email_sent ? 'Email Sent' : 'Ready'
+                        );
+                        const paymentReferenceText = safeText(
+                            slip.payment_reference ?? slip.reference_number ?? slip.utr_number ?? slip.transaction_id ?? slip.ref_no,
+                            'N/A'
+                        );
+                        const paymentDateText = formatSlipDateSafe(
+                            slip.payment_date ?? slip.paid_at ?? slip.email_sent_at
+                        );
+                        const workingDaysVal = slip.working_days ?? slipSalary?.workingDays ?? salaryData?.workingDays;
+                        const paidDaysVal = slip.paid_days;
+
+                        return (
+                            <>
+                                <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !pr-14 !border-b-2 !border-[#000000] !w-full relative shrink-0">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <DialogTitle className="text-xl font-bold tracking-tight flex items-center gap-2.5 !text-slate-900">
+                                            <FileText className="h-5 w-5 text-indigo-600 shrink-0" />
+                                            Salary Slip Details
+                                        </DialogTitle>
+                                        <Badge className="bg-indigo-600 text-white font-bold px-3 py-1 rounded-full">
+                                            {periodLabel}
+                                        </Badge>
+                                    </div>
+                                    <DialogDescription className="text-slate-700 font-semibold text-xs mt-1">
+                                        Slip ID: #{slip.id} • Generated on {formatSlipDateSafe(slip.generated_at)}
+                                    </DialogDescription>
+                                </DialogHeader>
+
+                                <div className="p-5 sm:p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 bg-white dark:bg-slate-900">
+                                    {isLoadingSlipDetail && (
+                                        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800">
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                            Loading latest salary breakdown...
+                                        </div>
+                                    )}
+
+                                    {/* A. Employee Information */}
+                                    <div className="rounded-2xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                            Employee Information
+                                        </h4>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+                                            <div className="min-w-0">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Employee Name</span>
+                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empName}</span>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Employee ID</span>
+                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empId}</span>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Designation</span>
+                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empDesignation}</span>
+                                            </div>
+                                            <div className="min-w-0">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Department</span>
+                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empDepartment}</span>
+                                            </div>
+                                            {empEmail && (
+                                                <div className="min-w-0 sm:col-span-2">
+                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Email</span>
+                                                    <span className="font-semibold text-slate-800 dark:text-slate-200 break-all">{empEmail}</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* B. Salary Information */}
+                                    <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 space-y-3">
+                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                            Salary Information
+                                        </h4>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Annual CTC</span>
+                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(Number(rawAnnualCtc || 0))}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Monthly Gross Earnings</span>
+                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Net Selection</span>
+                                                <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(netSelection)}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Mode</span>
+                                                <span className="font-bold text-slate-900 dark:text-white capitalize">{paymentModeDisplay}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Salary Period</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">{periodLabel}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Generated Date</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">{formatSlipDateSafe(slip.generated_at)}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Salary Slip ID</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">#{slip.id}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* C. Payment Summary */}
+                                    <div className="rounded-2xl border-2 border-[#000000] bg-emerald-50/50 dark:bg-emerald-950/20 p-4 space-y-3">
+                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                            Payment Summary
+                                        </h4>
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Gross Earnings</span>
+                                                <span className="text-base font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
+                                            </div>
+                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3">
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Total Deductions</span>
+                                                <span className="text-base font-black text-rose-600 dark:text-rose-400 tabular-nums">{formatCurrency(totalDeductions)}</span>
+                                            </div>
+                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 p-3">
+                                                <span className="text-[11px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block">Net Selection</span>
+                                                <span className="text-base font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(netSelection)}</span>
+                                            </div>
+                                        </div>
+                                        {(workingDaysVal !== undefined || paidDaysVal !== undefined) && (
+                                            <div className="flex flex-wrap gap-4 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                                {workingDaysVal !== undefined && <span>Working Days: <strong>{String(workingDaysVal)}</strong></span>}
+                                                {paidDaysVal !== undefined && <span>Paid Days: <strong>{String(paidDaysVal)}</strong></span>}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    {/* D & E. Earnings & Deductions Details */}
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                                        <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 flex flex-col justify-between">
+                                            <div>
+                                                <h4 className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-3">
+                                                    Earnings Details
+                                                </h4>
+                                                <div className="space-y-2 text-sm">
+                                                    {earningsItems.map((item, idx) => (
+                                                        <div key={idx} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800 last:border-0">
+                                                            <span className="font-semibold text-slate-700 dark:text-slate-300">{item.label}</span>
+                                                            <span className="font-bold text-slate-900 dark:text-white tabular-nums">{formatCurrency(item.amount)}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
+                                                <span className="font-black uppercase text-xs text-slate-700 dark:text-slate-200">Gross Earnings</span>
+                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
+                                            </div>
+                                        </div>
+
+                                        <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 flex flex-col justify-between">
+                                            <div>
+                                                <h4 className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-400 mb-3">
+                                                    Deductions Details
+                                                </h4>
+                                                <div className="space-y-2 text-sm">
+                                                    {deductionsItems.map((item, idx) => (
+                                                        <div key={idx} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800 last:border-0">
+                                                            <span className="font-semibold text-slate-700 dark:text-slate-300">{item.label}</span>
+                                                            <span className="font-bold text-rose-700 dark:text-rose-400 tabular-nums">-{formatCurrency(item.amount)}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
+                                                <span className="font-black uppercase text-xs text-slate-700 dark:text-slate-200">Total Deductions</span>
+                                                <span className="font-black text-rose-700 dark:text-rose-400 tabular-nums">-{formatCurrency(totalDeductions)}</span>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* F. Payment Information */}
+                                    <div className="rounded-2xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
+                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                                            Payment Information
+                                        </h4>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Status</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">{paymentStatusText}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Reference No.</span>
+                                                <span className="font-bold text-slate-900 dark:text-white break-all">{paymentReferenceText}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Date</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">{paymentDateText}</span>
+                                            </div>
+                                            <div>
+                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Email Status</span>
+                                                <span className="font-bold text-slate-900 dark:text-white">
+                                                    {slip.email_sent
+                                                        ? `Sent${slip.email_sent_at ? ` (${formatSlipDateSafe(slip.email_sent_at)})` : ''}`
+                                                        : 'Not sent'}
+                                                </span>
+                                            </div>
+                                            {slipSalary?.bankName && (
+                                                <div>
+                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Bank Name</span>
+                                                    <span className="font-bold text-slate-900 dark:text-white">{slipSalary.bankName}</span>
+                                                </div>
+                                            )}
+                                            {slipSalary?.accountNumber && (
+                                                <div>
+                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Account Number</span>
+                                                    <span className="font-bold text-slate-900 dark:text-white">{maskData(slipSalary.accountNumber, 4)}</span>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="dialog-footer !px-6 !py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-900/50 shrink-0">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => handleDownloadSlip(slip.month, slip.year)}
+                                        className="rounded-xl border-emerald-300 text-emerald-700 hover:bg-emerald-50 font-bold h-10 px-5"
+                                    >
+                                        <Download className="h-4 w-4 mr-2" />
+                                        Download PDF
+                                    </Button>
+                                    <Button
+                                        type="button"
+                                        onClick={() => setViewingSlipDetail(null)}
+                                        className="min-w-[120px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold h-10 shadow-md transition-all border-none"
+                                    >
+                                        Close
+                                    </Button>
+                                </div>
+                            </>
+                        );
+                    })()}
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };

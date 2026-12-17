@@ -3,6 +3,9 @@ import { Chat, ChatMessage, User } from '@/types';
 import { chatService } from '@/services/chatService';
 import { useAuth } from './AuthContext';
 import { useToast } from '@/hooks/use-toast';
+import { playNotificationChime } from '@/utils/notificationSound';
+import { areAppNotificationsEnabled, showNativeDesktopNotification } from '@/utils/desktopNotifications';
+import { getChatNavigationUrl } from '@/utils/navigation';
 
 interface ChatContextType {
   chats: Chat[];
@@ -15,7 +18,7 @@ interface ChatContextType {
   sendMessage: (content: string, messageType?: 'text' | 'emoji' | 'image' | 'file', replyTo?: string) => Promise<void>;
   sendMessageWithFile: (file: File, content?: string, replyTo?: string) => Promise<void>;
   createChat: (type: 'individual' | 'group', participantIds: string[], name?: string, description?: string) => Promise<Chat>;
-  loadChats: () => Promise<void>;
+  loadChats: (silent?: boolean) => Promise<void>;
   loadMessages: (chatId: string, type?: 'individual' | 'group') => Promise<void>;
   loadAvailableUsers: () => Promise<void>;
   markAsRead: (chatId: string, messageIds: string[]) => Promise<void>;
@@ -45,12 +48,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Stable refs — lets async callbacks read latest state without stale closures or extra deps
   const chatsRef = useRef<Chat[]>([]);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const hasChatBaselineRef = useRef<boolean>(false);
+  const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+  useEffect(() => {
+    hasChatBaselineRef.current = false;
+    seenChatMsgIdsRef.current = new Set();
+  }, [user?.id]);
 
   // RBAC Filtering logic
   const isUserVisible = useCallback((targetUser: { role: string; department?: string; id: string }) => {
@@ -104,6 +113,77 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const fetchedChats = await chatService.getChats();
       const prevChats = chatsRef.current;
 
+      const notifyIncomingChatMessage = (chat: Chat, msg?: ChatMessage | null) => {
+        if (!user || !msg || !msg.id) return;
+        if (!areAppNotificationsEnabled()) return;
+
+        const msgIdStr = String(msg.id);
+        if (seenChatMsgIdsRef.current.has(msgIdStr)) return;
+        seenChatMsgIdsRef.current.add(msgIdStr);
+        if (seenChatMsgIdsRef.current.size > 500) {
+          const oldest = seenChatMsgIdsRef.current.values().next().value;
+          if (oldest) seenChatMsgIdsRef.current.delete(oldest);
+        }
+
+        // Never notify for messages sent by the currently logged-in user
+        if (msg.senderId && String(msg.senderId) === String(user.id)) return;
+
+        // Skip alerting if the user is actively viewing this exact open conversation
+        const isViewingSameChatFocused =
+          activeChatRef.current &&
+          String(activeChatRef.current.id) === String(chat.id) &&
+          typeof document !== 'undefined' &&
+          !document.hidden &&
+          document.visibilityState === 'visible' &&
+          document.hasFocus();
+        if (isViewingSameChatFocused) return;
+
+        const senderName = msg.senderName || chat.name || 'Teammate';
+        const title = chat.type === 'group'
+          ? `${chat.name || 'Group Chat'} • ${senderName}`
+          : `New message from ${senderName}`;
+        const body =
+          msg.messageType === 'image'
+            ? 'Sent an image'
+            : msg.messageType === 'file'
+              ? 'Sent a file'
+              : msg.content || 'Sent you a message';
+
+        playNotificationChime();
+
+        const { url, state } = getChatNavigationUrl(user.role, chat.id, msg.senderId);
+        showNativeDesktopNotification({
+          title,
+          body,
+          tag: `staffly-chat-msg-${msgIdStr}`,
+          url,
+          state,
+          type: 'chat',
+        });
+      };
+
+      if (!hasChatBaselineRef.current) {
+        hasChatBaselineRef.current = true;
+        fetchedChats.forEach((fc) => {
+          if (fc.lastMessage?.id) {
+            seenChatMsgIdsRef.current.add(String(fc.lastMessage.id));
+          }
+        });
+      } else {
+        fetchedChats.forEach((fc) => {
+          const lastMsg = fc.lastMessage;
+          if (!lastMsg?.id || !lastMsg.content) return;
+          const prevMatch = prevChats.find((p) => String(p.id) === String(fc.id));
+          const prevMsgId = prevMatch?.lastMessage?.id ? String(prevMatch.lastMessage.id) : null;
+          const isNewerMsg = prevMsgId ? String(lastMsg.id) !== prevMsgId : fc.unreadCount > 0;
+          if (isNewerMsg && (fc.unreadCount > 0 || prevMatch !== undefined)) {
+            notifyIncomingChatMessage(fc, lastMsg);
+          } else {
+            seenChatMsgIdsRef.current.add(String(lastMsg.id));
+          }
+        });
+      }
+
       setChats(prev => {
         // ... (rest of existing setChats logic)
         return fetchedChats.map(fc => {
@@ -142,6 +222,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (msgs.length > 0) {
               // API returns [newest, second newest, ...] so index 0 is the latest
               const actualLatestMessage = msgs[0];
+              if (silent && chat.unreadCount > 0) {
+                notifyIncomingChatMessage(chat, actualLatestMessage);
+              } else if (actualLatestMessage?.id) {
+                seenChatMsgIdsRef.current.add(String(actualLatestMessage.id));
+              }
               setChats(prev => prev.map(c => {
                 if (String(c.id) !== String(chat.id)) return c;
                 if (c.lastMessage?.id === actualLatestMessage.id && c.lastMessage?.content === actualLatestMessage.content) {

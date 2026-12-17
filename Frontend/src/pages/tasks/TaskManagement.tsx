@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "react-router-dom";
@@ -102,6 +102,15 @@ import {
   nowIST,
 } from "@/utils/timezone";
 import { apiService, API_BASE_URL } from "@/lib/api";
+import {
+  isSupportedTaskImageFile,
+  MAX_TASK_IMAGE_SIZE_BYTES,
+  revokeTaskImages,
+  TaskDetailsImagesSection,
+  TaskImagePreviewDialog,
+  TaskImageUploadSection,
+  TemporaryTaskImage,
+} from "@/components/tasks/TaskImageAttachments";
 
 const ROLE_ORDER: UserRole[] = [
   "admin",
@@ -553,6 +562,14 @@ const TaskManagement: React.FC = () => {
   const [isOverdueFilterActive, setIsOverdueFilterActive] = useState(false);
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [createTaskImages, setCreateTaskImages] = useState<TemporaryTaskImage[]>([]);
+  const [createTaskImageError, setCreateTaskImageError] = useState<string | null>(null);
+  const [sessionTaskAttachments, setSessionTaskAttachments] = useState<
+    Record<string, TemporaryTaskImage[]>
+  >({});
+  const [previewTaskImage, setPreviewTaskImage] = useState<TemporaryTaskImage | null>(null);
+  const createTaskImagesRef = useRef<TemporaryTaskImage[]>([]);
+  const sessionTaskAttachmentsRef = useRef<Record<string, TemporaryTaskImage[]>>({});
   const [selectedTask, setSelectedTask] = useState<TaskWithPassMeta | null>(
     null,
   );
@@ -777,6 +794,131 @@ const TaskManagement: React.FC = () => {
         setIsLoadingSelectedProjectTasks(false);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    createTaskImagesRef.current = createTaskImages;
+  }, [createTaskImages]);
+
+  useEffect(() => {
+    sessionTaskAttachmentsRef.current = sessionTaskAttachments;
+  }, [sessionTaskAttachments]);
+
+  useEffect(() => {
+    return () => {
+      revokeTaskImages(createTaskImagesRef.current);
+      Object.values(sessionTaskAttachmentsRef.current).forEach((imgs) =>
+        revokeTaskImages(imgs),
+      );
+    };
+  }, []);
+
+  const clearCreateTaskImages = useCallback(() => {
+    setCreateTaskImages((prev) => {
+      revokeTaskImages(prev);
+      return [];
+    });
+    setCreateTaskImageError(null);
+    setPreviewTaskImage((prevPreview) => {
+      if (!prevPreview) return null;
+      const isCreatePreview = createTaskImagesRef.current.some(
+        (img) => img.id === prevPreview.id,
+      );
+      return isCreatePreview ? null : prevPreview;
+    });
+  }, []);
+
+  const handleCreateDialogOpenChange = useCallback(
+    (open: boolean) => {
+      setIsCreateDialogOpen(open);
+      if (!open) {
+        clearCreateTaskImages();
+      }
+    },
+    [clearCreateTaskImages],
+  );
+
+  const handleAddCreateTaskImages = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const filesArray = Array.from(incomingFiles);
+      if (filesArray.length === 0) return;
+
+      const errors: string[] = [];
+      const accepted: TemporaryTaskImage[] = [];
+
+      filesArray.forEach((file) => {
+        if (!isSupportedTaskImageFile(file)) {
+          errors.push(
+            `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`,
+          );
+          return;
+        }
+        if (file.size <= 0) {
+          errors.push(`"${file.name}" is empty and cannot be attached.`);
+          return;
+        }
+        if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
+          errors.push(`"${file.name}" exceeds the 5 MB limit.`);
+          return;
+        }
+        const isDuplicate =
+          createTaskImagesRef.current.some(
+            (existing) =>
+              existing.name === file.name &&
+              existing.size === file.size &&
+              existing.file.lastModified === file.lastModified,
+          ) ||
+          accepted.some(
+            (pending) =>
+              pending.name === file.name &&
+              pending.size === file.size &&
+              pending.file.lastModified === file.lastModified,
+          );
+        if (isDuplicate) {
+          errors.push(`"${file.name}" is already selected.`);
+          return;
+        }
+
+        accepted.push({
+          id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl: URL.createObjectURL(file),
+          name: file.name,
+          size: file.size,
+        });
+      });
+
+      if (accepted.length > 0) {
+        setCreateTaskImages((prev) => [...prev, ...accepted]);
+      }
+
+      if (errors.length > 0) {
+        const errorText = errors.join(" ");
+        setCreateTaskImageError(errorText);
+        toast({
+          title: "Image Upload Validation",
+          description: errorText,
+          variant: "destructive",
+        });
+      } else {
+        setCreateTaskImageError(null);
+      }
+    },
+    [toast],
+  );
+
+  const handleRemoveCreateTaskImage = useCallback((imageId: string) => {
+    setCreateTaskImages((prev) => {
+      const target = prev.find((img) => img.id === imageId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((img) => img.id !== imageId);
+    });
+    setPreviewTaskImage((prevPreview) =>
+      prevPreview?.id === imageId ? null : prevPreview,
+    );
+    setCreateTaskImageError(null);
   }, []);
 
   const isCreateDisabled =
@@ -2458,6 +2600,24 @@ const TaskManagement: React.FC = () => {
       // Add all newly created tasks to local state
       setTasks((prev) => [...convertedTasks, ...prev]);
 
+      // Keep temporary in-memory attachments for newly created tasks in this session only
+      // (never stored in backend DB, localStorage, or sessionStorage)
+      if (createTaskImages.length > 0 && convertedTasks.length > 0) {
+        setSessionTaskAttachments((prev) => {
+          const next = { ...prev };
+          convertedTasks.forEach((createdTask) => {
+            next[createdTask.id] = createTaskImages.map((img, idx) => ({
+              id: `session-img-${createdTask.id}-${idx}-${Date.now()}`,
+              file: img.file,
+              previewUrl: URL.createObjectURL(img.file),
+              name: img.name,
+              size: img.size,
+            }));
+          });
+          return next;
+        });
+      }
+
       // Also update project tasks if they belong to a project and that project is already loaded/expanded
       convertedTasks.forEach(task => {
         if (task.projectId) {
@@ -2512,7 +2672,7 @@ const TaskManagement: React.FC = () => {
         description: `Successfully created ${convertedTasks.length} task(s).`,
       });
 
-      setIsCreateDialogOpen(false);
+      handleCreateDialogOpenChange(false);
       setNewTask({
         title: "",
         description: "",
@@ -3871,7 +4031,7 @@ const TaskManagement: React.FC = () => {
             {canAssignTasks() && (
               <Dialog
                 open={isCreateDialogOpen}
-                onOpenChange={setIsCreateDialogOpen}
+                onOpenChange={handleCreateDialogOpenChange}
               >
                 <DialogTrigger asChild>
                   <Button className="h-9 px-6 rounded-full font-bold gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-md text-white transition-all" style={{ fontSize: "14px" }}>
@@ -3879,7 +4039,7 @@ const TaskManagement: React.FC = () => {
                     Create Task
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto p-0 gap-0 rounded-2xl border-2 shadow-2xl bg-white dark:bg-slate-950">
+                <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto overflow-x-hidden p-0 gap-0 rounded-2xl border-2 shadow-2xl bg-white dark:bg-slate-950">
                   {/* Dialog Top Header */}
                   <div className="p-6 pb-0 bg-[#F8F4FF] dark:bg-slate-900 relative rounded-t-2xl">
                     <div className="flex items-center gap-3">
@@ -4378,12 +4538,21 @@ const TaskManagement: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Attachments / Upload Images (Frontend Memory Only) */}
+                    <TaskImageUploadSection
+                      images={createTaskImages}
+                      onAddFiles={handleAddCreateTaskImages}
+                      onRemoveImage={handleRemoveCreateTaskImage}
+                      onPreviewImage={setPreviewTaskImage}
+                      errorMessage={createTaskImageError}
+                    />
+
                     {/* Footer Buttons */}
                     <div className="flex justify-end gap-3 pt-6 border-t mt-6">
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => setIsCreateDialogOpen(false)}
+                        onClick={() => handleCreateDialogOpenChange(false)}
                         className="h-11 px-6 border-2 rounded-xl hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all font-semibold"
                       >
                         Cancel
@@ -5592,198 +5761,202 @@ const TaskManagement: React.FC = () => {
                             <div className="px-3 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
                               <div className="bg-white dark:bg-gray-950 rounded-2xl border-2 border-[#000000] overflow-hidden shadow-xl">
                                 <div className="w-full overflow-x-auto [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
-                                  <Table>
-                                    <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
-                                      <TableRow>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">TASK</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ASSIGNED BY</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ASSIGNED TO</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">PRIORITY</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">DEADLINE</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">STATUS</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">PASS</TableHead>
-                                        <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ACTIONS</TableHead>
-                                      </TableRow>
-                                    </TableHeader>
-                                    <TableBody>
-                                      {project.filteredTasks && project.filteredTasks.length > 0 ? (
-                                        project.taskPagination.paginatedTasks.map((task: any) => {
-                                          const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
-                                          const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
-                                          const isCreator = task.assignedBy === userId;
-                                          const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
-                                          const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
-                                          const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
-                                            task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
+                                          <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
+                                            <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
+                                              <TableRow>
+                                                <TableHead className="w-[19%] px-2.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">TASK</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED BY</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED TO</TableHead>
+                                                <TableHead className="w-[9%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PRIORITY</TableHead>
+                                                <TableHead className="w-[11%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">DEADLINE</TableHead>
+                                                <TableHead className="w-[13%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">STATUS</TableHead>
+                                                <TableHead className="w-[10%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PASS</TableHead>
+                                                <TableHead className="w-[14%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ACTIONS</TableHead>
+                                              </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                              {project.filteredTasks && project.filteredTasks.length > 0 ? (
+                                                project.taskPagination.paginatedTasks.map((task: any) => {
+                                                  const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
+                                                  const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
+                                                  const isCreator = task.assignedBy === userId;
+                                                  const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
+                                                  const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
+                                                  const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
+                                                    task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
 
-                                          return (
-                                            <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
-                                              <TableCell className="py-4">
-                                                <div className="flex flex-col max-w-[280px] min-w-[180px]">
-                                                  <div className="mb-1 flex items-start gap-2">
-                                                    <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0 mt-0.5">#{task.id}</span>
-                                                    <span
-                                                      className="text-[14px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
-                                                      style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                                      title={task.title}
-                                                    >
-                                                      {task.title}
-                                                    </span>
-                                                  </div>
-                                                  {task.description && (
-                                                    <span
-                                                      className="text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
-                                                      style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                                      title={task.description}
-                                                    >
-                                                      {task.description}
-                                                    </span>
-                                                  )}
-                                                </div>
-                                              </TableCell>
-                                              <TableCell>
-                                                <div className="flex items-center gap-2">
-                                                  <UserCheck className="h-4 w-4 text-black/40" />
-                                                  <div className="flex flex-col">
-                                                    <span className="text-[14px] font-bold text-black dark:text-white">{assignedByInfo.name}</span>
-                                                    <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
-                                                  </div>
-                                                </div>
-                                              </TableCell>
-                                              <TableCell>
-                                                <div className="flex items-center gap-2">
-                                                  <User className="h-4 w-4 text-black/40" />
-                                                  <div className="flex flex-col">
-                                                    <span className="text-[14px] font-bold text-black dark:text-white">{assignedToInfo.name}</span>
-                                                    <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
-                                                  </div>
-                                                </div>
-                                              </TableCell>
-                                              <TableCell>
-                                                <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[12px] font-black uppercase tracking-widest border-0 shadow-sm")}>
-                                                  {task.priority || 'Medium'}
-                                                </Badge>
-                                              </TableCell>
-                                              <TableCell>
-                                                <div className="flex items-center gap-2 text-black dark:text-white">
-                                                  <Calendar className="h-3.5 w-3.5 text-black/40" />
-                                                  <span className="text-[14px] font-bold">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
-                                                </div>
-                                              </TableCell>
-                                              <TableCell onClick={(e) => e.stopPropagation()}>
-                                                <Select
-                                                  value={task.status}
-                                                  onValueChange={(value: BaseTask["status"]) =>
-                                                    updateTaskStatus(task.id, value)
-                                                  }
-                                                  disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
-                                                >
-                                                  <SelectTrigger
-                                                    className={`w-[160px] h-9 border-2 bg-white dark:bg-gray-950 px-3 transition-all text-[14px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
-                                                  >
-                                                    <div className="flex items-center gap-2">
-                                                      <div className={`h-2 w-2 rounded-full ${getStatusColor(task.status)} shadow-sm`} />
-                                                      <SelectValue />
-                                                    </div>
-                                                  </SelectTrigger>
-                                                  <SelectContent className="border-2 shadow-xl">
-                                                    <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
-                                                    <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
-                                                    <SelectItem value="overdue" disabled>Overdue</SelectItem>
-                                                    <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
-                                                    <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
-                                                  </SelectContent>
-                                                </Select>
-                                              </TableCell>
-                                              <TableCell>
-                                                {task.lastPassedBy ? (
-                                                  <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); openPassHistoryDialog(task); }} className="h-8 px-3 gap-2 text-[12px] font-black text-blue-600 border-blue-100 hover:bg-blue-50 transition-all uppercase tracking-widest shadow-sm">
-                                                    <Share2 className="h-3 w-3" />
-                                                    History
+                                                          return (
+                                                          <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
+                                                            <TableCell className="w-[19%] px-2.5 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-1">
+                                                                <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
+                                                                <span
+                                                                  className="w-full min-w-0 text-[13px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                  style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                  title={task.title}
+                                                                >
+                                                                  {task.title}
+                                                                </span>
+                                                                {task.description && (
+                                                                  <span
+                                                                    className="w-full min-w-0 text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                    title={task.description}
+                                                                  >
+                                                                    {task.description}
+                                                                  </span>
+                                                                )}
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedByInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <User className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedToInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[9%] px-1.5 py-3 text-center">
+                                                              <div className="flex justify-center">
+                                                                <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[11px] font-black uppercase tracking-widest border-0 shadow-sm")}>
+                                                                  {task.priority || 'Medium'}
+                                                                </Badge>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[11%] px-2 py-3 text-center">
+                                                            <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
+                                                              <Calendar className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                              <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[13%] px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                                            <div className="flex justify-center w-full min-w-0">
+                                                              <Select
+                                                                value={task.status}
+                                                                onValueChange={(value: BaseTask["status"]) =>
+                                                                  updateTaskStatus(task.id, value)
+                                                                }
+                                                                disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
+                                                              >
+                                                                <SelectTrigger
+                                                                  className={`w-full max-w-[140px] h-9 border-2 bg-white dark:bg-gray-950 px-2.5 transition-all text-[12px] sm:text-[13px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
+                                                                >
+                                                                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                                                                      <div className={`h-2 w-2 rounded-full shrink-0 ${getStatusColor(task.status)} shadow-sm`} />
+                                                                      <SelectValue />
+                                                                    </div>
+                                                                </SelectTrigger>
+                                                                <SelectContent className="border-2 shadow-xl">
+                                                                  <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
+                                                                  <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
+                                                                  <SelectItem value="overdue" disabled>Overdue</SelectItem>
+                                                                  <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
+                                                                  <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
+                                                                </SelectContent>
+                                                              </Select>
+                                                        </div>
+                                                      </TableCell>
+                                                      <TableCell className="w-[10%] px-1.5 py-3 text-center">
+                                                        <div className="flex justify-center">
+                                                          {task.lastPassedBy ? (
+                                                  <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); openPassHistoryDialog(task); }} className="h-8 px-2 gap-1 text-[11px] font-black text-blue-600 border-blue-100 hover:bg-blue-50 transition-all uppercase tracking-wider shadow-sm whitespace-nowrap">
+                                                    <Share2 className="h-3 w-3 shrink-0" />
+                                                    <span>History</span>
                                                   </Button>
                                                 ) : <span className="text-[12px] text-black/20">—</span>}
-                                              </TableCell>
-                                              <TableCell onClick={(e) => e.stopPropagation()}>
-                                                <div className="flex flex-row items-center gap-1 flex-nowrap shrink-0">
-                                                  {/* View Button - for everyone involved */}
+                                              </div>
+                                            </TableCell>
+                                            <TableCell className="w-[14%] px-1.5 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                              <div className="flex flex-row items-center justify-center gap-0.5 flex-nowrap">
+                                                {/* View Button - for everyone involved */}
+                                                <Button
+                                                  variant="ghost"
+                                                  size="icon"
+                                                  onClick={() => setSelectedTask(task)}
+                                                  className="h-7 w-7 shrink-0 text-black dark:text-white hover:bg-slate-100"
+                                                  title="View details"
+                                                >
+                                                  <Eye className="h-4 w-4" />
+                                                </Button>
+
+                                                {/* Pass Button - for Assignor and Assignee */}
+                                                {canPassTask && (
                                                   <Button
                                                     variant="ghost"
                                                     size="icon"
-                                                    onClick={() => setSelectedTask(task)}
-                                                    className="h-8 w-8 shrink-0 text-black dark:text-white hover:bg-slate-100"
-                                                    title="View details"
+                                                    onClick={() => openPassDialog(task)}
+                                                    className="h-7 w-7 shrink-0 text-blue-600 hover:bg-blue-50"
+                                                    title="Pass task"
                                                   >
-                                                    <Eye className="h-4 w-4" />
+                                                    <Share2 className="h-4 w-4" />
                                                   </Button>
+                                                )}
 
-                                                  {/* Pass Button - for Assignor and Assignee */}
-                                                  {canPassTask && (
+                                                {/* Edit Button - for Assignor (and Admin/HR as per logic) */}
+                                                {((task.status !== "completed" && task.status !== "cancelled") || isCreator) &&
+                                                  canManageTask && (
                                                     <Button
                                                       variant="ghost"
                                                       size="icon"
-                                                      onClick={() => openPassDialog(task)}
-                                                      className="h-8 w-8 shrink-0 text-blue-600 hover:bg-blue-50"
-                                                      title="Pass task"
+                                                      onClick={() => handleEditClick(task)}
+                                                      className="h-7 w-7 shrink-0 text-amber-600 hover:bg-amber-50"
+                                                      title="Edit task"
                                                     >
-                                                      <Share2 className="h-4 w-4" />
+                                                      <Pencil className="h-4 w-4" />
                                                     </Button>
                                                   )}
 
-                                                  {/* Edit Button - for Assignor (and Admin/HR as per logic) */}
-                                                  {((task.status !== "completed" && task.status !== "cancelled") || isCreator) &&
-                                                    canManageTask && (
-                                                      <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        onClick={() => handleEditClick(task)}
-                                                        className="h-8 w-8 shrink-0 text-amber-600 hover:bg-amber-50"
-                                                        title="Edit task"
-                                                      >
-                                                        <Pencil className="h-4 w-4" />
-                                                      </Button>
+                                                {/* Reassign Button - for Assignor (and Admin/HR as per logic) */}
+                                                {canReassignTask(task) && (
+                                                  <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    onClick={() => handleReassignClick(task)}
+                                                    className="h-7 w-7 shrink-0 text-emerald-600 hover:bg-emerald-50"
+                                                    title="Reassign task"
+                                                  >
+                                                    <RefreshCcw className="h-4 w-4" />
+                                                  </Button>
+                                                )}
+
+                                                {/* Delete Button - for Assignor (and Admin/HR as per logic) */}
+                                                {canDeleteTask(task) && (
+                                                  <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    onClick={() => handleDeleteTask(task.id)}
+                                                    disabled={deletingTaskId === task.id}
+                                                    className="h-7 w-7 shrink-0 text-rose-600 hover:bg-rose-50"
+                                                    title="Delete task"
+                                                  >
+                                                    {deletingTaskId === task.id ? (
+                                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                    ) : (
+                                                      <Trash2 className="h-4 w-4" />
                                                     )}
-
-                                                  {/* Reassign Button - for Assignor (and Admin/HR as per logic) */}
-                                                  {canReassignTask(task) && (
-                                                    <Button
-                                                      variant="ghost"
-                                                      size="icon"
-                                                      onClick={() => handleReassignClick(task)}
-                                                      className="h-8 w-8 shrink-0 text-emerald-600 hover:bg-emerald-50"
-                                                      title="Reassign task"
-                                                    >
-                                                      <RefreshCcw className="h-4 w-4" />
-                                                    </Button>
-                                                  )}
-
-                                                  {/* Delete Button - for Assignor (and Admin/HR as per logic) */}
-                                                  {canDeleteTask(task) && (
-                                                    <Button
-                                                      variant="ghost"
-                                                      size="icon"
-                                                      onClick={() => handleDeleteTask(task.id)}
-                                                      disabled={deletingTaskId === task.id}
-                                                      className="h-8 w-8 shrink-0 text-rose-600 hover:bg-rose-50"
-                                                      title="Delete task"
-                                                    >
-                                                      {deletingTaskId === task.id ? (
-                                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                      ) : (
-                                                        <Trash2 className="h-4 w-4" />
-                                                      )}
-                                                    </Button>
-                                                  )}
-                                                </div>
-                                              </TableCell>
+                                                  </Button>
+                                                )}
+                                                      </div>
+                                                    </TableCell>
                                             </TableRow>
-                                          );
+                                            );
                                         })
-                                      ) : (
-                                        <TableRow>
-                                          <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
-                                        </TableRow>
+                                            ) : (
+                                            <TableRow>
+                                              <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
+                                            </TableRow>
                                       )}
-                                    </TableBody>
+                                          </TableBody>
                                   </Table>
                                 </div>
                                 {project.filteredTasks.length > 0 && (
@@ -5878,7 +6051,11 @@ const TaskManagement: React.FC = () => {
                 )}
               </CardContent>
             </Card>
-          </div >
+            <TaskImagePreviewDialog
+        image={previewTaskImage}
+        onClose={() => setPreviewTaskImage(null)}
+      />
+    </div >
         </TabsContent >
       </Tabs >
 
@@ -6672,6 +6849,11 @@ const TaskManagement: React.FC = () => {
                         </div>
                       )}
                     </div>
+
+                    <TaskDetailsImagesSection
+                      images={sessionTaskAttachments[selectedTask.id] || []}
+                      onPreviewImage={setPreviewTaskImage}
+                    />
 
                     {selectedTask.tags && selectedTask.tags.length > 0 && (
                       <div className="p-4 rounded-lg bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 border-2 border-[#000000] min-w-0 overflow-hidden">
@@ -7759,6 +7941,10 @@ const TaskManagement: React.FC = () => {
 
 
 
+      <TaskImagePreviewDialog
+        image={previewTaskImage}
+        onClose={() => setPreviewTaskImage(null)}
+      />
     </div >
   );
 };

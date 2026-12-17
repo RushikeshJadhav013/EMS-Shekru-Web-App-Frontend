@@ -15,6 +15,7 @@ import ProtectedRoute from "@/components/ProtectedRoute";
 import MainLayout from "@/components/layout/MainLayout";
 import RouteRestorer from "@/components/RouteRestorer";
 import { WFHProvider } from "@/contexts/WFHContext";
+import { DesktopNotificationBridge } from "@/components/notifications/DesktopNotificationBridge";
 
 const LandingPage = lazy(() => import("@/pages/LandingPage"));
 const Login = lazy(() => import("@/pages/Login"));
@@ -73,6 +74,7 @@ const App = () => {
                     <LeaveBalanceProvider>
                       <HolidayProvider>
                         <NotificationProvider>
+                          <DesktopNotificationBridge />
                           <ChatProvider>
                             <Toaster />
                             <Sonner />

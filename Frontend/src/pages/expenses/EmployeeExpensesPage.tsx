@@ -47,6 +47,7 @@ import {
   Loader2,
   ExternalLink,
   Download,
+  ChevronDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -138,6 +139,8 @@ export default function EmployeeExpensesPage() {
     setPendingItemsPerPage(nextItemsPerPage);
     setPendingCurrentPage(1);
   };
+  const [decisionsDurationFilter, setDecisionsDurationFilter] = useState<string>('All History');
+  const [decisionsStatusFilter, setDecisionsStatusFilter] = useState<string>('All Status');
   const [recentDecisionsCurrentPage, setRecentDecisionsCurrentPage] = useState(1);
   const [recentDecisionsItemsPerPage, setRecentDecisionsItemsPerPage] = useState(10);
 
@@ -1118,10 +1121,45 @@ export default function EmployeeExpensesPage() {
     )
     : [];
 
-  const recentDecisionsTotalPages = Math.ceil(recentDecisionExpenses.length / recentDecisionsItemsPerPage) || 1;
+  const filteredRecentDecisionExpenses = useMemo(() => {
+    const todayStr = getTodayYMD();
+    const now = new Date();
+    const dayOfWeek = now.getDay();
+    const weekStartDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    const weekStartStr = `${weekStartDate.getFullYear()}-${String(weekStartDate.getMonth() + 1).padStart(2, '0')}-${String(weekStartDate.getDate()).padStart(2, '0')}`;
+    const monthStartStr = `${todayStr.slice(0, 7)}-01`;
+    const threeMonthsAgoStr = getPastMonthsYMD(3);
+
+    return recentDecisionExpenses.filter((item) => {
+      if (decisionsStatusFilter !== 'All Status') {
+        if ((item.status || '').toLowerCase() !== decisionsStatusFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      if (decisionsDurationFilter !== 'All History') {
+        const expenseYMD = getExpenseDateYMD(item);
+        if (!expenseYMD) return false;
+
+        if (decisionsDurationFilter === 'Today') {
+          if (expenseYMD !== todayStr) return false;
+        } else if (decisionsDurationFilter === 'This Week') {
+          if (expenseYMD < weekStartStr || expenseYMD > todayStr) return false;
+        } else if (decisionsDurationFilter === 'This Month') {
+          if (expenseYMD < monthStartStr || expenseYMD > todayStr) return false;
+        } else if (decisionsDurationFilter === 'Last 3 Months') {
+          if (expenseYMD < threeMonthsAgoStr || expenseYMD > todayStr) return false;
+        }
+      }
+
+      return true;
+    });
+  }, [recentDecisionExpenses, decisionsDurationFilter, decisionsStatusFilter]);
+
+  const recentDecisionsTotalPages = Math.ceil(filteredRecentDecisionExpenses.length / recentDecisionsItemsPerPage) || 1;
   const safeRecentDecisionsPage = Math.min(Math.max(1, recentDecisionsCurrentPage), recentDecisionsTotalPages);
   const recentDecisionsStartIndex = (safeRecentDecisionsPage - 1) * recentDecisionsItemsPerPage;
-  const paginatedRecentDecisionExpenses = recentDecisionExpenses.slice(
+  const paginatedRecentDecisionExpenses = filteredRecentDecisionExpenses.slice(
     recentDecisionsStartIndex,
     recentDecisionsStartIndex + recentDecisionsItemsPerPage
   );
@@ -1135,6 +1173,10 @@ export default function EmployeeExpensesPage() {
       setPendingCurrentPage(Math.max(1, pendingTotalPages));
     }
   }, [pendingTotalPages, pendingCurrentPage]);
+
+  useEffect(() => {
+    setRecentDecisionsCurrentPage(1);
+  }, [decisionsDurationFilter, decisionsStatusFilter, recentDecisionExpenses.length]);
 
   useEffect(() => {
     if (recentDecisionsCurrentPage > recentDecisionsTotalPages) {
@@ -1667,7 +1709,7 @@ export default function EmployeeExpensesPage() {
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Categories</option>
               {categoriesList.map((cat) => (
@@ -1681,7 +1723,7 @@ export default function EmployeeExpensesPage() {
             <select
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value)}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Status</option>
               <option value="approved">Approved</option>
@@ -1701,7 +1743,7 @@ export default function EmployeeExpensesPage() {
                   setAppliedCustomToDate('');
                 }
               }}
-              className="h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
+              className="w-full min-w-0 h-[46px] px-3 bg-white dark:bg-slate-800 border-2 border-black dark:border-slate-600 rounded-[12px] text-sm font-medium text-black dark:text-white focus:outline-none focus:ring-2 focus:ring-[#4545E9]"
             >
               <option value="all">All Dates</option>
               <option value="1month">Last 1 Month</option>
@@ -1751,30 +1793,30 @@ export default function EmployeeExpensesPage() {
           {/* EXPENSE TABLE */}
           <div className="border-2 border-black dark:border-slate-700 rounded-[20px] overflow-hidden bg-white dark:bg-slate-900">
             <div className="overflow-x-auto">
-              <Table className="w-full min-w-[760px] table-fixed">
+              <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
                 <TableHeader className="bg-slate-100 dark:bg-slate-800 border-b-2 border-black dark:border-slate-700">
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[130px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[125px] whitespace-nowrap">
                       Date
                     </TableHead>
                     {showEmployeeColumn && (
-                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[160px] whitespace-nowrap">
+                      <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[150px] whitespace-nowrap">
                         Employee
                       </TableHead>
                     )}
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left w-[170px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[195px] whitespace-nowrap">
                       Category
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-left">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center">
                       Description
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-right w-[160px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[125px] whitespace-nowrap">
                       Amount
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">
                       Status
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-4 text-center w-[120px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[110px] whitespace-nowrap">
                       Actions
                     </TableHead>
                   </TableRow>
@@ -1789,50 +1831,52 @@ export default function EmployeeExpensesPage() {
                   ) : (
                     paginatedUserExpenses.map((expense) => (
                       <TableRow key={expense.id} className="border-b border-gray-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-4 whitespace-nowrap text-left">
+                        <TableCell className="align-middle font-semibold text-sm text-gray-900 dark:text-gray-100 py-4 px-3 whitespace-nowrap text-center">
                           {expense.date}
                         </TableCell>
                         {showEmployeeColumn && (
-                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 text-left">
-                            <span className="block truncate" title={expense.employee}>
+                          <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 text-center">
+                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center" title={expense.employee}>
                               {expense.employee}
                             </span>
                           </TableCell>
                         )}
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-left">
-                          <span className="inline-flex items-center max-w-full truncate px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
-                            {getCategoryLabel(expense.category)}
-                          </span>
+                        <TableCell className="align-middle py-4 px-3 text-center">
+                          <div className="flex justify-center">
+                            <span className="inline-flex items-center justify-center max-w-full whitespace-normal break-words text-center leading-snug px-2.5 py-1 rounded-md text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700" title={getCategoryLabel(expense.category)}>
+                              {getCategoryLabel(expense.category)}
+                            </span>
+                          </div>
                         </TableCell>
-                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-4 text-left">
+                        <TableCell className="align-middle font-medium text-sm text-gray-700 dark:text-gray-300 py-4 px-3 text-center">
                           <p
-                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed"
+                            className="line-clamp-2 break-words [overflow-wrap:anywhere] leading-relaxed text-center mx-auto"
                             title={expense.description}
                           >
                             {expense.description}
                           </p>
                         </TableCell>
-                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-4 whitespace-nowrap text-right">
+                        <TableCell className="align-middle font-bold text-sm text-black dark:text-white py-4 px-3 whitespace-nowrap text-center">
                           ₹{expense.amount.toLocaleString('en-IN')}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           {expense.status === 'Approved' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800">
                               Approved
                             </span>
                           )}
                           {expense.status === 'Pending' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-400 dark:border-amber-800">
                               Pending
                             </span>
                           )}
                           {expense.status === 'Rejected' && (
-                            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
+                            <span className="inline-flex items-center justify-center px-3 py-1 rounded-full text-xs font-bold bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/60 dark:text-rose-400 dark:border-rose-800">
                               Rejected
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="align-middle py-4 px-4 whitespace-nowrap text-center">
+                        <TableCell className="align-middle py-4 px-3 whitespace-nowrap text-center">
                           <div className="flex items-center justify-center gap-1.5 flex-nowrap">
                             <button
                               onClick={() => handleOpenViewExpense(expense)}
@@ -2090,9 +2134,48 @@ export default function EmployeeExpensesPage() {
 
           {approvalSubTab === 'decisions' && (
             <div>
-              {recentDecisionExpenses.length === 0 ? (
+              <div className="flex flex-wrap items-center gap-4 mb-6">
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">DURATION</label>
+                  <div className="relative">
+                    <select
+                      value={decisionsDurationFilter}
+                      onChange={(e) => setDecisionsDurationFilter(e.target.value)}
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[150px]"
+                    >
+                      <option value="All History">All History</option>
+                      <option value="Today">Today</option>
+                      <option value="This Week">This Week</option>
+                      <option value="This Month">This Month</option>
+                      <option value="Last 3 Months">Last 3 Months</option>
+                    </select>
+                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider">STATUS</label>
+                  <div className="relative">
+                    <select
+                      value={decisionsStatusFilter}
+                      onChange={(e) => setDecisionsStatusFilter(e.target.value)}
+                      className="h-[42px] px-4 pr-10 bg-white dark:bg-slate-800 border-[1.5px] border-black rounded-[10px] text-[15px] font-bold text-black dark:text-white focus:outline-none appearance-none cursor-pointer min-w-[140px]"
+                    >
+                      <option value="All Status">All Status</option>
+                      <option value="Approved">Approved</option>
+                      <option value="Rejected">Rejected</option>
+                    </select>
+                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500 pointer-events-none" />
+                  </div>
+                </div>
+              </div>
+
+              {filteredRecentDecisionExpenses.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground border-2 border-dashed border-gray-200 dark:border-slate-800 rounded-xl">
-                  <p className="font-semibold text-sm">No recent decisions found.</p>
+                  <p className="font-semibold text-sm">
+                    {recentDecisionExpenses.length === 0
+                      ? 'No recent decisions found.'
+                      : 'No decisions match the selected filters.'}
+                  </p>
                 </div>
               ) : (
                 <>
@@ -2138,7 +2221,7 @@ export default function EmployeeExpensesPage() {
 
                   <ExpenseApprovalHistoryPagination
                     currentPage={safeRecentDecisionsPage}
-                    totalItems={recentDecisionExpenses.length}
+                    totalItems={filteredRecentDecisionExpenses.length}
                     itemsPerPage={recentDecisionsItemsPerPage}
                     onPageChange={setRecentDecisionsCurrentPage}
                     onItemsPerPageChange={handleRecentDecisionsItemsPerPageChange}

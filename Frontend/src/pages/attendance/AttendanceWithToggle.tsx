@@ -57,8 +57,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import AttendanceCamera from "@/components/attendance/AttendanceCamera";
+import AttendanceRestrictionBanner from "@/components/attendance/AttendanceRestrictionBanner";
 import OnlineStatusToggle from "@/components/attendance/OnlineStatusToggle";
 import OnlineStatusIndicator from "@/components/attendance/OnlineStatusIndicator";
+import { useAttendanceDateRestriction } from "@/hooks/useAttendanceDateRestriction";
 import {
   Clock,
   MapPin,
@@ -131,6 +133,7 @@ const AttendanceWithToggle: React.FC = () => {
   const { user } = useAuth();
   const { t } = useLanguage();
   const routerLocation = useLocation();
+  const attendanceRestriction = useAttendanceDateRestriction();
   interface EmployeeAttendanceRecord extends AttendanceRecord {
     name?: string;
     email?: string;
@@ -2048,6 +2051,15 @@ const AttendanceWithToggle: React.FC = () => {
   }, [canExportAttendance, loadExportEmployees]);
 
   const handleCheckIn = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!location) {
       toast({
         title: "Error",
@@ -2061,6 +2073,15 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const handleCheckOut = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!location) {
       toast({
         title: "Error",
@@ -2073,6 +2094,16 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const confirmCheckOut = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCheckoutDialog(false);
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!todaysWork.trim()) {
       toast({
         title: "Work Summary Required",
@@ -2120,6 +2151,16 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const handleCameraCapture = async (imageData: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCamera(false);
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     setIsLoading(true);
     try {
       // ✅ Compress the image to reduce payload size (fixes 413 error)
@@ -3472,12 +3513,28 @@ const AttendanceWithToggle: React.FC = () => {
                   )}
                 </div>
 
+                <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
                 <div className="flex gap-3 pt-4">
                   {!currentAttendance ? (
                     <Button
                       onClick={handleCheckIn}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
                       size="lg"
-                      className="flex-1"
+                      className={`flex-1 ${
+                        attendanceRestriction.isRestricted
+                          ? "opacity-60 cursor-not-allowed"
+                          : ""
+                      }`}
                     >
                       <LogIn className="h-5 w-5 mr-2" />
                       {t.attendance.checkIn}
@@ -3485,9 +3542,23 @@ const AttendanceWithToggle: React.FC = () => {
                   ) : !currentAttendance.checkOutTime ? (
                     <Button
                       onClick={handleCheckOut}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
                       size="lg"
                       variant="destructive"
-                      className="flex-1"
+                      className={`flex-1 ${
+                        attendanceRestriction.isRestricted
+                          ? "opacity-60 cursor-not-allowed"
+                          : ""
+                      }`}
                     >
                       <LogOut className="h-5 w-5 mr-2" />
                       {t.attendance.checkOut}
