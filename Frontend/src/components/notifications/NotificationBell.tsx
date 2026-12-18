@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Bell, BellOff, Check, X, Clock, AlertCircle, CheckCircle, FileText, Calendar, Loader2, IndianRupee, Home, Video, MessageSquare, Briefcase, UserPlus, UserCheck, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -9,7 +9,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
-import { useNotifications } from '@/contexts/NotificationContext';
+import { useNotifications, type Notification } from '@/contexts/NotificationContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatBackendDateIST } from '@/utils/timezone';
 import TruncatedText from '@/components/ui/TruncatedText';
@@ -24,6 +24,7 @@ export const NotificationBell: React.FC = () => {
   const { notifications, unreadCount, isLoading, error, markAsRead, markAllAsRead, clearNotification, unlockAudioContext, refreshNotifications } = useNotifications();
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('all');
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
   const { soundEnabled, toggleSound } = useNotificationSound();
   const { requestPermission } = useDesktopNotification();
   const hasUnlockedRef = useRef(false);
@@ -56,36 +57,83 @@ export const NotificationBell: React.FC = () => {
     return stored === null ? true : stored === 'true';
   };
 
-  // Don't render the bell if notifications are disabled
+  // Show ONLY unread notifications in the Notification Panel (newest first)
+  const allNotifications = useMemo(
+    () =>
+      notifications
+        .filter((n) => !n.read)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+    [notifications],
+  );
+
+  // Group unread notifications by type (maintaining sort order)
+  const leaveNotifications = useMemo(() => allNotifications.filter(n => n.type === 'leave'), [allNotifications]);
+  const taskNotifications = useMemo(() => allNotifications.filter(n => n.type === 'task'), [allNotifications]);
+  const shiftNotifications = useMemo(() => allNotifications.filter(n => n.type === 'shift'), [allNotifications]);
+  const wfhNotifications = useMemo(() => allNotifications.filter(n => n.type === 'wfh'), [allNotifications]);
+  const meetingNotifications = useMemo(() => allNotifications.filter(n => n.type === 'meeting'), [allNotifications]);
+  const chatNotifications = useMemo(() => allNotifications.filter(n => n.type === 'chat'), [allNotifications]);
+  const attendanceNotifications = useMemo(() => allNotifications.filter(n => n.type === 'attendance'), [allNotifications]);
+  const hiringNotifications = useMemo(() => allNotifications.filter(n => n.type === 'hiring'), [allNotifications]);
+  const projectNotifications = useMemo(() => allNotifications.filter(n => n.type === 'project'), [allNotifications]);
+  const expenseNotifications = useMemo(() => allNotifications.filter(n => n.type === 'expenses'), [allNotifications]);
+  const salaryNotifications = useMemo(() => allNotifications.filter(n => n.type === 'salary'), [allNotifications]);
+
+  // If the currently viewed category tab becomes empty after reading its last item, fall back to 'all'
+  useEffect(() => {
+    const tabCounts: Record<string, number> = {
+      leave: leaveNotifications.length,
+      task: taskNotifications.length,
+      shift: shiftNotifications.length,
+      wfh: wfhNotifications.length,
+      meeting: meetingNotifications.length,
+      chat: chatNotifications.length,
+      attendance: attendanceNotifications.length,
+      hiring: hiringNotifications.length,
+      project: projectNotifications.length,
+      expenses: expenseNotifications.length,
+      salary: salaryNotifications.length,
+    };
+    if (activeTab !== 'all' && (tabCounts[activeTab] ?? 0) === 0) {
+      setActiveTab('all');
+    }
+  }, [
+    activeTab,
+    leaveNotifications.length,
+    taskNotifications.length,
+    shiftNotifications.length,
+    wfhNotifications.length,
+    meetingNotifications.length,
+    chatNotifications.length,
+    attendanceNotifications.length,
+    hiringNotifications.length,
+    projectNotifications.length,
+    expenseNotifications.length,
+    salaryNotifications.length,
+  ]);
+
+  // Don't render the bell if notifications are disabled (placed after all hooks)
   if (!areNotificationsEnabled()) {
     return null;
   }
 
-  // Show all notifications - sorted by date (newest first)
-  const allNotifications = [...notifications]
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-  // Group notifications by type (maintaining sort order)
-  const leaveNotifications = allNotifications.filter(n => n.type === 'leave');
-  const taskNotifications = allNotifications.filter(n => n.type === 'task');
-  const shiftNotifications = allNotifications.filter(n => n.type === 'shift');
-  const wfhNotifications = allNotifications.filter(n => n.type === 'wfh');
-  const meetingNotifications = allNotifications.filter(n => n.type === 'meeting');
-  const chatNotifications = allNotifications.filter(n => n.type === 'chat');
-  const attendanceNotifications = allNotifications.filter(n => n.type === 'attendance');
-  const hiringNotifications = allNotifications.filter(n => n.type === 'hiring');
-  const projectNotifications = allNotifications.filter(n => n.type === 'project');
-  const expenseNotifications = allNotifications.filter(n => n.type === 'expenses');
-  const salaryNotifications = allNotifications.filter(n => n.type === 'salary');
-  const otherNotifications = allNotifications.filter(n => !['leave', 'task', 'shift', 'wfh', 'meeting', 'chat', 'attendance', 'hiring', 'project', 'expenses', 'salary'].includes(n.type));
-
-  const handleNotificationClick = async (notification: any) => {
-    if (!notification.read) {
-      markAsRead(notification.id);
-    }
+  const handleNotificationClick = (notification: Notification) => {
     setIsOpen(false);
+    if (!notification.read) {
+      void markAsRead(notification.id);
+    }
     const { url, state } = getNotificationNavigationTarget(notification, user?.role);
     navigate(url, state ? { state } : undefined);
+  };
+
+  const handleMarkAllAsRead = async () => {
+    if (isMarkingAll || unreadCount === 0) return;
+    setIsMarkingAll(true);
+    try {
+      await markAllAsRead();
+    } finally {
+      setIsMarkingAll(false);
+    }
   };
 
   const getNotificationIcon = (type: string) => {
@@ -179,7 +227,7 @@ export const NotificationBell: React.FC = () => {
     }
   };
 
-  const NotificationItem = ({ notification }: { notification: any }) => (
+  const NotificationItem = ({ notification }: { notification: Notification }) => (
     <div
       className={`p-4 hover:bg-opacity-75 dark:hover:bg-opacity-30 cursor-pointer transition-all duration-200 hover:scale-[1.01] ${getNotificationBgColor(notification.type)} ${notification.read ? 'opacity-70' : 'opacity-100'} w-full max-w-full box-border overflow-hidden`}
       onClick={() => handleNotificationClick(notification)}
@@ -313,11 +361,15 @@ export const NotificationBell: React.FC = () => {
             <Button
               variant="outline"
               size="sm"
-              onClick={markAllAsRead}
-              disabled={unreadCount === 0}
+              onClick={handleMarkAllAsRead}
+              disabled={unreadCount === 0 || isMarkingAll}
               className="flex-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm"
             >
-              <Check className="h-3 w-3 mr-1.5" />
+              {isMarkingAll ? (
+                <Loader2 className="h-3 w-3 mr-1.5 animate-spin" />
+              ) : (
+                <Check className="h-3 w-3 mr-1.5" />
+              )}
               Mark all as read
             </Button>
           </div>
@@ -340,17 +392,25 @@ export const NotificationBell: React.FC = () => {
                   className="rounded-none border-b-2 border-transparent data-[state=active]:border-blue-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
                 >
                   <span className="text-xs font-semibold uppercase tracking-wider">All</span>
-                  {allNotifications.length > 0 && (
-                    <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-slate-500 text-white border-0">
-                      {allNotifications.length}
-                    </Badge>
-                  )}
                   {unreadCount > 0 && (
-                    <Badge className="ml-1 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-red-600 text-white border-0 shadow-sm animate-pulse">
+                    <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-red-600 text-white border-0 shadow-sm animate-pulse">
                       {unreadCount}
                     </Badge>
                   )}
                 </TabsTrigger>
+
+                {taskNotifications.length > 0 && (
+                  <TabsTrigger
+                    value="task"
+                    className="rounded-none border-b-2 border-transparent data-[state=active]:border-blue-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
+                  >
+                    <FileText className="h-3.5 w-3.5 mr-2 text-blue-500" />
+                    <span className="text-xs font-semibold uppercase tracking-wider">Tasks</span>
+                    <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-blue-500 text-white border-0">
+                      {taskNotifications.length}
+                    </Badge>
+                  </TabsTrigger>
+                )}
 
                 {leaveNotifications.length > 0 && (
                   <TabsTrigger
@@ -379,18 +439,18 @@ export const NotificationBell: React.FC = () => {
                   </TabsTrigger>
                 )}
 
-                <TabsTrigger
-                  value="wfh"
-                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-teal-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
-                >
-                  <Home className="h-3.5 w-3.5 mr-2 text-teal-500" />
-                  <span className="text-xs font-semibold uppercase tracking-wider">WFH</span>
-                  {wfhNotifications.length > 0 && (
+                {wfhNotifications.length > 0 && (
+                  <TabsTrigger
+                    value="wfh"
+                    className="rounded-none border-b-2 border-transparent data-[state=active]:border-teal-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
+                  >
+                    <Home className="h-3.5 w-3.5 mr-2 text-teal-500" />
+                    <span className="text-xs font-semibold uppercase tracking-wider">WFH</span>
                     <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-teal-500 text-white border-0">
                       {wfhNotifications.length}
                     </Badge>
-                  )}
-                </TabsTrigger>
+                  </TabsTrigger>
+                )}
 
                 {meetingNotifications.length > 0 && (
                   <TabsTrigger
@@ -457,18 +517,18 @@ export const NotificationBell: React.FC = () => {
                   </TabsTrigger>
                 )}
 
-                <TabsTrigger
-                  value="expenses"
-                  className="rounded-none border-b-2 border-transparent data-[state=active]:border-amber-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
-                >
-                  <Wallet className="h-3.5 w-3.5 mr-2 text-amber-600" />
-                  <span className="text-xs font-semibold uppercase tracking-wider">Expenses</span>
-                  {expenseNotifications.length > 0 && (
+                {expenseNotifications.length > 0 && (
+                  <TabsTrigger
+                    value="expenses"
+                    className="rounded-none border-b-2 border-transparent data-[state=active]:border-amber-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
+                  >
+                    <Wallet className="h-3.5 w-3.5 mr-2 text-amber-600" />
+                    <span className="text-xs font-semibold uppercase tracking-wider">Expenses</span>
                     <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-amber-600 text-white border-0">
                       {expenseNotifications.length}
                     </Badge>
-                  )}
-                </TabsTrigger>
+                  </TabsTrigger>
+                )}
 
                 {salaryNotifications.length > 0 && (
                   <TabsTrigger
@@ -488,15 +548,27 @@ export const NotificationBell: React.FC = () => {
             <ScrollArea className="h-[450px] w-full max-w-full overflow-x-hidden [&>div>div]:!block [&>div>div]:!w-full [&>div>div]:!min-w-0 [&_[data-radix-scroll-area-viewport]>div]:!block [&_[data-radix-scroll-area-viewport]>div]:!w-full [&_[data-radix-scroll-area-viewport]>div]:!max-w-full [&_[data-radix-scroll-area-viewport]]:!overflow-x-hidden">
               <TabsContent value="all" className="m-0 divide-y w-full max-w-full overflow-hidden">
                 {allNotifications.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+                  <div className="flex flex-col items-center justify-center py-12 px-4 text-center text-muted-foreground">
                     <div className="h-20 w-20 rounded-full bg-gradient-to-br from-blue-100 to-indigo-100 dark:from-blue-900 dark:to-indigo-900 flex items-center justify-center mb-4">
                       <Bell className="h-10 w-10 text-blue-400 dark:text-blue-600" />
                     </div>
-                    <p className="text-sm font-medium">No notifications found</p>
-                    <p className="text-xs text-muted-foreground mt-1">You're all caught up!</p>
+                    <p className="text-sm font-semibold text-foreground">You&apos;re all caught up!</p>
+                    <p className="text-xs text-muted-foreground mt-1">No unread notifications.</p>
                   </div>
                 ) : (
                   allNotifications.map((notification) => (
+                    <NotificationItem key={notification.id} notification={notification} />
+                  ))
+                )}
+              </TabsContent>
+
+              <TabsContent value="task" className="m-0 divide-y w-full max-w-full overflow-hidden">
+                {taskNotifications.length === 0 ? (
+                  <div className="flex items-center justify-center py-8 text-muted-foreground">
+                    <p className="text-sm">No unread task notifications</p>
+                  </div>
+                ) : (
+                  taskNotifications.map((notification) => (
                     <NotificationItem key={notification.id} notification={notification} />
                   ))
                 )}

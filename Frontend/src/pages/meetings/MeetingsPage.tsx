@@ -126,6 +126,46 @@ const MEETING_FIELD_LABEL: Record<keyof MeetingFormErrors, string> = {
     description: "Agenda",
 };
 
+const MIN_MEETING_YEAR = 2000;
+const MAX_MEETING_YEARS_AHEAD = 5;
+const getMaxMeetingYear = () => new Date().getFullYear() + MAX_MEETING_YEARS_AHEAD;
+const getMinMeetingDateTimeAttr = () => `${MIN_MEETING_YEAR}-01-01T00:00`;
+const getMaxMeetingDateTimeAttr = () => `${getMaxMeetingYear()}-12-31T23:59`;
+
+const validateMeetingDateTime = (value: string, label: string): string | undefined => {
+    if (!value) {
+        return `${label} is required`;
+    }
+    const yearMatch = value.match(/^(\d+)-(\d{2})-(\d{2})T/);
+    const maxYear = getMaxMeetingYear();
+    if (yearMatch && yearMatch[1].length !== 4) {
+        return `${label} must use a valid 4-digit year (${MIN_MEETING_YEAR}–${maxYear})`;
+    }
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) {
+        return `Please enter a valid ${label.toLowerCase()}`;
+    }
+    const year = parsed.getFullYear();
+    if (year < MIN_MEETING_YEAR || year > maxYear) {
+        return `${label} year must be between ${MIN_MEETING_YEAR} and ${maxYear}`;
+    }
+    return undefined;
+};
+
+const validateMeetingDateRange = (
+    startTime: string,
+    endTime: string
+): { startError?: string; endError?: string } => {
+    const startError = validateMeetingDateTime(startTime, "Start time");
+    let endError = validateMeetingDateTime(endTime, "End time");
+
+    if (!startError && !endError && new Date(endTime) <= new Date(startTime)) {
+        endError = "End time must be after start time";
+    }
+
+    return { startError, endError };
+};
+
 const meetingFieldLabelClass = "text-[10px] uppercase font-black tracking-widest leading-none text-slate-400";
 
 const RequiredMark = () => (
@@ -651,13 +691,12 @@ const handleCreateMeeting = async () => {
     if (!formData.title.trim()) {
         nextErrors.title = "Meeting title is required";
     }
-    if (!formData.start_time) {
-        nextErrors.start_time = "Start time is required";
+    const { startError, endError } = validateMeetingDateRange(formData.start_time, formData.end_time);
+    if (startError) {
+        nextErrors.start_time = startError;
     }
-    if (!formData.end_time) {
-        nextErrors.end_time = "End time is required";
-    } else if (formData.start_time && new Date(formData.end_time) <= new Date(formData.start_time)) {
-        nextErrors.end_time = "End time must be after start time";
+    if (endError) {
+        nextErrors.end_time = endError;
     }
     if (formData.type === "team" && !isTeamLead && !formData.team_id) {
         nextErrors.team_id = "Department is required";
@@ -677,9 +716,10 @@ const handleCreateMeeting = async () => {
     const firstInvalid = MEETING_FIELD_ORDER.find((f) => Boolean(nextErrors[f.key]));
     if (firstInvalid) {
         focusMeetingField(firstInvalid.key);
+        const firstMsg = nextErrors[firstInvalid.key] || "Please fill in all required fields.";
         toast({
-            title: "Missing Information",
-            description: nextErrors[firstInvalid.key] || "Please fill in all required fields.",
+            title: /required/i.test(firstMsg) ? "Missing Information" : "Invalid Date or Time",
+            description: firstMsg,
             variant: "destructive",
         });
         return;
@@ -1060,18 +1100,19 @@ const toggleParticipant = (userId: number) => {
                                         <Input
                                             id="meeting-start-time"
                                             type="datetime-local"
+                                            min={getMinMeetingDateTimeAttr()}
+                                            max={getMaxMeetingDateTimeAttr()}
                                             aria-invalid={Boolean(formErrors.start_time)}
                                             className={`rounded-xl h-11 w-full min-w-0 ${formErrors.start_time ? "!border-red-600 focus-visible:!ring-red-600" : ""}`}
                                             value={formData.start_time}
                                             onChange={(e) => {
                                                 const val = e.target.value;
                                                 setFormData({ ...formData, start_time: val });
+                                                const { startError, endError } = validateMeetingDateRange(val, formData.end_time);
                                                 setFormErrors(prev => ({
                                                     ...prev,
-                                                    start_time: val ? undefined : "Start time is required",
-                                                    end_time: formData.end_time && val && new Date(formData.end_time) <= new Date(val)
-                                                        ? "End time must be after start time"
-                                                        : (formData.end_time ? undefined : prev.end_time),
+                                                    start_time: startError,
+                                                    end_time: formData.end_time ? endError : prev.end_time,
                                                 }));
                                             }}
                                         />
@@ -1086,19 +1127,20 @@ const toggleParticipant = (userId: number) => {
                                         <Input
                                             id="meeting-end-time"
                                             type="datetime-local"
+                                            min={getMinMeetingDateTimeAttr()}
+                                            max={getMaxMeetingDateTimeAttr()}
                                             aria-invalid={Boolean(formErrors.end_time)}
                                             className={`rounded-xl h-11 w-full min-w-0 ${formErrors.end_time ? "!border-red-600 focus-visible:!ring-red-600" : ""}`}
                                             value={formData.end_time}
                                             onChange={(e) => {
                                                 const val = e.target.value;
                                                 setFormData({ ...formData, end_time: val });
+                                                const endError = formData.start_time
+                                                    ? validateMeetingDateRange(formData.start_time, val).endError
+                                                    : validateMeetingDateTime(val, "End time");
                                                 setFormErrors(prev => ({
                                                     ...prev,
-                                                    end_time: !val
-                                                        ? "End time is required"
-                                                        : formData.start_time && new Date(val) <= new Date(formData.start_time)
-                                                            ? "End time must be after start time"
-                                                            : undefined,
+                                                    end_time: endError,
                                                 }));
                                             }}
                                         />
@@ -1397,7 +1439,7 @@ const toggleParticipant = (userId: number) => {
                                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                                         <Input placeholder="Search..." className="pl-9 h-11 rounded-2xl border-2 border-[#000000] shadow-sm w-[200px] sm:w-[220px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
                                     </div>
-                                    <Input type="date" className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
+                                    <Input type="date" min={`${MIN_MEETING_YEAR}-01-01`} max={`${getMaxMeetingYear()}-12-31`} className="h-11 border-2 border-[#000000] shadow-sm rounded-2xl w-[155px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} />
                                 </div>
                             </div>
 

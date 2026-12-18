@@ -7,6 +7,7 @@ import { useDesktopNotification } from '@/hooks/useDesktopNotification';
 import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getNotificationNavigationTarget, getRoleBasePath, normalizeRole } from '@/utils/navigation';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
+import { toast } from '@/hooks/use-toast';
 
 // Background polling keeps in-app and desktop notifications active even when minimized or unfocused
 const FETCH_INTERVAL_MS = 30_000;
@@ -208,16 +209,18 @@ type BackendExpenseNotification = {
   createdAt?: string;
 };
 
-const isExpenseNotificationLike = (n: Partial<Notification> & Record<string, any>): boolean => {
-  const rawType = String(n?.type || n?.notification_type || n?.module || n?.category || '').toLowerCase();
-  if (rawType === 'expenses' || rawType === 'expense' || rawType.includes('expense')) {
-    return true;
-  }
-  if (n?.metadata?.expenseId || n?.expense_id || n?.expenseId) {
-    return true;
-  }
-  const actionUrl = String(n?.actionUrl || '').toLowerCase();
-  return actionUrl === '/expenses' || actionUrl.endsWith('/expenses') || actionUrl.includes('/expenses?');
+type RawLeaveNotification = Partial<BackendLeaveNotification> & {
+  id?: number | string;
+  leaveId?: number | string;
+  read?: boolean;
+  createdAt?: string;
+};
+
+type CachedOrApiExpense = ExpenseOut & {
+  id?: number | string;
+  companySlug?: string;
+  createdAt?: string;
+  submittedBy?: { id?: number | string; name?: string; role?: string };
 };
 
 type NotificationLike = Partial<Notification> & {
@@ -227,6 +230,20 @@ type NotificationLike = Partial<Notification> & {
   wfh_id?: unknown;
   wfhId?: unknown;
   wfh_request_id?: unknown;
+  expense_id?: unknown;
+  expenseId?: unknown;
+};
+
+const isExpenseNotificationLike = (n: NotificationLike): boolean => {
+  const rawType = String(n?.type || n?.notification_type || n?.module || n?.category || '').toLowerCase();
+  if (rawType === 'expenses' || rawType === 'expense' || rawType.includes('expense')) {
+    return true;
+  }
+  if (n?.metadata?.expenseId || n?.expense_id || n?.expenseId) {
+    return true;
+  }
+  const actionUrl = String(n?.actionUrl || '').toLowerCase();
+  return actionUrl === '/expenses' || actionUrl.endsWith('/expenses') || actionUrl.includes('/expenses?');
 };
 
 type RawNotificationRecord = NotificationLike & Record<string, unknown>;
@@ -442,6 +459,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const initialFetchDoneRef = useRef<boolean>(false);
   const seenNotificationIdsRef = useRef<Set<string>>(new Set());
   const notificationsRef = useRef<Notification[]>([]);
+  // Concurrency guards so stale background polls never resurrect notifications marked read mid-flight
+  const readMutationCounterRef = useRef<number>(0);
+  const inFlightReadIdsRef = useRef<Set<string>>(new Set());
+  const confirmedReadMutationSeqRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     notificationsRef.current = notifications;
@@ -454,13 +475,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return stored === null ? true : stored === 'true';
   };
 
+  const userId = user?.id;
+
   useEffect(() => {
-    if (!user) {
+    if (!userId) {
       setNotifications([]);
       return;
     }
 
-    const stored = localStorage.getItem(`notifications_${user.id}`);
+    const stored = localStorage.getItem(`notifications_${userId}`);
     if (stored) {
       try {
         const parsed: Notification[] = JSON.parse(stored);
@@ -476,13 +499,13 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setNotifications(normalized);
       } catch (error) {
         console.error('Failed to parse stored notifications', error);
-        localStorage.removeItem(`notifications_${user.id}`);
+        localStorage.removeItem(`notifications_${userId}`);
         setNotifications([]);
       }
     } else {
       setNotifications([]);
     }
-  }, [user?.id]);
+  }, [userId]);
 
   useEffect(() => {
     if (!user) return;
@@ -496,18 +519,20 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   // Sound is handled by the notificationSound utility imported above
 
-  const mapBackendTaskNotification = useCallback((notification: BackendTaskNotification, userRole?: string, currentUserId?: string): Notification | null => {
+  const mapBackendTaskNotification = useCallback((notification: BackendTaskNotification, userRole?: string, _currentUserId?: string): Notification | null => {
     const notificationUserId = String(notification.user_id);
     const passDetails = notification.pass_details;
-    let fromValue: any, toValue: any, noteValue: any;
+    let fromValue: unknown;
+    let toValue: unknown;
+    let noteValue: unknown;
 
     if (typeof passDetails === 'string') {
       try {
-        const parsed = JSON.parse(passDetails);
+        const parsed = JSON.parse(passDetails) as Record<string, unknown>;
         fromValue = parsed.from;
         toValue = parsed.to;
         noteValue = parsed.note;
-      } catch (e) {
+      } catch {
         // ignore
       }
     } else if (passDetails) {
@@ -543,7 +568,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, []);
 
-  const mapBackendLeaveNotification = useCallback((notification: any, userRole?: string, currentUserId?: string): Notification | null => {
+  const mapBackendLeaveNotification = useCallback((notification: RawLeaveNotification, userRole?: string, currentUserId?: string): Notification | null => {
     if (!notification) return null;
     const normRole = (userRole || '').toLowerCase();
     const isApprover = normRole === 'admin' || normRole === 'superadmin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead' || normRole.includes('admin') || normRole.includes('hr') || normRole.includes('manager') || normRole.includes('lead');
@@ -876,6 +901,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const now = Date.now();
     if (!isManualRefresh && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
 
+    const fetchStartMutationSeq = readMutationCounterRef.current;
     isFetchingRef.current = true;
     lastFetchRef.current = now;
 
@@ -886,17 +912,19 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setError(null);
 
     try {
-      const unwrap = <T,>(result: PromiseSettledResult<any>): T[] => {
+      const unwrap = <T,>(result: PromiseSettledResult<unknown>): T[] => {
         if (result.status === 'fulfilled' && result.value) {
           const val = result.value;
-          if (Array.isArray(val)) return val;
+          if (Array.isArray(val)) return val as T[];
           if (typeof val === 'object' && val !== null) {
-            if (Array.isArray(val.notifications)) return val.notifications;
-            if (Array.isArray(val.data)) return val.data;
-            if (Array.isArray(val.results)) return val.results;
-            if (Array.isArray(val.items)) return val.items;
-            for (const key of Object.keys(val)) {
-              if (Array.isArray(val[key])) return val[key];
+            const obj = val as Record<string, unknown>;
+            if (Array.isArray(obj.notifications)) return obj.notifications as T[];
+            if (Array.isArray(obj.data)) return obj.data as T[];
+            if (Array.isArray(obj.results)) return obj.results as T[];
+            if (Array.isArray(obj.items)) return obj.items as T[];
+            for (const key of Object.keys(obj)) {
+              const candidate = obj[key];
+              if (Array.isArray(candidate)) return candidate as T[];
             }
           }
         }
@@ -1071,7 +1099,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       // so all Staffly profiles (Admin, HR, Manager, Team Lead, Employee) reliably see expense notifications.
       const supplementedExpenseNotifications: Notification[] = [];
       const expenseApiResult = results[11]?.status === 'fulfilled' ? (results[11].value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined) : undefined;
-      let candidateExpenses: Array<ExpenseOut & Record<string, any>> = [];
+      let candidateExpenses: CachedOrApiExpense[] = [];
       if (expenseApiResult && !expenseApiResult.restricted && Array.isArray(expenseApiResult.expenses)) {
         candidateExpenses = expenseApiResult.expenses;
       } else {
@@ -1079,9 +1107,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           const activeSlug = localStorage.getItem('company_slug');
           const cachedRaw = localStorage.getItem('staffly_expenses_data');
           if (cachedRaw) {
-            const parsed = JSON.parse(cachedRaw);
+            const parsed: unknown = JSON.parse(cachedRaw);
             if (Array.isArray(parsed)) {
-              candidateExpenses = parsed.filter((item) => !item?.companySlug || !activeSlug || item.companySlug === activeSlug);
+              candidateExpenses = (parsed as CachedOrApiExpense[]).filter(
+                (item) => !item?.companySlug || !activeSlug || item.companySlug === activeSlug,
+              );
             }
           }
         } catch {
@@ -1254,7 +1284,27 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         const uniqueById = new Map<string, Notification>();
         combined.forEach((n) => { if (!uniqueById.has(n.id)) uniqueById.set(n.id, n); });
 
-        const sortedNotifications = Array.from(uniqueById.values()).sort(
+        // Reconcile against in-flight or post-fetch-start confirmed markAsRead mutations
+        const reconciledNotifications = Array.from(uniqueById.values()).map((n) => {
+          if (inFlightReadIdsRef.current.has(n.id)) {
+            return n.read ? n : { ...n, read: true };
+          }
+          const confirmedSeq = confirmedReadMutationSeqRef.current.get(n.id);
+          if (confirmedSeq !== undefined) {
+            if (n.read) {
+              confirmedReadMutationSeqRef.current.delete(n.id);
+              return n;
+            }
+            if (confirmedSeq > fetchStartMutationSeq) {
+              // Fetch started before this notification was marked read; preserve confirmed read state
+              return { ...n, read: true };
+            }
+            confirmedReadMutationSeqRef.current.delete(n.id);
+          }
+          return n;
+        });
+
+        const sortedNotifications = reconciledNotifications.sort(
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
         );
 
@@ -1326,6 +1376,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       // Reset sound-gate state so next login doesn't re-play for old notifications
       previousUnreadCountRef.current = -1;
       seenNotificationIdsRef.current = new Set();
+      readMutationCounterRef.current = 0;
+      inFlightReadIdsRef.current.clear();
+      confirmedReadMutationSeqRef.current.clear();
       return;
     }
 
@@ -1367,7 +1420,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, [fetchBackendNotifications, stopPolling, user]);
 
-  const addNotification = (notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
+  const addNotification = useCallback((notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
     if (!user || !areNotificationsEnabled()) return;
 
     // Self-filter logic: never notify about actions performed by the current user
@@ -1395,7 +1448,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const isDuplicate =
       normalizedType === 'expenses' &&
       Boolean(newNotification.metadata?.expenseId) &&
-      notifications.some(
+      notificationsRef.current.some(
         (n) =>
           n.type === 'expenses' &&
           n.metadata?.expenseId === newNotification.metadata?.expenseId &&
@@ -1435,18 +1488,27 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
     // Track as seen to avoid duplicate sound on next fetch
     seenNotificationIdsRef.current.add(newNotification.id);
-  };
+  }, [sendDesktopNotification, user]);
 
   const markAsRead = useCallback(async (notificationId: string) => {
     const target = notificationsRef.current.find(n => n.id === notificationId);
+    if (!target || target.read) return;
+
+    const mutationSeq = ++readMutationCounterRef.current;
+    inFlightReadIdsRef.current.add(notificationId);
     setNotifications((prev) => prev.map(n => n.id === notificationId ? { ...n, read: true } : n));
 
-    if (!user || !target) return;
+    if (!user) {
+      inFlightReadIdsRef.current.delete(notificationId);
+      return;
+    }
 
     if (target.id.startsWith('wfh-request-')) {
       const readSet = getStoredReadWfhRequestIds(String(user.id));
       readSet.add(target.id);
       saveStoredReadWfhRequestIds(String(user.id), readSet);
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
       return;
     }
 
@@ -1454,41 +1516,70 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const readSet = getStoredReadExpenseNotificationIds(String(user.id));
       readSet.add(target.id);
       saveStoredReadExpenseNotificationIds(String(user.id), readSet);
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
       return;
     }
 
-    if (!target.backendId || !target.type) return;
+    if (!target.backendId || !target.type) {
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
+      return;
+    }
 
     try {
       await apiService.markNotificationAsRead(target.type, target.backendId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
     } catch (error) {
       console.error('Failed to mark notification as read', error);
+      confirmedReadMutationSeqRef.current.delete(notificationId);
       setNotifications(prev => prev.map(n => n.id === notificationId ? { ...n, read: false } : n));
+      toast({
+        title: 'Unable to mark notification as read',
+        description: 'The notification could not be marked as read. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      inFlightReadIdsRef.current.delete(notificationId);
     }
   }, [user]);
 
   const markAllAsRead = useCallback(async () => {
-    const toMark: { type: string, id: number }[] = [];
-    const idsToRevert: string[] = [];
+    const toMark: { clientId: string; type: string; id: number }[] = [];
+    const clientOnlyIds: string[] = [];
     const wfhRequestIdsToPersist: string[] = [];
     const expenseNotifIdsToPersist: string[] = [];
 
     notificationsRef.current.forEach(n => {
       if (!n.read) {
-        idsToRevert.push(n.id);
         if (n.id.startsWith('wfh-request-')) {
           wfhRequestIdsToPersist.push(n.id);
+          clientOnlyIds.push(n.id);
         } else if (n.id.startsWith('expense-req-') || n.id.startsWith('expense-status-')) {
           expenseNotifIdsToPersist.push(n.id);
-        } else if (n.backendId) {
-          toMark.push({ type: n.type, id: n.backendId });
+          clientOnlyIds.push(n.id);
+        } else if (n.backendId && n.type) {
+          toMark.push({ clientId: n.id, type: n.type, id: n.backendId });
+        } else {
+          clientOnlyIds.push(n.id);
         }
       }
     });
 
+    const allTargetIds = [
+      ...clientOnlyIds,
+      ...toMark.map((item) => item.clientId),
+    ];
+    if (allTargetIds.length === 0) return;
+
+    const mutationSeq = ++readMutationCounterRef.current;
+    allTargetIds.forEach((id) => inFlightReadIdsRef.current.add(id));
     setNotifications(prev => prev.map(n => !n.read ? { ...n, read: true } : n));
 
-    if (!user) return;
+    if (!user) {
+      allTargetIds.forEach((id) => inFlightReadIdsRef.current.delete(id));
+      return;
+    }
 
     if (wfhRequestIdsToPersist.length > 0) {
       const readSet = getStoredReadWfhRequestIds(String(user.id));
@@ -1502,13 +1593,54 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       saveStoredReadExpenseNotificationIds(String(user.id), readSet);
     }
 
+    clientOnlyIds.forEach((id) => {
+      inFlightReadIdsRef.current.delete(id);
+      confirmedReadMutationSeqRef.current.set(id, mutationSeq);
+    });
+
     if (toMark.length === 0) return;
 
     try {
-      await Promise.allSettled(toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)));
+      const settled = await Promise.allSettled(
+        toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)),
+      );
+
+      const failedIds: string[] = [];
+      settled.forEach((result, idx) => {
+        const clientId = toMark[idx].clientId;
+        inFlightReadIdsRef.current.delete(clientId);
+        if (result.status === 'fulfilled') {
+          confirmedReadMutationSeqRef.current.set(clientId, mutationSeq);
+        } else {
+          confirmedReadMutationSeqRef.current.delete(clientId);
+          failedIds.push(clientId);
+        }
+      });
+
+      if (failedIds.length > 0) {
+        const failedSet = new Set(failedIds);
+        setNotifications(prev =>
+          prev.map(n => (failedSet.has(n.id) ? { ...n, read: false } : n)),
+        );
+        toast({
+          title: 'Some notifications could not be marked as read',
+          description: `${failedIds.length} notification${failedIds.length === 1 ? '' : 's'} remained unread due to a server error.`,
+          variant: 'destructive',
+        });
+      }
     } catch (error) {
       console.error('Failed to mark all as read', error);
-      setNotifications(prev => prev.map(n => idsToRevert.includes(n.id) ? { ...n, read: false } : n));
+      const revertSet = new Set(toMark.map((item) => item.clientId));
+      toMark.forEach((item) => {
+        inFlightReadIdsRef.current.delete(item.clientId);
+        confirmedReadMutationSeqRef.current.delete(item.clientId);
+      });
+      setNotifications(prev => prev.map(n => (revertSet.has(n.id) ? { ...n, read: false } : n)));
+      toast({
+        title: 'Unable to mark all as read',
+        description: 'Please try again.',
+        variant: 'destructive',
+      });
     }
   }, [user]);
 
@@ -1537,10 +1669,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [user]);
 
-  const clearAll = () => {
+  const clearAll = useCallback(() => {
     setNotifications([]);
     if (user) localStorage.removeItem(`notifications_${user.id}`);
-  };
+  }, [user]);
 
   const unreadCount = notifications.filter(n => !n.read).length;
   const refreshNotifications = useCallback(() => fetchBackendNotifications(true), [fetchBackendNotifications]);
@@ -1557,7 +1689,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     clearAll,
     refreshNotifications,
     unlockAudioContext: unlockAudio,
-  }), [notifications, unreadCount, isLoading, error, markAsRead, markAllAsRead, clearNotification, refreshNotifications]);
+  }), [notifications, unreadCount, isLoading, error, addNotification, markAsRead, markAllAsRead, clearNotification, clearAll, refreshNotifications]);
 
   return (
     <NotificationContext.Provider value={contextValue}>

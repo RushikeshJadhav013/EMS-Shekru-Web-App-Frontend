@@ -1,20 +1,45 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useLanguage } from '@/contexts/LanguageContext';
 import { apiService } from '@/lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/hooks/use-toast';
-import { Calendar, CalendarDays, Clock, Users, Plus, Edit, Trash2, UserPlus, ArrowRight, AlertCircle, RefreshCw, Search, UserMinus, History, ChevronLeft, ChevronRight } from 'lucide-react';
-import { format, addDays } from 'date-fns';
-import { formatIST, formatDateIST, nowIST } from '@/utils/timezone';
+import {
+  Calendar,
+  CalendarDays,
+  Clock,
+  Users,
+  Plus,
+  Edit,
+  Trash2,
+  UserPlus,
+  ArrowRight,
+  AlertCircle,
+  RefreshCw,
+  Search,
+  UserMinus,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+} from 'lucide-react';
+import { format, addDays, subDays } from 'date-fns';
+import { formatDateIST } from '@/utils/timezone';
 import SummaryCard from '@/components/ui/SummaryCard';
 
 interface Shift {
@@ -67,9 +92,41 @@ interface DepartmentScheduleRange {
   days: DepartmentSchedule[];
 }
 
+interface DepartmentRecord {
+  name?: string;
+}
+
+const getErrorMessage = (error: unknown, fallback: string): string => {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    const msg = (error as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+  }
+  return fallback;
+};
+
+const RequiredMark = () => (
+  <span className="text-red-600 font-bold ml-0.5" aria-hidden="true">
+    *
+  </span>
+);
+
+const shiftTabsListClass =
+  'inline-flex flex-wrap items-center justify-center gap-1 h-auto min-h-11 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700';
+
+const shiftTabsTriggerClass =
+  'h-9 px-4 rounded-lg text-sm font-semibold whitespace-nowrap transition-all text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+
+const tableHeadClass =
+  'h-12 px-4 text-center align-middle text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200 whitespace-nowrap bg-slate-50/90 dark:bg-slate-900/70';
+
+const tableCellClass =
+  'px-4 py-3 text-center align-middle text-sm text-slate-800 dark:text-slate-200 break-words [overflow-wrap:anywhere]';
+
+const filterLabelClass = 'text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300';
+
 export default function ShiftScheduleManagement() {
   const { user } = useAuth();
-  const { t } = useLanguage();
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [schedule, setSchedule] = useState<DepartmentSchedule | null>(null);
   // Separate schedule used by the Assign dialog (tracks the chosen assignment date, not the view date)
@@ -84,6 +141,7 @@ export default function ShiftScheduleManagement() {
   const [isCreating, setIsCreating] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isDeleting, setIsDeleting] = useState<number | null>(null);
+  const [isDeletingAssignment, setIsDeletingAssignment] = useState<number | null>(null);
   const [isWeeklyLoading, setIsWeeklyLoading] = useState(false);
 
   // Dialogs
@@ -91,11 +149,13 @@ export default function ShiftScheduleManagement() {
   const [isEditShiftDialogOpen, setIsEditShiftDialogOpen] = useState(false);
   const [isAssignDialogOpen, setIsAssignDialogOpen] = useState(false);
   const [isReassignDialogOpen, setIsReassignDialogOpen] = useState(false);
+  const [confirmDeleteShift, setConfirmDeleteShift] = useState<Shift | null>(null);
+  const [confirmDeleteAssignment, setConfirmDeleteAssignment] = useState<ShiftAssignment | null>(null);
   const [selectedShift, setSelectedShift] = useState<Shift | null>(null);
   const [selectedAssignment, setSelectedAssignment] = useState<ShiftAssignment | null>(null);
   const [selectedUsers, setSelectedUsers] = useState<number[]>([]);
 
-  // Form data
+  // Form data & validation
   const [shiftFormData, setShiftFormData] = useState({
     name: '',
     start_time: '09:00',
@@ -104,6 +164,12 @@ export default function ShiftScheduleManagement() {
     is_active: true,
     department: '',
   });
+  const [shiftFormErrors, setShiftFormErrors] = useState<{
+    department?: string;
+    name?: string;
+    start_time?: string;
+    end_time?: string;
+  }>({});
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState('all');
@@ -120,127 +186,132 @@ export default function ShiftScheduleManagement() {
   const [unassignedPage, setUnassignedPage] = useState(1);
   const ITEMS_PER_PAGE = 5;
 
-  useEffect(() => {
-    if (user?.role === 'admin' || user?.role === 'hr' || user?.role === 'manager' || user?.role === 'team_lead' || user?.role === 'teamlead') {
-      loadDepartments();
-    }
-  }, [user]);
+  const canManageDepartments = Boolean(
+    user?.role === 'admin' ||
+      user?.role === 'hr' ||
+      user?.role === 'manager' ||
+      user?.role === 'team_lead' ||
+      user?.role === 'teamlead',
+  );
 
-  const loadDepartments = async () => {
+  const loadDepartments = useCallback(async () => {
     try {
       const data = await apiService.getDepartmentNames();
       const validDepartmentNames = Array.from(
         new Set(
-          (Array.isArray(data) ? data : [])
-            .map((d: any) => (typeof d?.name === 'string' ? d.name.trim() : ''))
-            .filter((name: string) => name.length > 0)
-        )
+          (Array.isArray(data) ? (data as DepartmentRecord[]) : [])
+            .map((d) => (typeof d?.name === 'string' ? d.name.trim() : ''))
+            .filter((name) => name.length > 0),
+        ),
       );
       setDepartmentsList(validDepartmentNames);
     } catch (error) {
       console.error('Failed to load departments:', error);
     }
-  };
-  useEffect(() => {
-    if (!user) return;
-    loadShifts();
-    loadSchedule();
-    setShiftsPage(1);
-    setLeavesPage(1);
-    setUnassignedPage(1);
-  }, [user, selectedDate, selectedDepartmentFilter]);
+  }, []);
 
-  const loadShifts = async () => {
+  const loadShifts = useCallback(async () => {
     if (!user) return;
     try {
       setIsLoading(true);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
       const data = await apiService.getShifts(dept);
       setShifts((data || []).filter((s: Shift) => s.is_active));
-    } catch (error: any) {
-      // Only show toast for non-network, non-unauthenticated errors
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Failed to load shifts');
       if (
-        error.message &&
-        !error.message.includes('Cannot connect to backend') &&
-        !error.message.includes('Not authenticated')
+        message &&
+        !message.includes('Cannot connect to backend') &&
+        !message.includes('Not authenticated')
       ) {
         toast({
           title: 'Error',
-          description: error.message || 'Failed to load shifts',
+          description: message,
           variant: 'destructive',
         });
       }
-      // Set empty array on error to prevent UI issues
       setShifts([]);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [selectedDepartmentFilter, user]);
 
-  const loadSchedule = async () => {
+  const loadSchedule = useCallback(async () => {
     if (!user) return;
     try {
       setIsLoading(true);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
       const data = await apiService.getDepartmentSchedule(selectedDate, dept);
       setSchedule(data);
-    } catch (error: any) {
-      // Only show toast for non-network, non-unauthenticated errors
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Failed to load schedule');
       if (
-        error.message &&
-        !error.message.includes('Cannot connect to backend') &&
-        !error.message.includes('Not authenticated')
+        message &&
+        !message.includes('Cannot connect to backend') &&
+        !message.includes('Not authenticated')
       ) {
         toast({
           title: 'Error',
-          description: error.message || 'Failed to load schedule',
+          description: message,
           variant: 'destructive',
         });
       }
-      // Set null on error to prevent UI issues
       setSchedule(null);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [selectedDate, selectedDepartmentFilter, user]);
+
+  useEffect(() => {
+    if (canManageDepartments) {
+      void loadDepartments();
+    }
+  }, [canManageDepartments, loadDepartments]);
+
+  useEffect(() => {
+    if (!user) return;
+    void loadShifts();
+    void loadSchedule();
+    setShiftsPage(1);
+    setLeavesPage(1);
+    setUnassignedPage(1);
+  }, [loadSchedule, loadShifts, user]);
 
   const filteredDailySchedule = useMemo(() => {
     if (!schedule) return null;
 
-    const query = searchTerm.toLowerCase();
+    const query = searchTerm.trim().toLowerCase();
 
-    // Filter shifts based on assignments
-    const filteredShifts = schedule.shifts.map(shiftData => {
-      const filteredAssignments = shiftData.assignments.filter(assignment => {
+    const filteredShifts = schedule.shifts.map((shiftData) => {
+      const filteredAssignments = shiftData.assignments.filter((assignment) => {
         const userName = assignment.user?.name?.toLowerCase() || '';
         const empId = assignment.user?.employee_id?.toLowerCase() || '';
-        const matchesSearch = userName.includes(query) || empId.includes(query);
-        const matchesDept = selectedDepartmentFilter === 'all' || assignment.user?.department === selectedDepartmentFilter;
+        const matchesSearch = !query || userName.includes(query) || empId.includes(query);
+        const matchesDept =
+          selectedDepartmentFilter === 'all' || assignment.user?.department === selectedDepartmentFilter;
         return matchesSearch && matchesDept;
       });
 
       return {
         ...shiftData,
         assignments: filteredAssignments,
-        total_assigned: filteredAssignments.length
+        total_assigned: filteredAssignments.length,
       };
     });
 
-    // Filter unassigned users
-    const filteredUnassigned = schedule.unassigned_users.filter(user => {
-      const userName = user.name.toLowerCase();
-      const empId = user.employee_id?.toLowerCase() || '';
-      const matchesSearch = userName.includes(query) || empId.includes(query);
-      const matchesDept = selectedDepartmentFilter === 'all' || user.department === selectedDepartmentFilter;
+    const filteredUnassigned = schedule.unassigned_users.filter((u) => {
+      const userName = u.name.toLowerCase();
+      const empId = u.employee_id?.toLowerCase() || '';
+      const matchesSearch = !query || userName.includes(query) || empId.includes(query);
+      const matchesDept = selectedDepartmentFilter === 'all' || u.department === selectedDepartmentFilter;
       return matchesSearch && matchesDept;
     });
 
-    // Filter users on leave
-    const filteredLeaves = schedule.users_on_leave.filter(user => {
-      const userName = user.name.toLowerCase();
-      const empId = user.employee_id?.toLowerCase() || '';
-      const matchesSearch = userName.includes(query) || empId.includes(query);
-      const matchesDept = selectedDepartmentFilter === 'all' || user.department === selectedDepartmentFilter;
+    const filteredLeaves = schedule.users_on_leave.filter((u) => {
+      const userName = u.name.toLowerCase();
+      const empId = u.employee_id?.toLowerCase() || '';
+      const matchesSearch = !query || userName.includes(query) || empId.includes(query);
+      const matchesDept = selectedDepartmentFilter === 'all' || u.department === selectedDepartmentFilter;
       return matchesSearch && matchesDept;
     });
 
@@ -248,12 +319,15 @@ export default function ShiftScheduleManagement() {
       ...schedule,
       shifts: filteredShifts,
       unassigned_users: filteredUnassigned,
-      users_on_leave: filteredLeaves
+      users_on_leave: filteredLeaves,
     };
   }, [schedule, searchTerm, selectedDepartmentFilter]);
 
-  const loadWeeklySchedule = async () => {
-    if (!weekStartDate) {
+  const loadWeeklySchedule = async (overrideStart?: string, overrideEnd?: string) => {
+    const startToLoad = overrideStart ?? weekStartDate;
+    const endToLoad = overrideEnd ?? weekEndDate;
+
+    if (!startToLoad) {
       toast({
         title: 'Validation Error',
         description: 'Please select a start date for the week',
@@ -265,13 +339,14 @@ export default function ShiftScheduleManagement() {
     try {
       setIsWeeklyLoading(true);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
-      const data = await apiService.getDepartmentScheduleWeek(weekStartDate, weekEndDate, dept);
+      const data = await apiService.getDepartmentScheduleWeek(startToLoad, endToLoad, dept);
       setWeeklySchedule(data);
-    } catch (error: any) {
-      if (error.message && !error.message.includes('Cannot connect to backend')) {
+    } catch (error: unknown) {
+      const message = getErrorMessage(error, 'Failed to load weekly schedule');
+      if (message && !message.includes('Cannot connect to backend')) {
         toast({
           title: 'Error',
-          description: error.message || 'Failed to load weekly schedule',
+          description: message,
           variant: 'destructive',
         });
       }
@@ -281,42 +356,61 @@ export default function ShiftScheduleManagement() {
     }
   };
 
+  const shiftWeekRange = (daysDelta: number) => {
+    const parsedStart = new Date(`${weekStartDate}T00:00:00`);
+    const baseStart = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
+    const nextStartDate = daysDelta >= 0 ? addDays(baseStart, daysDelta) : subDays(baseStart, Math.abs(daysDelta));
+    const nextEndDate = addDays(nextStartDate, 6);
+    const formattedStart = format(nextStartDate, 'yyyy-MM-dd');
+    const formattedEnd = format(nextEndDate, 'yyyy-MM-dd');
+    setWeekStartDate(formattedStart);
+    setWeekEndDate(formattedEnd);
+    void loadWeeklySchedule(formattedStart, formattedEnd);
+  };
+
   const validateShiftData = () => {
-    if (!shiftFormData.name || !shiftFormData.start_time || !shiftFormData.end_time) {
-      toast({
-        title: 'Validation Error',
-        description: 'Please fill in all required fields',
-        variant: 'destructive',
-      });
-      return false;
-    }
-
-    // Validate time format (HH:MM)
+    const nextErrors: {
+      department?: string;
+      name?: string;
+      start_time?: string;
+      end_time?: string;
+    } = {};
     const timeRegex = /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/;
-    if (!timeRegex.test(shiftFormData.start_time) || !timeRegex.test(shiftFormData.end_time)) {
-      toast({
-        title: 'Validation Error',
-        description: 'Please enter valid time in HH:MM format',
-        variant: 'destructive',
-      });
-      return false;
+
+    if (!shiftFormData.department.trim()) {
+      nextErrors.department = 'Department is required';
+    }
+    if (!shiftFormData.name.trim()) {
+      nextErrors.name = 'Shift name is required';
+    }
+    if (!shiftFormData.start_time) {
+      nextErrors.start_time = 'Start time is required';
+    } else if (!timeRegex.test(shiftFormData.start_time)) {
+      nextErrors.start_time = 'Enter valid time (HH:MM)';
+    }
+    if (!shiftFormData.end_time) {
+      nextErrors.end_time = 'End time is required';
+    } else if (!timeRegex.test(shiftFormData.end_time)) {
+      nextErrors.end_time = 'Enter valid time (HH:MM)';
     }
 
-    // Validate shift duration (supports overnight shifts)
-    const [startHour, startMin] = shiftFormData.start_time.split(':').map(Number);
-    const [endHour, endMin] = shiftFormData.end_time.split(':').map(Number);
-    const startMinutes = startHour * 60 + startMin;
-    const endMinutes = endHour * 60 + endMin;
-    let durationMinutes = endMinutes - startMinutes;
-
-    if (durationMinutes <= 0) {
-      durationMinutes += 24 * 60; // allow overnight shifts by wrapping to next day
+    if (!nextErrors.start_time && !nextErrors.end_time) {
+      const [startHour, startMin] = shiftFormData.start_time.split(':').map(Number);
+      const [endHour, endMin] = shiftFormData.end_time.split(':').map(Number);
+      const startMinutes = startHour * 60 + startMin;
+      const endMinutes = endHour * 60 + endMin;
+      if (startMinutes === endMinutes) {
+        nextErrors.end_time = 'End time cannot be the same as start time';
+      }
     }
 
-    if (durationMinutes <= 0) {
+    setShiftFormErrors(nextErrors);
+
+    if (Object.keys(nextErrors).length > 0) {
+      const firstError = Object.values(nextErrors)[0] || 'Please fill in all required fields';
       toast({
         title: 'Validation Error',
-        description: 'Shift duration must be greater than 0 minutes',
+        description: firstError,
         variant: 'destructive',
       });
       return false;
@@ -334,11 +428,13 @@ export default function ShiftScheduleManagement() {
       is_active: true,
       department: selectedDepartmentFilter !== 'all' ? selectedDepartmentFilter : '',
     });
+    setShiftFormErrors({});
     setSelectedShift(null);
   };
 
   const openEditDialog = (shift: Shift) => {
     setSelectedShift(shift);
+    setShiftFormErrors({});
     setShiftFormData({
       name: shift.name,
       start_time: shift.start_time,
@@ -355,30 +451,30 @@ export default function ShiftScheduleManagement() {
 
     try {
       setIsCreating(true);
-      console.log('Creating shift with data:', shiftFormData);
-
-      // Add timeout to prevent hanging
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Request timeout: Backend server may not be responding')), 10000)
+        setTimeout(() => reject(new Error('Request timeout: Backend server may not be responding')), 10000),
       );
 
-      const createPromise = apiService.createShift(shiftFormData);
-      const result = await Promise.race([createPromise, timeoutPromise]);
+      const createPromise = apiService.createShift({
+        ...shiftFormData,
+        name: shiftFormData.name.trim(),
+        description: shiftFormData.description.trim(),
+      });
+      await Promise.race([createPromise, timeoutPromise]);
 
-      console.log('Shift created successfully:', result);
       toast({
         title: 'Success',
         description: 'Shift created successfully',
       });
       setIsShiftDialogOpen(false);
       resetShiftForm();
-      loadShifts();
-    } catch (error: any) {
+      void loadShifts();
+      void loadSchedule();
+    } catch (error: unknown) {
       console.error('Error creating shift:', error);
-      const errorMessage = error.message || 'Failed to create shift';
       toast({
         title: 'Error',
-        description: errorMessage,
+        description: getErrorMessage(error, 'Failed to create shift'),
         variant: 'destructive',
       });
     } finally {
@@ -391,29 +487,30 @@ export default function ShiftScheduleManagement() {
 
     try {
       setIsUpdating(true);
-      console.log('Updating shift:', selectedShift.shift_id, shiftFormData);
-
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Request timeout: Backend server may not be responding')), 10000)
+        setTimeout(() => reject(new Error('Request timeout: Backend server may not be responding')), 10000),
       );
 
-      const updatePromise = apiService.updateShift(selectedShift.shift_id, shiftFormData);
-      const result = await Promise.race([updatePromise, timeoutPromise]);
+      const updatePromise = apiService.updateShift(selectedShift.shift_id, {
+        ...shiftFormData,
+        name: shiftFormData.name.trim(),
+        description: shiftFormData.description.trim(),
+      });
+      await Promise.race([updatePromise, timeoutPromise]);
 
-      console.log('Shift updated successfully:', result);
       toast({
         title: 'Success',
         description: 'Shift updated successfully',
       });
       setIsEditShiftDialogOpen(false);
       resetShiftForm();
-      loadShifts();
-    } catch (error: any) {
+      void loadShifts();
+      void loadSchedule();
+    } catch (error: unknown) {
       console.error('Error updating shift:', error);
-      const errorMessage = error.message || 'Failed to update shift';
       toast({
         title: 'Error',
-        description: errorMessage,
+        description: getErrorMessage(error, 'Failed to update shift'),
         variant: 'destructive',
       });
     } finally {
@@ -421,11 +518,9 @@ export default function ShiftScheduleManagement() {
     }
   };
 
-  const handleDeleteShift = async (shiftId: number) => {
-    if (!confirm('Are you sure you want to delete this shift? This action cannot be undone.')) {
-      return;
-    }
-
+  const handleConfirmDeleteShift = async () => {
+    if (!confirmDeleteShift) return;
+    const shiftId = confirmDeleteShift.shift_id;
     try {
       setIsDeleting(shiftId);
       await apiService.deleteShift(shiftId);
@@ -433,12 +528,14 @@ export default function ShiftScheduleManagement() {
         title: 'Success',
         description: 'Shift deleted successfully',
       });
-      loadShifts();
-    } catch (error: any) {
+      setConfirmDeleteShift(null);
+      void loadShifts();
+      void loadSchedule();
+    } catch (error: unknown) {
       console.error('Error deleting shift:', error);
       toast({
         title: 'Error',
-        description: error.message || 'Failed to delete shift',
+        description: getErrorMessage(error, 'Failed to delete shift'),
         variant: 'destructive',
       });
     } finally {
@@ -485,11 +582,11 @@ export default function ShiftScheduleManagement() {
         notes: '',
         department: '',
       });
-      loadSchedule();
-    } catch (error: any) {
+      void loadSchedule();
+    } catch (error: unknown) {
       toast({
         title: 'Error',
-        description: error.message || 'Failed to assign shift',
+        description: getErrorMessage(error, 'Failed to assign shift'),
         variant: 'destructive',
       });
     } finally {
@@ -507,60 +604,59 @@ export default function ShiftScheduleManagement() {
         description: 'Shift reassigned successfully',
       });
       setIsReassignDialogOpen(false);
-      loadSchedule();
-    } catch (error: any) {
+      void loadSchedule();
+    } catch (error: unknown) {
       toast({
         title: 'Error',
-        description: error.message || 'Failed to reassign shift',
+        description: getErrorMessage(error, 'Failed to reassign shift'),
         variant: 'destructive',
       });
     }
   };
 
-  const handleDeleteAssignment = async (assignmentId: number) => {
+  const handleConfirmDeleteAssignment = async () => {
+    if (!confirmDeleteAssignment) return;
+    const assignmentId = confirmDeleteAssignment.assignment_id;
     if (!assignmentId || assignmentId <= 0) {
       toast({
         title: 'Error',
         description: 'Invalid assignment ID',
         variant: 'destructive',
       });
-      return;
-    }
-
-    if (!confirm('Are you sure you want to remove this shift assignment?')) {
+      setConfirmDeleteAssignment(null);
       return;
     }
 
     try {
-      console.log('Deleting assignment with ID:', assignmentId);
+      setIsDeletingAssignment(assignmentId);
       await apiService.deleteShiftAssignment(assignmentId);
       toast({
         title: 'Success',
         description: 'Assignment removed successfully',
       });
-      loadSchedule();
-    } catch (error: any) {
+      setConfirmDeleteAssignment(null);
+      void loadSchedule();
+    } catch (error: unknown) {
       console.error('Error deleting assignment:', error);
       toast({
         title: 'Error',
-        description: error.message || 'Failed to remove assignment',
+        description: getErrorMessage(error, 'Failed to remove assignment'),
         variant: 'destructive',
       });
+    } finally {
+      setIsDeletingAssignment(null);
     }
   };
 
-  // Load schedule for the assignment date (used in Assign dialog)
   const loadAssignSchedule = async (date: string) => {
     if (!date) return;
     try {
       setIsLoadingAssignSchedule(true);
-      // Clear the previous schedule so we don't use stale data for the wrong date
       setAssignSchedule(null);
       const dept = selectedDepartmentFilter === 'all' ? undefined : selectedDepartmentFilter;
       const data = await apiService.getDepartmentSchedule(date, dept);
       setAssignSchedule(data);
-    } catch (error: any) {
-      // Silently fail – user list may be empty but dialog still usable
+    } catch (error: unknown) {
       console.error('Failed to load schedule for assignment date:', error);
       setAssignSchedule(null);
     } finally {
@@ -568,19 +664,20 @@ export default function ShiftScheduleManagement() {
     }
   };
 
-  const openAssignDialog = (shiftId?: number) => {
+  const openAssignDialog = (shiftId?: number, preselectedUserId?: number) => {
     const dateToLoad = assignFormData.assignment_date || selectedDate;
-    if (shiftId) {
-      setAssignFormData({ ...assignFormData, shift_id: shiftId, assignment_date: dateToLoad });
-    } else {
-      setAssignFormData((prev) => ({ ...prev, assignment_date: dateToLoad }));
+    setAssignFormData((prev) => ({
+      ...prev,
+      shift_id: shiftId ?? prev.shift_id,
+      assignment_date: dateToLoad,
+    }));
+    if (preselectedUserId !== undefined) {
+      setSelectedUsers([preselectedUserId]);
     }
-    // Ensure shifts are loaded before opening dialog
     if (shifts.length === 0) {
-      loadShifts();
+      void loadShifts();
     }
-    // Load the schedule for the target assignment date
-    loadAssignSchedule(dateToLoad);
+    void loadAssignSchedule(dateToLoad);
     setIsAssignDialogOpen(true);
   };
 
@@ -589,78 +686,82 @@ export default function ShiftScheduleManagement() {
     setIsReassignDialogOpen(true);
   };
 
-  // Returns users available (not yet assigned) for the chosen assignment date
   const getAvailableUsers = () => {
     const targetDate = assignFormData.assignment_date;
-
-    // Prioritize the assignment-specific schedule, but only if it matches the target date
     let src = assignSchedule;
     if (src && src.date !== targetDate) {
       src = null;
     }
-
-    // In the dialog, we really only want the date-specific data
     if (!src) return [];
 
-    const assignedUserIds = new Set(
-      src.shifts.flatMap(s => s.assignments.map(a => a.user_id))
-    );
-    // All department users = assigned + unassigned + on_leave
+    const assignedUserIds = new Set(src.shifts.flatMap((s) => s.assignments.map((a) => a.user_id)));
     const allUsers = [
       ...src.unassigned_users,
       ...src.users_on_leave,
-      ...src.shifts.flatMap(s => s.assignments.map(a => a.user).filter((u): u is User => !!u)),
+      ...src.shifts.flatMap((s) => s.assignments.map((a) => a.user).filter((u): u is User => !!u)),
     ];
-    // Deduplicate
     const seen = new Set<number>();
-    const uniqueUsers = allUsers.filter(u => {
+    const uniqueUsers = allUsers.filter((u) => {
       if (seen.has(u.user_id)) return false;
       seen.add(u.user_id);
       return true;
     });
-    // Return only those NOT assigned on the chosen assignment date
-    return uniqueUsers.filter(u => !assignedUserIds.has(u.user_id));
+    return uniqueUsers.filter((u) => !assignedUserIds.has(u.user_id));
   };
 
+  const totalAssignedCount =
+    schedule?.shifts.reduce((acc, s) => acc + s.total_assigned, 0) || 0;
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 max-w-full">
       {/* Header */}
-      <div className="bg-white dark:bg-gray-900 rounded-2xl p-6 border-2 border-[#000000] shadow-sm">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }} className="flex items-center gap-3">
-              <Clock className="h-8 w-8 text-blue-600" />
-              Shift Schedule Management
+      <div className="bg-white dark:bg-gray-900 rounded-2xl p-5 sm:p-6 border-2 border-[#000000] dark:border-slate-700 shadow-sm">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 min-w-0">
+          <div className="min-w-0 flex-1">
+            <h1 className="flex items-center gap-3 text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white tracking-tight">
+              <Clock className="h-7 w-7 sm:h-8 sm:w-8 text-blue-600 shrink-0" />
+              <span className="break-words [overflow-wrap:anywhere]">Shift Schedule Management</span>
             </h1>
-            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-1">
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
               Manage shift schedules and assignments for your department
             </p>
           </div>
-          <Dialog open={isShiftDialogOpen} onOpenChange={(open) => {
-            setIsShiftDialogOpen(open);
-            if (!open) resetShiftForm();
-          }}>
+          <Dialog
+            open={isShiftDialogOpen}
+            onOpenChange={(open) => {
+              setIsShiftDialogOpen(open);
+              if (!open) resetShiftForm();
+            }}
+          >
             <DialogTrigger asChild>
-              <Button className="gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-md">
-                <Plus className="h-4 w-4" />
+              <Button className="h-11 px-5 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md shrink-0 whitespace-nowrap">
+                <Plus className="h-4 w-4 shrink-0" />
                 Create Shift
               </Button>
             </DialogTrigger>
-            <DialogContent className="max-w-2xl">
-              <DialogHeader>
+            <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl max-h-[90vh] !flex flex-col overflow-hidden p-0 gap-0">
+              <DialogHeader className="shrink-0 !pr-14">
                 <DialogTitle>Create New Shift</DialogTitle>
                 <DialogDescription>
                   Define a new shift for your department
                 </DialogDescription>
               </DialogHeader>
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="department">Department *</Label>
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-6 space-y-4">
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="department" className="text-sm font-semibold">
+                    Department <RequiredMark />
+                  </Label>
                   <Select
                     value={shiftFormData.department}
-                    onValueChange={(value) => setShiftFormData({ ...shiftFormData, department: value })}
+                    onValueChange={(value) => {
+                      setShiftFormData({ ...shiftFormData, department: value });
+                      setShiftFormErrors((prev) => ({ ...prev, department: undefined }));
+                    }}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger
+                      id="department"
+                      className={`h-11 w-full bg-white dark:bg-slate-900 ${shiftFormErrors.department ? 'border-red-500' : ''}`}
+                    >
                       <SelectValue placeholder="Select Department" />
                     </SelectTrigger>
                     <SelectContent>
@@ -673,80 +774,144 @@ export default function ShiftScheduleManagement() {
                         ))}
                     </SelectContent>
                   </Select>
+                  {shiftFormErrors.department && (
+                    <p className="text-xs font-medium text-red-600">{shiftFormErrors.department}</p>
+                  )}
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="name">Shift Name *</Label>
+
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="name" className="text-sm font-semibold">
+                    Shift Name <RequiredMark />
+                  </Label>
                   <Input
                     id="name"
                     value={shiftFormData.name}
-                    onChange={(e) => setShiftFormData({ ...shiftFormData, name: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') })}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                      setShiftFormData({ ...shiftFormData, name: val });
+                      setShiftFormErrors((prev) => ({ ...prev, name: val.trim() ? undefined : 'Shift name is required' }));
+                    }}
                     placeholder="e.g., Morning Shift, Evening Shift"
+                    className={`h-11 w-full ${shiftFormErrors.name ? 'border-red-500' : ''}`}
                   />
+                  {shiftFormErrors.name && (
+                    <p className="text-xs font-medium text-red-600">{shiftFormErrors.name}</p>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="start_time">Start Time *</Label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="start_time" className="text-sm font-semibold">
+                      Start Time <RequiredMark />
+                    </Label>
                     <Input
                       id="start_time"
                       type="time"
                       value={shiftFormData.start_time}
-                      onChange={(e) => setShiftFormData({ ...shiftFormData, start_time: e.target.value })}
+                      onChange={(e) => {
+                        setShiftFormData({ ...shiftFormData, start_time: e.target.value });
+                        setShiftFormErrors((prev) => ({ ...prev, start_time: undefined, end_time: undefined }));
+                      }}
+                      className={`h-11 w-full ${shiftFormErrors.start_time ? 'border-red-500' : ''}`}
                     />
+                    {shiftFormErrors.start_time && (
+                      <p className="text-xs font-medium text-red-600">{shiftFormErrors.start_time}</p>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="end_time">End Time *</Label>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="end_time" className="text-sm font-semibold">
+                      End Time <RequiredMark />
+                    </Label>
                     <Input
                       id="end_time"
                       type="time"
                       value={shiftFormData.end_time}
-                      onChange={(e) => setShiftFormData({ ...shiftFormData, end_time: e.target.value })}
+                      onChange={(e) => {
+                        setShiftFormData({ ...shiftFormData, end_time: e.target.value });
+                        setShiftFormErrors((prev) => ({ ...prev, end_time: undefined }));
+                      }}
+                      className={`h-11 w-full ${shiftFormErrors.end_time ? 'border-red-500' : ''}`}
                     />
+                    {shiftFormErrors.end_time && (
+                      <p className="text-xs font-medium text-red-600">{shiftFormErrors.end_time}</p>
+                    )}
                   </div>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="description">Description</Label>
-                  <Input
+
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="description" className="text-sm font-semibold">
+                    Description <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                  </Label>
+                  <Textarea
                     id="description"
+                    rows={3}
                     value={shiftFormData.description}
-                    onChange={(e) => setShiftFormData({ ...shiftFormData, description: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') })}
+                    onChange={(e) =>
+                      setShiftFormData({
+                        ...shiftFormData,
+                        description: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''),
+                      })
+                    }
                     placeholder="Optional description"
+                    className="w-full min-w-0 resize-none break-words [overflow-wrap:anywhere]"
                   />
                 </div>
-                <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={() => {
+              </div>
+              <DialogFooter className="dialog-footer shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
                     setIsShiftDialogOpen(false);
                     resetShiftForm();
-                  }}>
-                    Cancel
-                  </Button>
-                  <Button onClick={handleCreateShift} disabled={isCreating}>
-                    {isCreating ? 'Creating...' : 'Create Shift'}
-                  </Button>
-                </div>
-              </div>
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={handleCreateShift}
+                  disabled={isCreating}
+                  className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
+                >
+                  {isCreating && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {isCreating ? 'Creating...' : 'Create Shift'}
+                </Button>
+              </DialogFooter>
             </DialogContent>
           </Dialog>
 
           {/* Edit Shift Dialog */}
-          <Dialog open={isEditShiftDialogOpen} onOpenChange={(open) => {
-            setIsEditShiftDialogOpen(open);
-            if (!open) resetShiftForm();
-          }}>
-            <DialogContent className="max-w-2xl">
-              <DialogHeader>
+          <Dialog
+            open={isEditShiftDialogOpen}
+            onOpenChange={(open) => {
+              setIsEditShiftDialogOpen(open);
+              if (!open) resetShiftForm();
+            }}
+          >
+            <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl max-h-[90vh] !flex flex-col overflow-hidden p-0 gap-0">
+              <DialogHeader className="shrink-0 !pr-14">
                 <DialogTitle>Edit Shift</DialogTitle>
                 <DialogDescription>
                   Update shift details for your department
                 </DialogDescription>
               </DialogHeader>
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="edit_department">Department *</Label>
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-6 space-y-4">
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="edit_department" className="text-sm font-semibold">
+                    Department <RequiredMark />
+                  </Label>
                   <Select
                     value={shiftFormData.department}
-                    onValueChange={(value) => setShiftFormData({ ...shiftFormData, department: value })}
+                    onValueChange={(value) => {
+                      setShiftFormData({ ...shiftFormData, department: value });
+                      setShiftFormErrors((prev) => ({ ...prev, department: undefined }));
+                    }}
                   >
-                    <SelectTrigger id="edit_department">
+                    <SelectTrigger
+                      id="edit_department"
+                      className={`h-11 w-full bg-white dark:bg-slate-900 ${shiftFormErrors.department ? 'border-red-500' : ''}`}
+                    >
                       <SelectValue placeholder="Select Department" />
                     </SelectTrigger>
                     <SelectContent>
@@ -759,76 +924,130 @@ export default function ShiftScheduleManagement() {
                         ))}
                     </SelectContent>
                   </Select>
+                  {shiftFormErrors.department && (
+                    <p className="text-xs font-medium text-red-600">{shiftFormErrors.department}</p>
+                  )}
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit_name">Shift Name *</Label>
+
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="edit_name" className="text-sm font-semibold">
+                    Shift Name <RequiredMark />
+                  </Label>
                   <Input
                     id="edit_name"
                     value={shiftFormData.name}
-                    onChange={(e) => setShiftFormData({ ...shiftFormData, name: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
+                      setShiftFormData({ ...shiftFormData, name: val });
+                      setShiftFormErrors((prev) => ({ ...prev, name: val.trim() ? undefined : 'Shift name is required' }));
+                    }}
                     placeholder="e.g., Morning Shift, Evening Shift"
+                    className={`h-11 w-full ${shiftFormErrors.name ? 'border-red-500' : ''}`}
                   />
+                  {shiftFormErrors.name && (
+                    <p className="text-xs font-medium text-red-600">{shiftFormErrors.name}</p>
+                  )}
                 </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label htmlFor="edit_start_time">Start Time *</Label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit_start_time" className="text-sm font-semibold">
+                      Start Time <RequiredMark />
+                    </Label>
                     <Input
                       id="edit_start_time"
                       type="time"
                       value={shiftFormData.start_time}
-                      onChange={(e) => setShiftFormData({ ...shiftFormData, start_time: e.target.value })}
+                      onChange={(e) => {
+                        setShiftFormData({ ...shiftFormData, start_time: e.target.value });
+                        setShiftFormErrors((prev) => ({ ...prev, start_time: undefined, end_time: undefined }));
+                      }}
+                      className={`h-11 w-full ${shiftFormErrors.start_time ? 'border-red-500' : ''}`}
                     />
+                    {shiftFormErrors.start_time && (
+                      <p className="text-xs font-medium text-red-600">{shiftFormErrors.start_time}</p>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="edit_end_time">End Time *</Label>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit_end_time" className="text-sm font-semibold">
+                      End Time <RequiredMark />
+                    </Label>
                     <Input
                       id="edit_end_time"
                       type="time"
                       value={shiftFormData.end_time}
-                      onChange={(e) => setShiftFormData({ ...shiftFormData, end_time: e.target.value })}
+                      onChange={(e) => {
+                        setShiftFormData({ ...shiftFormData, end_time: e.target.value });
+                        setShiftFormErrors((prev) => ({ ...prev, end_time: undefined }));
+                      }}
+                      className={`h-11 w-full ${shiftFormErrors.end_time ? 'border-red-500' : ''}`}
                     />
+                    {shiftFormErrors.end_time && (
+                      <p className="text-xs font-medium text-red-600">{shiftFormErrors.end_time}</p>
+                    )}
                   </div>
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="edit_description">Description</Label>
-                  <Input
+
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="edit_description" className="text-sm font-semibold">
+                    Description <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+                  </Label>
+                  <Textarea
                     id="edit_description"
+                    rows={3}
                     value={shiftFormData.description}
-                    onChange={(e) => setShiftFormData({ ...shiftFormData, description: e.target.value })}
+                    onChange={(e) =>
+                      setShiftFormData({
+                        ...shiftFormData,
+                        description: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''),
+                      })
+                    }
                     placeholder="Optional description"
+                    className="w-full min-w-0 resize-none break-words [overflow-wrap:anywhere]"
                   />
                 </div>
-                <div className="flex items-center gap-2">
+
+                <div className="flex items-center gap-2 pt-1">
                   <input
                     type="checkbox"
                     id="edit_is_active"
                     checked={shiftFormData.is_active}
                     onChange={(e) => setShiftFormData({ ...shiftFormData, is_active: e.target.checked })}
-                    className="h-4 w-4 rounded border-gray-300"
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                   />
-                  <Label htmlFor="edit_is_active" className="cursor-pointer">
+                  <Label htmlFor="edit_is_active" className="cursor-pointer text-sm font-medium">
                     Active Shift
                   </Label>
                 </div>
-                <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={() => {
+              </div>
+              <DialogFooter className="dialog-footer shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
                     setIsEditShiftDialogOpen(false);
                     resetShiftForm();
-                  }}>
-                    Cancel
-                  </Button>
-                  <Button onClick={handleUpdateShift} disabled={isUpdating}>
-                    {isUpdating ? 'Updating...' : 'Update Shift'}
-                  </Button>
-                </div>
-              </div>
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  onClick={handleUpdateShift}
+                  disabled={isUpdating}
+                  className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
+                >
+                  {isUpdating && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {isUpdating ? 'Updating...' : 'Update Shift'}
+                </Button>
+              </DialogFooter>
             </DialogContent>
           </Dialog>
         </div>
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
         <SummaryCard
           title="Total Shifts"
           value={shifts.length}
@@ -838,7 +1057,7 @@ export default function ShiftScheduleManagement() {
         />
         <SummaryCard
           title="Assigned Users"
-          value={schedule?.shifts.reduce((acc, s) => acc + s.total_assigned, 0) || 0}
+          value={totalAssignedCount}
           icon={UserPlus}
           iconColor="text-green-600"
           iconBg="bg-green-50"
@@ -859,40 +1078,56 @@ export default function ShiftScheduleManagement() {
         />
       </div>
 
-      <Tabs value={viewMode} onValueChange={(value) => setViewMode(value as 'daily' | 'weekly')} className="space-y-6">
+      {/* View Mode Tabs (Daily / Weekly) */}
+      <Tabs
+        value={viewMode}
+        onValueChange={(value) => setViewMode(value as 'daily' | 'weekly')}
+        className="space-y-6 min-w-0"
+      >
         <div className="flex justify-center">
-          <TabsList>
-            <TabsTrigger value="daily" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm" style={{ fontSize: "14px" }}>Daily View</TabsTrigger>
-            <TabsTrigger value="weekly" className="data-[state=active]:bg-white data-[state=active]:text-slate-900 data-[state=active]:shadow-sm" style={{ color: "#000000", fontSize: "14px" }}>Weekly View</TabsTrigger>
+          <TabsList className={shiftTabsListClass}>
+            <TabsTrigger value="daily" className={shiftTabsTriggerClass}>
+              Daily View
+            </TabsTrigger>
+            <TabsTrigger value="weekly" className={shiftTabsTriggerClass}>
+              Weekly View
+            </TabsTrigger>
           </TabsList>
         </div>
 
-        <TabsContent value="daily" className="space-y-6">
-          {/* Date Selector */}
-          <Card>
-            <CardHeader>
-              <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                <Calendar className="h-5 w-5" />
-                Select Date
+        <TabsContent value="daily" className="space-y-6 min-w-0">
+          {/* Date Selector & Filters */}
+          <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <CardHeader className="pb-4">
+              <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+                <Calendar className="h-5 w-5 text-blue-600 shrink-0" />
+                Select Date &amp; Filters
               </CardTitle>
             </CardHeader>
             <CardContent>
-              <div className="flex flex-wrap items-end gap-4">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="daily_date" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Select Date</Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
+                <div className="flex flex-col gap-2 lg:col-span-3 min-w-0">
+                  <Label htmlFor="daily_date" className={filterLabelClass}>
+                    Select Date
+                  </Label>
                   <Input
                     id="daily_date"
                     type="date"
                     value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[200px] h-11"
+                    onChange={(e) =>
+                      setSelectedDate(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))
+                    }
+                    className="w-full h-11 text-sm"
                   />
                 </div>
-                {(user?.role === 'admin' || user?.role === 'hr' || user?.role === 'manager' || user?.role === 'team_lead' || user?.role === 'teamlead') && (
-                  <div className="flex flex-col gap-2">
-                    <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Department</Label>
+
+                {canManageDepartments && (
+                  <div className="flex flex-col gap-2 lg:col-span-3 min-w-0">
+                    <Label htmlFor="daily_dept_filter" className={filterLabelClass}>
+                      Department
+                    </Label>
                     <Select value={selectedDepartmentFilter} onValueChange={setSelectedDepartmentFilter}>
-                      <SelectTrigger className="w-[180px] h-11">
+                      <SelectTrigger id="daily_dept_filter" className="w-full h-11">
                         <SelectValue placeholder="All Departments" />
                       </SelectTrigger>
                       <SelectContent>
@@ -900,41 +1135,77 @@ export default function ShiftScheduleManagement() {
                         {departmentsList
                           .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
                           .map((dept) => (
-                            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
                           ))}
                       </SelectContent>
                     </Select>
                   </div>
                 )}
-                <div className="flex flex-col gap-2 flex-1 min-w-[200px]">
-                  <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Search User</Label>
+
+                <div
+                  className={`flex flex-col gap-2 min-w-0 ${
+                    canManageDepartments ? 'lg:col-span-4' : 'lg:col-span-7'
+                  }`}
+                >
+                  <Label htmlFor="daily_search_user" className={filterLabelClass}>
+                    Search User
+                  </Label>
                   <div className="relative">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
                     <Input
+                      id="daily_search_user"
                       placeholder="Search by name, ID..."
                       value={searchTerm}
-                      onChange={(e) => setSearchTerm(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))}
-                      style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="pl-10 h-11"
+                      onChange={(e) =>
+                        setSearchTerm(e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''))
+                      }
+                      className="pl-10 h-11 w-full text-sm"
                     />
                   </div>
                 </div>
-                <Button onClick={loadSchedule} className="h-11 shadow-md bg-blue-600 hover:bg-blue-700 text-white border-transparent" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px" }}>
-                  Load Schedule
-                </Button>
+
+                <div className="lg:col-span-2 min-w-0">
+                  <Button
+                    onClick={() => void loadSchedule()}
+                    disabled={isLoading}
+                    className="w-full h-11 shadow-sm bg-blue-600 hover:bg-blue-700 text-white font-semibold gap-2 whitespace-nowrap"
+                  >
+                    {isLoading && <Loader2 className="h-4 w-4 animate-spin shrink-0" />}
+                    Load Schedule
+                  </Button>
+                </div>
               </div>
             </CardContent>
           </Card>
 
+          {/* Loading State */}
+          {isLoading && !schedule && (
+            <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+              <CardContent className="py-12 flex flex-col items-center justify-center text-center text-muted-foreground gap-3">
+                <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+                <p className="text-sm font-medium">Loading shift schedule...</p>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Empty State - No Schedule Data */}
           {!schedule && !isLoading && (
-            <Card>
+            <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
               <CardContent className="py-12 text-center">
                 <AlertCircle className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                 <h3 className="text-lg font-semibold mb-2">No Schedule Data</h3>
-                <p className="text-muted-foreground mb-4">
+                <p className="text-muted-foreground mb-4 text-sm max-w-md mx-auto">
                   Unable to load shift schedule. Please check your connection and try again.
                 </p>
-                <Button onClick={() => { loadShifts(); loadSchedule(); }} variant="outline">
+                <Button
+                  onClick={() => {
+                    void loadShifts();
+                    void loadSchedule();
+                  }}
+                  variant="outline"
+                >
                   Retry
                 </Button>
               </CardContent>
@@ -943,128 +1214,187 @@ export default function ShiftScheduleManagement() {
 
           {/* Schedule View */}
           {filteredDailySchedule && (
-            <Tabs defaultValue="schedule" className="space-y-4">
+            <Tabs defaultValue="schedule" className="space-y-4 min-w-0">
               <div className="flex justify-center">
-                <TabsList>
-                  <TabsTrigger value="schedule" className="data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-sm" style={{ fontSize: "14px" }}>Shift Schedule</TabsTrigger>
-                  <TabsTrigger value="leaves" className="data-[state=active]:bg-white data-[state=active]:text-slate-900 data-[state=active]:shadow-sm" style={{ color: "#000000", fontSize: "14px" }}>On Leave</TabsTrigger>
-                  <TabsTrigger value="unassigned" className="data-[state=active]:bg-white data-[state=active]:text-slate-900 data-[state=active]:shadow-sm" style={{ color: "#000000", fontSize: "14px" }}>Unassigned Users</TabsTrigger>
+                <TabsList className={shiftTabsListClass}>
+                  <TabsTrigger value="schedule" className={shiftTabsTriggerClass}>
+                    Shift Schedule
+                  </TabsTrigger>
+                  <TabsTrigger value="leaves" className={shiftTabsTriggerClass}>
+                    On Leave
+                  </TabsTrigger>
+                  <TabsTrigger value="unassigned" className={shiftTabsTriggerClass}>
+                    Unassigned Users
+                  </TabsTrigger>
                 </TabsList>
               </div>
 
-              <TabsContent value="schedule" className="space-y-4">
-                {filteredDailySchedule.shifts.slice((shiftsPage - 1) * ITEMS_PER_PAGE, shiftsPage * ITEMS_PER_PAGE).map((shiftData) => (
-                  <Card key={shiftData.shift.shift_id}>
-                    <CardHeader>
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                            <Clock className="h-5 w-5" />
-                            {shiftData.shift.name}
-                          </CardTitle>
-                          <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px" }}>
-                            <span style={{ color: "#000000", fontSize: "12px" }}>{shiftData.shift.start_time} - {shiftData.shift.end_time}</span>
-                            {shiftData.shift.description && (
-                              <span style={{ color: "#000000", fontSize: "14px" }}>{` • ${shiftData.shift.description}`}</span>
-                            )}
-                          </CardDescription>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge variant="secondary" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>
-                            {shiftData.total_assigned} assigned
-                          </Badge>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="bg-blue-600 hover:bg-blue-700 text-white border-transparent shadow-md"
-                            style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px" }}
-                            onClick={() => openAssignDialog(shiftData.shift.shift_id)}
-                          >
-                            <UserPlus className="h-4 w-4 mr-2" />
-                            Assign Users
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-9 w-9 p-0 hover:bg-blue-50 border-blue-200"
-                            onClick={() => openEditDialog(shiftData.shift)}
-                            title="Edit Shift"
-                          >
-                            <Edit className="h-4 w-4 text-blue-600" />
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            className="h-9 w-9 p-0 hover:bg-red-50 border-red-200"
-                            onClick={() => handleDeleteShift(shiftData.shift.shift_id)}
-                            disabled={isDeleting === shiftData.shift.shift_id}
-                            title="Delete Shift"
-                          >
-                            <Trash2 className="h-4 w-4 text-red-600" />
-                          </Button>
-                        </div>
-                      </div>
-                    </CardHeader>
-                    <CardContent>
-                      {shiftData.assignments.length > 0 ? (
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE</TableHead>
-                              <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE ID</TableHead>
-                              <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>DESIGNATION</TableHead>
-                              <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>NOTES</TableHead>
-                              <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ACTIONS</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {shiftData.assignments.map((assignment) => (
-                              <TableRow key={assignment.assignment_id}>
-                                <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                                  {assignment.user?.name || 'Unknown'}
-                                </TableCell>
-                                <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.user?.employee_id || 'N/A'}</TableCell>
-                                <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.user?.designation || 'N/A'}</TableCell>
-                                <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.notes || '-'}</TableCell>
-                                <TableCell>
-                                  <div className="flex items-center gap-2">
-                                    <Button
-                                      size="sm"
-                                      variant="ghost"
-                                      className="h-8 w-8 p-0 hover:bg-blue-100"
-                                      onClick={() => openReassignDialog(assignment)}
-                                      title="Reassign"
-                                    >
-                                      <ArrowRight className="h-4 w-4 text-blue-600" />
-                                    </Button>
-                                    <Button
-                                      size="sm"
-                                      variant="destructive"
-                                      onClick={() => handleDeleteAssignment(assignment.assignment_id)}
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </Button>
-                                  </div>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      ) : (
-                        <div className="text-center py-8 text-muted-foreground">
-                          No assignments for this shift
-                        </div>
-                      )}
+              <TabsContent value="schedule" className="space-y-4 min-w-0">
+                {filteredDailySchedule.shifts.length === 0 ? (
+                  <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+                    <CardContent className="py-12 flex flex-col items-center justify-center text-center text-muted-foreground gap-2">
+                      <Clock className="h-10 w-10 text-slate-400" />
+                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                        No shifts found for the selected filters
+                      </p>
                     </CardContent>
                   </Card>
-                ))}
+                ) : (
+                  filteredDailySchedule.shifts
+                    .slice((shiftsPage - 1) * ITEMS_PER_PAGE, shiftsPage * ITEMS_PER_PAGE)
+                    .map((shiftData) => (
+                      <Card
+                        key={shiftData.shift.shift_id}
+                        className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
+                      >
+                        <CardHeader className="pb-4">
+                          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 min-w-0">
+                            <div className="flex-1 min-w-0 space-y-1.5">
+                              <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white min-w-0">
+                                <Clock className="h-5 w-5 text-blue-600 shrink-0" />
+                                <span className="break-words [overflow-wrap:anywhere]">
+                                  {shiftData.shift.name}
+                                </span>
+                              </CardTitle>
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                                <span className="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                                  {shiftData.shift.start_time} - {shiftData.shift.end_time}
+                                </span>
+                                {shiftData.shift.department && (
+                                  <Badge variant="outline" className="text-[11px] font-medium">
+                                    {shiftData.shift.department}
+                                  </Badge>
+                                )}
+                              </div>
+                              {shiftData.shift.description && (
+                                <CardDescription className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words [overflow-wrap:anywhere] pt-0.5">
+                                  {shiftData.shift.description}
+                                </CardDescription>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+                              <Badge
+                                variant="secondary"
+                                className="h-9 px-3 rounded-lg inline-flex items-center whitespace-nowrap text-xs font-bold bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                              >
+                                {shiftData.total_assigned} assigned
+                              </Badge>
+                              <Button
+                                size="sm"
+                                className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white shadow-sm whitespace-nowrap shrink-0"
+                                onClick={() => openAssignDialog(shiftData.shift.shift_id)}
+                              >
+                                <UserPlus className="h-4 w-4 mr-1.5 shrink-0" />
+                                Assign Users
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-9 w-9 p-0 hover:bg-blue-50 dark:hover:bg-blue-950 border-blue-200 dark:border-blue-800 shrink-0"
+                                onClick={() => openEditDialog(shiftData.shift)}
+                                title="Edit Shift"
+                                aria-label={`Edit ${shiftData.shift.name}`}
+                              >
+                                <Edit className="h-4 w-4 text-blue-600" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-9 w-9 p-0 hover:bg-red-50 dark:hover:bg-red-950 border-red-200 dark:border-red-800 shrink-0"
+                                onClick={() => setConfirmDeleteShift(shiftData.shift)}
+                                disabled={isDeleting === shiftData.shift.shift_id}
+                                title="Delete Shift"
+                                aria-label={`Delete ${shiftData.shift.name}`}
+                              >
+                                {isDeleting === shiftData.shift.shift_id ? (
+                                  <Loader2 className="h-4 w-4 animate-spin text-red-600" />
+                                ) : (
+                                  <Trash2 className="h-4 w-4 text-red-600" />
+                                )}
+                              </Button>
+                            </div>
+                          </div>
+                        </CardHeader>
+
+                        <CardContent>
+                          {shiftData.assignments.length > 0 ? (
+                            <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                              <Table>
+                                <TableHeader>
+                                  <TableRow>
+                                    <TableHead className={`${tableHeadClass} min-w-[160px]`}>Employee</TableHead>
+                                    <TableHead className={`${tableHeadClass} min-w-[120px]`}>Employee ID</TableHead>
+                                    <TableHead className={`${tableHeadClass} min-w-[140px]`}>Designation</TableHead>
+                                    <TableHead className={`${tableHeadClass} min-w-[160px]`}>Notes</TableHead>
+                                    <TableHead className={`${tableHeadClass} min-w-[120px]`}>Actions</TableHead>
+                                  </TableRow>
+                                </TableHeader>
+                                <TableBody>
+                                  {shiftData.assignments.map((assignment) => (
+                                    <TableRow key={assignment.assignment_id}>
+                                      <TableCell className={`${tableCellClass} font-medium`}>
+                                        {assignment.user?.name || 'Unknown'}
+                                      </TableCell>
+                                      <TableCell className={tableCellClass}>
+                                        {assignment.user?.employee_id || 'N/A'}
+                                      </TableCell>
+                                      <TableCell className={tableCellClass}>
+                                        {assignment.user?.designation || 'N/A'}
+                                      </TableCell>
+                                      <TableCell className={tableCellClass}>
+                                        {assignment.notes || '-'}
+                                      </TableCell>
+                                      <TableCell className={tableCellClass}>
+                                        <div className="flex items-center justify-center gap-2">
+                                          <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-8 w-8 p-0 hover:bg-blue-100 dark:hover:bg-blue-950"
+                                            onClick={() => openReassignDialog(assignment)}
+                                            title="Reassign"
+                                            aria-label={`Reassign ${assignment.user?.name || 'employee'}`}
+                                          >
+                                            <ArrowRight className="h-4 w-4 text-blue-600" />
+                                          </Button>
+                                          <Button
+                                            size="sm"
+                                            variant="destructive"
+                                            className="h-8 w-8 p-0"
+                                            disabled={isDeletingAssignment === assignment.assignment_id}
+                                            onClick={() => setConfirmDeleteAssignment(assignment)}
+                                            title="Remove assignment"
+                                            aria-label={`Remove assignment for ${assignment.user?.name || 'employee'}`}
+                                          >
+                                            {isDeletingAssignment === assignment.assignment_id ? (
+                                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                            ) : (
+                                              <Trash2 className="h-3.5 w-3.5" />
+                                            )}
+                                          </Button>
+                                        </div>
+                                      </TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-center py-8 text-center text-sm text-muted-foreground rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800">
+                              No assignments for this shift
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    ))
+                )}
 
                 {filteredDailySchedule.shifts.length > ITEMS_PER_PAGE && (
                   <div className="flex items-center justify-center gap-2 mt-4 py-4">
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setShiftsPage(p => Math.max(1, p - 1))}
+                      onClick={() => setShiftsPage((p) => Math.max(1, p - 1))}
                       disabled={shiftsPage === 1}
                     >
                       <ChevronLeft className="h-4 w-4" />
@@ -1075,7 +1405,11 @@ export default function ShiftScheduleManagement() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => setShiftsPage(p => Math.min(Math.ceil(filteredDailySchedule.shifts.length / ITEMS_PER_PAGE), p + 1))}
+                      onClick={() =>
+                        setShiftsPage((p) =>
+                          Math.min(Math.ceil(filteredDailySchedule.shifts.length / ITEMS_PER_PAGE), p + 1),
+                        )
+                      }
                       disabled={shiftsPage === Math.ceil(filteredDailySchedule.shifts.length / ITEMS_PER_PAGE)}
                     >
                       <ChevronRight className="h-4 w-4" />
@@ -1084,11 +1418,11 @@ export default function ShiftScheduleManagement() {
                 )}
               </TabsContent>
 
-              <TabsContent value="leaves">
-                <Card>
+              <TabsContent value="leaves" className="min-w-0">
+                <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
                   <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <AlertCircle className="h-5 w-5 text-orange-500" />
+                    <CardTitle className="flex items-center gap-2 text-base font-bold">
+                      <AlertCircle className="h-5 w-5 text-orange-500 shrink-0" />
                       Users on Leave
                     </CardTitle>
                     <CardDescription>
@@ -1097,32 +1431,42 @@ export default function ShiftScheduleManagement() {
                   </CardHeader>
                   <CardContent>
                     {filteredDailySchedule.users_on_leave.length > 0 ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>Name</TableHead>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE ID</TableHead>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>DESIGNATION</TableHead>
-                            <TableHead>Status</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {filteredDailySchedule.users_on_leave.slice((leavesPage - 1) * ITEMS_PER_PAGE, leavesPage * ITEMS_PER_PAGE).map((user) => (
-                            <TableRow key={user.user_id}>
-                              <TableCell className="font-medium">{user.name}</TableCell>
-                              <TableCell>{user.employee_id || 'N/A'}</TableCell>
-                              <TableCell>{user.designation || 'N/A'}</TableCell>
-                              <TableCell>
-                                <Badge variant="outline" className="text-orange-600">
-                                  On Leave
-                                </Badge>
-                              </TableCell>
+                      <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className={`${tableHeadClass} min-w-[160px]`}>Name</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[120px]`}>Employee ID</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[140px]`}>Designation</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[120px]`}>Status</TableHead>
                             </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredDailySchedule.users_on_leave
+                              .slice((leavesPage - 1) * ITEMS_PER_PAGE, leavesPage * ITEMS_PER_PAGE)
+                              .map((leaveUser) => (
+                                <TableRow key={leaveUser.user_id}>
+                                  <TableCell className={`${tableCellClass} font-medium`}>
+                                    {leaveUser.name}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    {leaveUser.employee_id || 'N/A'}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    {leaveUser.designation || 'N/A'}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    <Badge variant="outline" className="text-orange-600 border-orange-300 bg-orange-50/60">
+                                      On Leave
+                                    </Badge>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                          </TableBody>
+                        </Table>
+                      </div>
                     ) : (
-                      <div className="text-center py-8 text-muted-foreground">
+                      <div className="flex items-center justify-center py-8 text-center text-sm text-muted-foreground rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800">
                         No users on leave for this date
                       </div>
                     )}
@@ -1131,7 +1475,7 @@ export default function ShiftScheduleManagement() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => setLeavesPage(p => Math.max(1, p - 1))}
+                          onClick={() => setLeavesPage((p) => Math.max(1, p - 1))}
                           disabled={leavesPage === 1}
                         >
                           <ChevronLeft className="h-4 w-4" />
@@ -1142,8 +1486,17 @@ export default function ShiftScheduleManagement() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => setLeavesPage(p => Math.min(Math.ceil(filteredDailySchedule.users_on_leave.length / ITEMS_PER_PAGE), p + 1))}
-                          disabled={leavesPage === Math.ceil(filteredDailySchedule.users_on_leave.length / ITEMS_PER_PAGE)}
+                          onClick={() =>
+                            setLeavesPage((p) =>
+                              Math.min(
+                                Math.ceil(filteredDailySchedule.users_on_leave.length / ITEMS_PER_PAGE),
+                                p + 1,
+                              ),
+                            )
+                          }
+                          disabled={
+                            leavesPage === Math.ceil(filteredDailySchedule.users_on_leave.length / ITEMS_PER_PAGE)
+                          }
                         >
                           <ChevronRight className="h-4 w-4" />
                         </Button>
@@ -1153,11 +1506,11 @@ export default function ShiftScheduleManagement() {
                 </Card>
               </TabsContent>
 
-              <TabsContent value="unassigned">
-                <Card>
+              <TabsContent value="unassigned" className="min-w-0">
+                <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
                   <CardHeader>
-                    <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                      <Users className="h-5 w-5 text-blue-500" />
+                    <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+                      <Users className="h-5 w-5 text-blue-500 shrink-0" />
                       Unassigned Users
                     </CardTitle>
                     <CardDescription>
@@ -1166,41 +1519,51 @@ export default function ShiftScheduleManagement() {
                   </CardHeader>
                   <CardContent>
                     {filteredDailySchedule.unassigned_users.length > 0 ? (
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>NAME</TableHead>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>EMPLOYEE ID</TableHead>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>DESIGNATION</TableHead>
-                            <TableHead style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>ACTIONS</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {filteredDailySchedule.unassigned_users.slice((unassignedPage - 1) * ITEMS_PER_PAGE, unassignedPage * ITEMS_PER_PAGE).map((user) => (
-                            <TableRow key={user.user_id}>
-                              <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{user.name}</TableCell>
-                              <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{user.employee_id || 'N/A'}</TableCell>
-                              <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{user.designation || 'N/A'}</TableCell>
-                              <TableCell>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-8 w-8 p-0 hover:bg-blue-100"
-                                  onClick={() => {
-                                    setSelectedUsers([user.user_id]);
-                                    setIsAssignDialogOpen(true);
-                                  }}
-                                  title="Assign"
-                                >
-                                  <UserPlus className="h-4 w-4 text-blue-600" />
-                                </Button>
-                              </TableCell>
+                      <div className="w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead className={`${tableHeadClass} min-w-[160px]`}>Name</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[120px]`}>Employee ID</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[140px]`}>Designation</TableHead>
+                              <TableHead className={`${tableHeadClass} min-w-[100px]`}>Actions</TableHead>
                             </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+                          </TableHeader>
+                          <TableBody>
+                            {filteredDailySchedule.unassigned_users
+                              .slice((unassignedPage - 1) * ITEMS_PER_PAGE, unassignedPage * ITEMS_PER_PAGE)
+                              .map((unassignedUser) => (
+                                <TableRow key={unassignedUser.user_id}>
+                                  <TableCell className={`${tableCellClass} font-medium`}>
+                                    {unassignedUser.name}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    {unassignedUser.employee_id || 'N/A'}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    {unassignedUser.designation || 'N/A'}
+                                  </TableCell>
+                                  <TableCell className={tableCellClass}>
+                                    <div className="flex items-center justify-center">
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-8 w-8 p-0 hover:bg-blue-100 dark:hover:bg-blue-950"
+                                        onClick={() => openAssignDialog(undefined, unassignedUser.user_id)}
+                                        title="Assign"
+                                        aria-label={`Assign ${unassignedUser.name}`}
+                                      >
+                                        <UserPlus className="h-4 w-4 text-blue-600" />
+                                      </Button>
+                                    </div>
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                          </TableBody>
+                        </Table>
+                      </div>
                     ) : (
-                      <div className="text-center py-8 text-muted-foreground">
+                      <div className="flex items-center justify-center py-8 text-center text-sm text-muted-foreground rounded-xl bg-slate-50/60 dark:bg-slate-900/40 border border-dashed border-slate-200 dark:border-slate-800">
                         All users are assigned to shifts
                       </div>
                     )}
@@ -1209,7 +1572,7 @@ export default function ShiftScheduleManagement() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => setUnassignedPage(p => Math.max(1, p - 1))}
+                          onClick={() => setUnassignedPage((p) => Math.max(1, p - 1))}
                           disabled={unassignedPage === 1}
                         >
                           <ChevronLeft className="h-4 w-4" />
@@ -1220,8 +1583,17 @@ export default function ShiftScheduleManagement() {
                         <Button
                           variant="outline"
                           size="sm"
-                          onClick={() => setUnassignedPage(p => Math.min(Math.ceil(filteredDailySchedule.unassigned_users.length / ITEMS_PER_PAGE), p + 1))}
-                          disabled={unassignedPage === Math.ceil(filteredDailySchedule.unassigned_users.length / ITEMS_PER_PAGE)}
+                          onClick={() =>
+                            setUnassignedPage((p) =>
+                              Math.min(
+                                Math.ceil(filteredDailySchedule.unassigned_users.length / ITEMS_PER_PAGE),
+                                p + 1,
+                              ),
+                            )
+                          }
+                          disabled={
+                            unassignedPage === Math.ceil(filteredDailySchedule.unassigned_users.length / ITEMS_PER_PAGE)
+                          }
                         >
                           <ChevronRight className="h-4 w-4" />
                         </Button>
@@ -1234,50 +1606,88 @@ export default function ShiftScheduleManagement() {
           )}
         </TabsContent>
 
-        <TabsContent value="weekly" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                <CalendarDays className="h-5 w-5" />
-                Select Week Range
-              </CardTitle>
-              <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                Choose the start and end dates to generate a weekly calendar of shifts.
-              </CardDescription>
+        <TabsContent value="weekly" className="space-y-6 min-w-0">
+          <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <CardHeader className="pb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+                    <CalendarDays className="h-5 w-5 text-blue-600 shrink-0" />
+                    Select Week Range
+                  </CardTitle>
+                  <CardDescription className="mt-1">
+                    Choose the start and end dates to generate a weekly calendar of shifts.
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isWeeklyLoading}
+                    onClick={() => shiftWeekRange(-7)}
+                    className="h-9 px-3 gap-1"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Prev Week
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isWeeklyLoading}
+                    onClick={() => shiftWeekRange(7)}
+                    className="h-9 px-3 gap-1"
+                  >
+                    Next Week
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
             </CardHeader>
             <CardContent>
-              <div className="flex flex-wrap items-end gap-4">
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="week_start" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Week Start *</Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-4 items-end">
+                <div className="flex flex-col gap-2 lg:col-span-3 min-w-0">
+                  <Label htmlFor="week_start" className={filterLabelClass}>
+                    Week Start <RequiredMark />
+                  </Label>
                   <Input
                     id="week_start"
                     type="date"
                     value={weekStartDate}
                     onChange={(e) => {
-                      setWeekStartDate(e.target.value);
-                      if (!weekEndDate) {
-                        setWeekEndDate(format(addDays(new Date(e.target.value), 6), 'yyyy-MM-dd'));
+                      const nextStart = e.target.value;
+                      setWeekStartDate(nextStart);
+                      if (!weekEndDate && nextStart) {
+                        const parsed = new Date(`${nextStart}T00:00:00`);
+                        if (!Number.isNaN(parsed.getTime())) {
+                          setWeekEndDate(format(addDays(parsed, 6), 'yyyy-MM-dd'));
+                        }
                       }
                     }}
-                    className="w-[200px] h-11"
+                    className="w-full h-11 text-sm"
                   />
                 </div>
-                <div className="flex flex-col gap-2">
-                  <Label htmlFor="week_end" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Week End</Label>
+                <div className="flex flex-col gap-2 lg:col-span-3 min-w-0">
+                  <Label htmlFor="week_end" className={filterLabelClass}>
+                    Week End
+                  </Label>
                   <Input
                     id="week_end"
                     type="date"
                     value={weekEndDate}
                     min={weekStartDate}
                     onChange={(e) => setWeekEndDate(e.target.value)}
-                    className="w-[200px] h-11"
+                    className="w-full h-11 text-sm"
                   />
                 </div>
-                {(user?.role === 'admin' || user?.role === 'hr' || user?.role === 'manager' || user?.role === 'team_lead' || user?.role === 'teamlead') && (
-                  <div className="flex flex-col gap-2">
-                    <Label style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Department</Label>
+                {canManageDepartments && (
+                  <div className="flex flex-col gap-2 lg:col-span-3 min-w-0">
+                    <Label htmlFor="weekly_dept_filter" className={filterLabelClass}>
+                      Department
+                    </Label>
                     <Select value={selectedDepartmentFilter} onValueChange={setSelectedDepartmentFilter}>
-                      <SelectTrigger className="w-[180px] h-11">
+                      <SelectTrigger id="weekly_dept_filter" className="w-full h-11">
                         <SelectValue placeholder="All Departments" />
                       </SelectTrigger>
                       <SelectContent>
@@ -1285,21 +1695,30 @@ export default function ShiftScheduleManagement() {
                         {departmentsList
                           .filter((dept) => typeof dept === 'string' && dept.trim().length > 0)
                           .map((dept) => (
-                            <SelectItem key={dept} value={dept}>{dept}</SelectItem>
+                            <SelectItem key={dept} value={dept}>
+                              {dept}
+                            </SelectItem>
                           ))}
                       </SelectContent>
                     </Select>
                   </div>
                 )}
-                <Button onClick={loadWeeklySchedule} disabled={isWeeklyLoading} className="h-11 shadow-md bg-blue-600 hover:bg-blue-700 text-white border-transparent" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px" }}>
-                  {isWeeklyLoading ? 'Loading...' : 'Load Weekly Schedule'}
-                </Button>
+                <div className={canManageDepartments ? 'lg:col-span-3 min-w-0' : 'lg:col-span-6 min-w-0'}>
+                  <Button
+                    onClick={() => void loadWeeklySchedule()}
+                    disabled={isWeeklyLoading}
+                    className="w-full h-11 shadow-sm bg-blue-600 hover:bg-blue-700 text-white font-semibold gap-2 whitespace-nowrap"
+                  >
+                    {isWeeklyLoading && <Loader2 className="h-4 w-4 animate-spin shrink-0" />}
+                    {isWeeklyLoading ? 'Loading...' : 'Load Weekly Schedule'}
+                  </Button>
+                </div>
               </div>
             </CardContent>
           </Card>
 
           {isWeeklyLoading && (
-            <Card>
+            <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
               <CardContent className="py-12 text-center text-muted-foreground">
                 <RefreshCw className="h-8 w-8 mx-auto mb-3 animate-spin opacity-50" />
                 Generating weekly schedule...
@@ -1309,65 +1728,94 @@ export default function ShiftScheduleManagement() {
 
           {!isWeeklyLoading && weeklySchedule && (
             <div className="space-y-4">
-              <Card className="border border-dashed">
+              <Card className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 shadow-sm">
                 <CardHeader>
-                  <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                    <CalendarDays className="h-5 w-5" />
-                    {formatDateIST(weeklySchedule.start_date, 'MMM dd, yyyy')} - {formatDateIST(weeklySchedule.end_date, 'MMM dd, yyyy')}
+                  <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+                    <CalendarDays className="h-5 w-5 text-blue-600 shrink-0" />
+                    <span>
+                      {formatDateIST(weeklySchedule.start_date, 'MMM dd, yyyy')} -{' '}
+                      {formatDateIST(weeklySchedule.end_date, 'MMM dd, yyyy')}
+                    </span>
                   </CardTitle>
-                  <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                  <CardDescription>
                     {weeklySchedule.days.length} days of coverage • {weeklySchedule.department} department
                   </CardDescription>
                 </CardHeader>
               </Card>
 
               {weeklySchedule.days.map((day) => (
-                <Card key={day.date}>
+                <Card
+                  key={day.date}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden"
+                >
                   <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <CardTitle style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="flex items-center gap-2">
-                          <Calendar className="h-5 w-5" />
-                          {formatDateIST(day.date, 'EEEE, MMM dd')}
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+                          <Calendar className="h-5 w-5 text-blue-600 shrink-0" />
+                          <span>{formatDateIST(day.date, 'EEEE, MMM dd')}</span>
                         </CardTitle>
-                        <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                        <CardDescription className="mt-1">
                           {day.shifts.length} shifts • {day.users_on_leave.length} on leave
                         </CardDescription>
                       </div>
-                      <Badge variant="secondary" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>
+                      <Badge variant="secondary" className="text-xs font-bold whitespace-nowrap shrink-0">
                         {day.unassigned_users.length} unassigned
                       </Badge>
                     </div>
                   </CardHeader>
                   <CardContent className="space-y-4">
                     {day.shifts.map((shiftData) => (
-                      <div key={`${day.date}-${shiftData.shift.shift_id}`} className="rounded-lg border p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>{shiftData.shift.name}</p>
-                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                              {shiftData.shift.start_time} - {shiftData.shift.end_time}
-                              {shiftData.shift.description && ` • ${shiftData.shift.description}`}
+                      <div
+                        key={`${day.date}-${shiftData.shift.shift_id}`}
+                        className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 min-w-0 overflow-hidden"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 min-w-0">
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <p className="text-sm font-bold text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
+                              {shiftData.shift.name}
                             </p>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                              <span className="inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                                {shiftData.shift.start_time} - {shiftData.shift.end_time}
+                              </span>
+                            </div>
+                            {shiftData.shift.description && (
+                              <p className="text-sm text-slate-600 dark:text-slate-300 break-words [overflow-wrap:anywhere]">
+                                {shiftData.shift.description}
+                              </p>
+                            )}
                           </div>
-                          <Badge variant="outline" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{shiftData.total_assigned} assigned</Badge>
+                          <Badge variant="outline" className="text-xs font-bold whitespace-nowrap shrink-0 self-start">
+                            {shiftData.total_assigned} assigned
+                          </Badge>
                         </div>
+
                         {shiftData.assignments.length > 0 ? (
                           <div className="space-y-2">
                             {shiftData.assignments.map((assignment) => (
-                              <div key={assignment.assignment_id} className="flex items-center justify-between rounded-md bg-muted/50 px-3 py-2 text-sm">
-                                <div>
-                                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.user?.name || 'Unknown'}</p>
-                                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>
+                              <div
+                                key={assignment.assignment_id}
+                                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 px-3 py-2 text-sm min-w-0"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="font-medium text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
+                                    {assignment.user?.name || 'Unknown'}
+                                  </p>
+                                  <p className="text-xs text-slate-600 dark:text-slate-400 break-words [overflow-wrap:anywhere]">
                                     {assignment.user?.designation || 'N/A'}
                                   </p>
                                 </div>
-                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.user?.employee_id || 'N/A'}</span>
+                                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0">
+                                  {assignment.user?.employee_id || 'N/A'}
+                                </span>
                               </div>
                             ))}
                           </div>
                         ) : (
-                          <p className="text-sm text-muted-foreground">No assignments for this shift</p>
+                          <p className="text-sm text-muted-foreground text-center py-2">
+                            No assignments for this shift
+                          </p>
                         )}
                       </div>
                     ))}
@@ -1378,8 +1826,8 @@ export default function ShiftScheduleManagement() {
           )}
 
           {!isWeeklyLoading && !weeklySchedule && (
-            <Card>
-              <CardContent className="py-12 text-center text-muted-foreground">
+            <Card className="rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+              <CardContent className="py-12 text-center text-muted-foreground text-sm">
                 Select a start date and generate a weekly schedule to see coverage.
               </CardContent>
             </Card>
@@ -1387,44 +1835,53 @@ export default function ShiftScheduleManagement() {
         </TabsContent>
       </Tabs>
 
-
       {/* Assign Users Dialog */}
-      <Dialog open={isAssignDialogOpen} onOpenChange={setIsAssignDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
+      <Dialog
+        open={isAssignDialogOpen}
+        onOpenChange={(open) => {
+          setIsAssignDialogOpen(open);
+          if (!open) {
+            setSelectedUsers([]);
+          }
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl max-h-[90vh] !flex flex-col overflow-hidden p-0 gap-0">
+          <DialogHeader className="shrink-0 !pr-14">
             <DialogTitle>Assign Users to Shift</DialogTitle>
             <DialogDescription>
               Select users to assign to a shift
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="shift_select">Shift *</Label>
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-6 space-y-4">
+            <div className="space-y-1.5 min-w-0">
+              <Label htmlFor="shift_select" className="text-sm font-semibold">
+                Shift <RequiredMark />
+              </Label>
               {shifts.length === 0 ? (
                 <div className="p-3 rounded-lg border border-yellow-200 bg-yellow-50 dark:bg-yellow-950/20 dark:border-yellow-800">
                   <p className="text-sm text-yellow-800 dark:text-yellow-200">
                     No shifts available. Please create a shift first.
                   </p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={loadShifts}
-                    className="mt-2"
-                  >
+                  <Button size="sm" variant="outline" onClick={() => void loadShifts()} className="mt-2">
                     Reload Shifts
                   </Button>
                 </div>
               ) : (
                 <Select
                   value={assignFormData.shift_id > 0 ? assignFormData.shift_id.toString() : ''}
-                  onValueChange={(value) => setAssignFormData({ ...assignFormData, shift_id: parseInt(value) })}
+                  onValueChange={(value) => setAssignFormData({ ...assignFormData, shift_id: parseInt(value, 10) })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="shift_select" className="h-11 w-full bg-white dark:bg-slate-900">
                     <SelectValue placeholder="Select a shift" />
                   </SelectTrigger>
                   <SelectContent>
                     {shifts
-                      .filter((shift) => shift.shift_id !== undefined && shift.shift_id !== null && String(shift.shift_id).trim() !== '')
+                      .filter(
+                        (shift) =>
+                          shift.shift_id !== undefined &&
+                          shift.shift_id !== null &&
+                          String(shift.shift_id).trim() !== '',
+                      )
                       .map((shift) => (
                         <SelectItem key={shift.shift_id} value={shift.shift_id.toString()}>
                           {shift.name} ({shift.start_time} - {shift.end_time})
@@ -1434,8 +1891,11 @@ export default function ShiftScheduleManagement() {
                 </Select>
               )}
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="assignment_date">Date *</Label>
+
+            <div className="space-y-1.5 min-w-0">
+              <Label htmlFor="assignment_date" className="text-sm font-semibold">
+                Date <RequiredMark />
+              </Label>
               <Input
                 id="assignment_date"
                 type="date"
@@ -1443,45 +1903,57 @@ export default function ShiftScheduleManagement() {
                 onChange={(e) => {
                   const newDate = e.target.value;
                   setAssignFormData({ ...assignFormData, assignment_date: newDate });
-                  // Reload available employees for the newly selected date
-                  loadAssignSchedule(newDate);
+                  void loadAssignSchedule(newDate);
                 }}
+                className="h-11 w-full"
               />
             </div>
-            <div className="space-y-2">
-              <Label>Available Users</Label>
-              <div className="border rounded-lg p-4 max-h-60 overflow-y-auto">
+
+            <div className="space-y-1.5 min-w-0">
+              <Label className="text-sm font-semibold">Available Users</Label>
+              <div className="border rounded-xl p-3 sm:p-4 max-h-60 overflow-y-auto bg-white dark:bg-slate-900">
                 {isLoadingAssignSchedule ? (
-                  <div className="text-center py-4 text-muted-foreground">
-                    Loading employees for selected date...
+                  <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                    <span>Loading employees for selected date...</span>
                   </div>
                 ) : (
                   <>
-                    {getAvailableUsers().map((user) => (
-                      <div key={user.user_id} className="flex items-center justify-between py-2 border-b last:border-b-0">
-                        <div>
-                          <div className="font-medium">{user.name}</div>
-                          <div className="text-sm text-muted-foreground">
-                            {user.employee_id || 'N/A'} • {user.designation || 'N/A'}
-                          </div>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant={selectedUsers.includes(user.user_id) ? 'default' : 'outline'}
-                          onClick={() => {
-                            if (selectedUsers.includes(user.user_id)) {
-                              setSelectedUsers(selectedUsers.filter(id => id !== user.user_id));
-                            } else {
-                              setSelectedUsers([...selectedUsers, user.user_id]);
-                            }
-                          }}
+                    {getAvailableUsers().map((availUser) => {
+                      const isSelected = selectedUsers.includes(availUser.user_id);
+                      return (
+                        <div
+                          key={availUser.user_id}
+                          className="flex items-center justify-between gap-3 py-2.5 border-b last:border-b-0 min-w-0"
                         >
-                          {selectedUsers.includes(user.user_id) ? 'Selected' : 'Select'}
-                        </Button>
-                      </div>
-                    ))}
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-sm text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
+                              {availUser.name}
+                            </div>
+                            <div className="text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
+                              {availUser.employee_id || 'N/A'} • {availUser.designation || 'N/A'}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={isSelected ? 'default' : 'outline'}
+                            className={`shrink-0 ${isSelected ? 'bg-blue-600 hover:bg-blue-700 text-white' : ''}`}
+                            onClick={() => {
+                              if (isSelected) {
+                                setSelectedUsers(selectedUsers.filter((id) => id !== availUser.user_id));
+                              } else {
+                                setSelectedUsers([...selectedUsers, availUser.user_id]);
+                              }
+                            }}
+                          >
+                            {isSelected ? 'Selected' : 'Select'}
+                          </Button>
+                        </div>
+                      );
+                    })}
                     {getAvailableUsers().length === 0 && (
-                      <div className="text-center py-4 text-muted-foreground">
+                      <div className="text-center py-4 text-sm text-muted-foreground">
                         All employees are already assigned for this date
                       </div>
                     )}
@@ -1489,60 +1961,89 @@ export default function ShiftScheduleManagement() {
                 )}
               </div>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="notes">Notes (Optional)</Label>
+
+            <div className="space-y-1.5 min-w-0">
+              <Label htmlFor="notes" className="text-sm font-semibold">
+                Notes <span className="text-xs font-normal text-muted-foreground">(Optional)</span>
+              </Label>
               <Input
                 id="notes"
                 value={assignFormData.notes}
-                onChange={(e) => setAssignFormData({ ...assignFormData, notes: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '') })}
+                onChange={(e) =>
+                  setAssignFormData({
+                    ...assignFormData,
+                    notes: e.target.value.replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, ''),
+                  })
+                }
                 placeholder="Optional notes about this assignment"
+                className="h-11 w-full"
               />
             </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setIsAssignDialogOpen(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleAssignShift} disabled={isCreating || !selectedUsers.length}>
-                {isCreating ? 'Assigning...' : `Assign ${selectedUsers.length} User(s)`}
-              </Button>
-            </div>
           </div>
+          <DialogFooter className="dialog-footer shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsAssignDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleAssignShift}
+              disabled={isCreating || !selectedUsers.length}
+              className="bg-blue-600 hover:bg-blue-700 text-white gap-2"
+            >
+              {isCreating && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isCreating ? 'Assigning...' : `Assign ${selectedUsers.length} User(s)`}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Reassign Dialog */}
       <Dialog open={isReassignDialogOpen} onOpenChange={setIsReassignDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-lg max-h-[90vh] !flex flex-col overflow-hidden p-0 gap-0">
+          <DialogHeader className="shrink-0 !pr-14">
             <DialogTitle>Reassign Shift</DialogTitle>
             <DialogDescription>
               Move this user to a different shift
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-6 space-y-4">
             {selectedAssignment && (
               <>
-                <div className="p-4 bg-muted rounded-lg">
-                  <div className="font-medium">{selectedAssignment.user?.name}</div>
-                  <div className="text-sm text-muted-foreground">
+                <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1 min-w-0">
+                  <div className="font-semibold text-sm text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
+                    {selectedAssignment.user?.name}
+                  </div>
+                  <div className="text-xs text-muted-foreground break-words [overflow-wrap:anywhere]">
                     Currently assigned to: {selectedAssignment.shift?.name}
                   </div>
                 </div>
-                <div className="space-y-2">
-                  <Label>New Shift *</Label>
+                <div className="space-y-1.5 min-w-0">
+                  <Label className="text-sm font-semibold">
+                    New Shift <RequiredMark />
+                  </Label>
                   <Select
                     onValueChange={(value) => {
                       if (selectedAssignment) {
-                        handleReassignShift(selectedAssignment.assignment_id, parseInt(value));
+                        void handleReassignShift(selectedAssignment.assignment_id, parseInt(value, 10));
                       }
                     }}
                   >
-                    <SelectTrigger>
+                    <SelectTrigger className="h-11 w-full bg-white dark:bg-slate-900">
                       <SelectValue placeholder="Select a new shift" />
                     </SelectTrigger>
                     <SelectContent>
                       {shifts
-                        .filter((s) => s.shift_id !== selectedAssignment.shift_id && s.shift_id !== undefined && s.shift_id !== null && String(s.shift_id).trim() !== '')
+                        .filter(
+                          (s) =>
+                            s.shift_id !== selectedAssignment.shift_id &&
+                            s.shift_id !== undefined &&
+                            s.shift_id !== null &&
+                            String(s.shift_id).trim() !== '',
+                        )
                         .map((shift) => (
                           <SelectItem key={shift.shift_id} value={shift.shift_id.toString()}>
                             {shift.name} ({shift.start_time} - {shift.end_time})
@@ -1554,6 +2055,99 @@ export default function ShiftScheduleManagement() {
               </>
             )}
           </div>
+          <DialogFooter className="dialog-footer shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsReassignDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Shift Confirmation Dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteShift)}
+        onOpenChange={(open) => {
+          if (!open && isDeleting === null) setConfirmDeleteShift(null);
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-14">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Delete Shift?
+            </DialogTitle>
+            <DialogDescription className="break-words [overflow-wrap:anywhere]">
+              Are you sure you want to delete &ldquo;{confirmDeleteShift?.name}&rdquo;? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeleting !== null}
+              onClick={() => setConfirmDeleteShift(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeleting !== null}
+              onClick={handleConfirmDeleteShift}
+              className="gap-2"
+            >
+              {isDeleting !== null && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isDeleting !== null ? 'Deleting...' : 'Delete Shift'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Assignment Confirmation Dialog */}
+      <Dialog
+        open={Boolean(confirmDeleteAssignment)}
+        onOpenChange={(open) => {
+          if (!open && isDeletingAssignment === null) setConfirmDeleteAssignment(null);
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-14">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Remove Shift Assignment?
+            </DialogTitle>
+            <DialogDescription className="break-words [overflow-wrap:anywhere]">
+              Are you sure you want to remove the shift assignment for{' '}
+              <span className="font-semibold text-slate-900">
+                {confirmDeleteAssignment?.user?.name || 'this employee'}
+              </span>
+              ?
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isDeletingAssignment !== null}
+              onClick={() => setConfirmDeleteAssignment(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeletingAssignment !== null}
+              onClick={handleConfirmDeleteAssignment}
+              className="gap-2"
+            >
+              {isDeletingAssignment !== null && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isDeletingAssignment !== null ? 'Removing...' : 'Remove Assignment'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

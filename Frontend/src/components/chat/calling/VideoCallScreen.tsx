@@ -17,7 +17,7 @@ interface VideoCallScreenProps {
   isAudioOutputSupported: boolean;
   screenShare: {
     startScreenShare: () => Promise<boolean>;
-    stopScreenShare: () => void;
+    stopScreenShare: (nextState?: 'stopped' | 'idle') => void;
     screenStream: MediaStream | null;
     screenShareState: ScreenShareState;
     isScreenSharing: boolean;

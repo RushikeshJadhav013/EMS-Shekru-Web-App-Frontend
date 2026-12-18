@@ -101,16 +101,169 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
-import { apiService, API_BASE_URL } from "@/lib/api";
+import { apiService } from "@/lib/api";
 import {
+  downloadTaskAttachment,
   isSupportedTaskImageFile,
   MAX_TASK_IMAGE_SIZE_BYTES,
   revokeTaskImages,
+  TaskAttachmentItem,
   TaskDetailsImagesSection,
   TaskImagePreviewDialog,
   TaskImageUploadSection,
   TemporaryTaskImage,
+  toTaskAttachmentItem,
 } from "@/components/tasks/TaskImageAttachments";
+
+const TASK_ATTACHMENT_MARKER = "[Task Attachment]";
+
+const isImageAttachmentRecord = (comment: Record<string, unknown> | null | undefined): boolean => {
+  if (!comment?.file_url) return false;
+  const mime = String(comment.file_type || "").toLowerCase();
+  if (mime.startsWith("image/")) return true;
+  const target = String(comment.file_name || comment.file_url || "").toLowerCase();
+  return [".jpg", ".jpeg", ".png", ".webp", ".gif"].some((ext) =>
+    target.endsWith(ext),
+  );
+};
+
+const validateTaskImageSelection = (
+  incomingFiles: FileList | File[],
+  existingPending: TemporaryTaskImage[],
+): { accepted: TemporaryTaskImage[]; errors: string[] } => {
+  const filesArray = Array.from(incomingFiles);
+  const errors: string[] = [];
+  const accepted: TemporaryTaskImage[] = [];
+
+  filesArray.forEach((file) => {
+    if (!isSupportedTaskImageFile(file)) {
+      errors.push(
+        `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`,
+      );
+      return;
+    }
+    if (file.size <= 0) {
+      errors.push(`"${file.name}" is empty and cannot be attached.`);
+      return;
+    }
+    if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
+      errors.push(`"${file.name}" exceeds the 5 MB limit.`);
+      return;
+    }
+    const isDuplicate =
+      existingPending.some(
+        (existing) =>
+          existing.name === file.name &&
+          existing.size === file.size &&
+          existing.file.lastModified === file.lastModified,
+      ) ||
+      accepted.some(
+        (pending) =>
+          pending.name === file.name &&
+          pending.size === file.size &&
+          pending.file.lastModified === file.lastModified,
+      );
+    if (isDuplicate) {
+      errors.push(`"${file.name}" is already selected.`);
+      return;
+    }
+
+    accepted.push({
+      id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      previewUrl: URL.createObjectURL(file),
+      name: file.name,
+      size: file.size,
+    });
+  });
+
+  return { accepted, errors };
+};
+
+const buildTaskAttachmentsFromRecords = (
+  task: Pick<TaskWithPassMeta, "id" | "attachments">,
+  commentRecords: Array<Record<string, unknown>>,
+  currentUserId?: string | number | null,
+  currentUserRole?: string | null,
+): TaskAttachmentItem[] => {
+  const currentRole = normalizeRole(currentUserRole);
+  const isAdminOrHr = currentRole === "admin" || currentRole === "hr";
+  const items: TaskAttachmentItem[] = [];
+
+  commentRecords.forEach((comment) => {
+    if (comment.comment !== TASK_ATTACHMENT_MARKER || !isImageAttachmentRecord(comment)) {
+      return;
+    }
+    const rawUrl = String(comment.file_url || "").trim();
+    const isDeadBlob = rawUrl.startsWith("blob:");
+    items.push({
+      id: `comment-att-${String(comment.id)}`,
+      commentId: Number(comment.id),
+      name:
+        typeof comment.file_name === "string" && comment.file_name.trim()
+          ? comment.file_name
+          : `attachment-${String(comment.id)}.png`,
+      size: typeof comment.file_size === "number" ? comment.file_size : null,
+      mimeType: typeof comment.file_type === "string" ? comment.file_type : null,
+      previewUrl: rawUrl,
+      source: "backend",
+      uploadedBy: typeof comment.user_name === "string" ? comment.user_name : undefined,
+      uploadedAt: typeof comment.created_at === "string" ? comment.created_at : undefined,
+      canDelete: String(comment.user_id) === String(currentUserId) || isAdminOrHr,
+      isUnavailable: !rawUrl || isDeadBlob,
+      unavailableReason: isDeadBlob
+        ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
+        : !rawUrl
+          ? "Attachment file path is missing on the server."
+          : undefined,
+    });
+  });
+
+  if (Array.isArray(task.attachments)) {
+    task.attachments.forEach((rawAtt, idx) => {
+      if (typeof rawAtt === "string") {
+        const url = rawAtt.trim();
+        if (!url) return;
+        const isDeadBlob = url.startsWith("blob:");
+        const derivedName = url.split("/").pop()?.split("?")[0] || `Attachment ${idx + 1}`;
+        items.push({
+          id: `task-att-${task.id}-${idx}`,
+          name: derivedName,
+          previewUrl: url,
+          source: "backend",
+          isUnavailable: isDeadBlob,
+          unavailableReason: isDeadBlob
+            ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
+            : undefined,
+        });
+      } else if (rawAtt && typeof rawAtt === "object") {
+        const obj = rawAtt as Record<string, unknown>;
+        const url = String(obj.file_url || obj.url || obj.previewUrl || "").trim();
+        const name = String(obj.file_name || obj.name || `Attachment ${idx + 1}`);
+        const isDeadBlob = !url || url.startsWith("blob:");
+        items.push({
+          id: `task-att-${task.id}-${String(obj.id ?? idx)}`,
+          name,
+          size: typeof obj.file_size === "number" ? obj.file_size : typeof obj.size === "number" ? obj.size : null,
+          mimeType:
+            typeof obj.file_type === "string"
+              ? obj.file_type
+              : typeof obj.mimeType === "string"
+                ? obj.mimeType
+                : null,
+          previewUrl: url,
+          source: "backend",
+          isUnavailable: isDeadBlob,
+          unavailableReason: isDeadBlob
+            ? "Original image was stored only in the creator's browser and is no longer accessible. Ask the task creator to re-upload it."
+            : undefined,
+        });
+      }
+    });
+  }
+
+  return items;
+};
 
 const ROLE_ORDER: UserRole[] = [
   "admin",
@@ -153,6 +306,7 @@ type TaskWithPassMeta = Omit<BaseTask, "projectId"> & {
   assignedToRole?: UserRole;
   assignedByRole?: UserRole;
   projectId?: number | null;
+  attachments?: unknown[];
 };
 
 type BackendEmployee = {
@@ -312,6 +466,7 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
       ? normalizeRole(task.assigned_by_role)
       : undefined,
     projectId: task.project_id ?? (task as any).projectId ?? (task as any).project?.project_id ?? (task as any).project?._id ?? null,
+    attachments: Array.isArray((task as any).attachments) ? (task as any).attachments : undefined,
   };
 };
 
@@ -564,12 +719,15 @@ const TaskManagement: React.FC = () => {
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [createTaskImages, setCreateTaskImages] = useState<TemporaryTaskImage[]>([]);
   const [createTaskImageError, setCreateTaskImageError] = useState<string | null>(null);
-  const [sessionTaskAttachments, setSessionTaskAttachments] = useState<
-    Record<string, TemporaryTaskImage[]>
+  const [failedTaskAttachmentErrors, setFailedTaskAttachmentErrors] = useState<
+    Record<string, string>
   >({});
-  const [previewTaskImage, setPreviewTaskImage] = useState<TemporaryTaskImage | null>(null);
+  const [taskAttachmentsError, setTaskAttachmentsError] = useState<string | null>(null);
+  const [isUploadingTaskImages, setIsUploadingTaskImages] = useState(false);
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [previewTaskImage, setPreviewTaskImage] = useState<TaskAttachmentItem | null>(null);
   const createTaskImagesRef = useRef<TemporaryTaskImage[]>([]);
-  const sessionTaskAttachmentsRef = useRef<Record<string, TemporaryTaskImage[]>>({});
   const [selectedTask, setSelectedTask] = useState<TaskWithPassMeta | null>(
     null,
   );
@@ -653,6 +811,21 @@ const TaskManagement: React.FC = () => {
     projectId: "",
   });
   const [isUpdatingTask, setIsUpdatingTask] = useState(false);
+  const updateTaskInFlightRef = useRef(false);
+  const [editExistingAttachments, setEditExistingAttachments] = useState<TaskAttachmentItem[]>([]);
+  const [isLoadingEditAttachments, setIsLoadingEditAttachments] = useState(false);
+  const [editNewImages, setEditNewImages] = useState<TemporaryTaskImage[]>([]);
+  const editNewImagesRef = useRef<TemporaryTaskImage[]>([]);
+  const [editPendingDeleteIds, setEditPendingDeleteIds] = useState<string[]>([]);
+  const [editAttachmentError, setEditAttachmentError] = useState<string | null>(null);
+  const [editUploadProgress, setEditUploadProgress] = useState<{
+    completed: number;
+    total: number;
+    phaseLabel?: string;
+  } | null>(null);
+  const [confirmDeleteEditAttachment, setConfirmDeleteEditAttachment] =
+    useState<TaskAttachmentItem | null>(null);
+  const editAttachmentRequestRef = useRef(0);
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [isPassDialogOpen, setIsPassDialogOpen] = useState(false);
   const [passTaskTarget, setPassTaskTarget] = useState<TaskWithPassMeta | null>(
@@ -801,15 +974,13 @@ const TaskManagement: React.FC = () => {
   }, [createTaskImages]);
 
   useEffect(() => {
-    sessionTaskAttachmentsRef.current = sessionTaskAttachments;
-  }, [sessionTaskAttachments]);
+    editNewImagesRef.current = editNewImages;
+  }, [editNewImages]);
 
   useEffect(() => {
     return () => {
       revokeTaskImages(createTaskImagesRef.current);
-      Object.values(sessionTaskAttachmentsRef.current).forEach((imgs) =>
-        revokeTaskImages(imgs),
-      );
+      revokeTaskImages(editNewImagesRef.current);
     };
   }, []);
 
@@ -840,53 +1011,10 @@ const TaskManagement: React.FC = () => {
 
   const handleAddCreateTaskImages = useCallback(
     (incomingFiles: FileList | File[]) => {
-      const filesArray = Array.from(incomingFiles);
-      if (filesArray.length === 0) return;
-
-      const errors: string[] = [];
-      const accepted: TemporaryTaskImage[] = [];
-
-      filesArray.forEach((file) => {
-        if (!isSupportedTaskImageFile(file)) {
-          errors.push(
-            `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`,
-          );
-          return;
-        }
-        if (file.size <= 0) {
-          errors.push(`"${file.name}" is empty and cannot be attached.`);
-          return;
-        }
-        if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
-          errors.push(`"${file.name}" exceeds the 5 MB limit.`);
-          return;
-        }
-        const isDuplicate =
-          createTaskImagesRef.current.some(
-            (existing) =>
-              existing.name === file.name &&
-              existing.size === file.size &&
-              existing.file.lastModified === file.lastModified,
-          ) ||
-          accepted.some(
-            (pending) =>
-              pending.name === file.name &&
-              pending.size === file.size &&
-              pending.file.lastModified === file.lastModified,
-          );
-        if (isDuplicate) {
-          errors.push(`"${file.name}" is already selected.`);
-          return;
-        }
-
-        accepted.push({
-          id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          file,
-          previewUrl: URL.createObjectURL(file),
-          name: file.name,
-          size: file.size,
-        });
-      });
+      const { accepted, errors } = validateTaskImageSelection(
+        incomingFiles,
+        createTaskImagesRef.current,
+      );
 
       if (accepted.length > 0) {
         setCreateTaskImages((prev) => [...prev, ...accepted]);
@@ -906,6 +1034,46 @@ const TaskManagement: React.FC = () => {
     },
     [toast],
   );
+
+  const handleAddEditTaskNewImages = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const { accepted, errors } = validateTaskImageSelection(
+        incomingFiles,
+        editNewImagesRef.current,
+      );
+
+      if (accepted.length > 0) {
+        setEditNewImages((prev) => [...prev, ...accepted]);
+      }
+
+      if (errors.length > 0) {
+        const errorText = errors.join(" ");
+        setEditAttachmentError(errorText);
+        toast({
+          title: "Image Upload Validation",
+          description: errorText,
+          variant: "destructive",
+        });
+      } else {
+        setEditAttachmentError(null);
+      }
+    },
+    [toast],
+  );
+
+  const handleRemoveEditTaskNewImage = useCallback((imageId: string) => {
+    setEditNewImages((prev) => {
+      const target = prev.find((img) => img.id === imageId);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+      }
+      return prev.filter((img) => img.id !== imageId);
+    });
+    setPreviewTaskImage((prevPreview) =>
+      prevPreview?.id === imageId ? null : prevPreview,
+    );
+    setEditAttachmentError(null);
+  }, []);
 
   const handleRemoveCreateTaskImage = useCallback((imageId: string) => {
     setCreateTaskImages((prev) => {
@@ -2600,22 +2768,41 @@ const TaskManagement: React.FC = () => {
       // Add all newly created tasks to local state
       setTasks((prev) => [...convertedTasks, ...prev]);
 
-      // Keep temporary in-memory attachments for newly created tasks in this session only
-      // (never stored in backend DB, localStorage, or sessionStorage)
+      // Upload attached images to backend file storage via /tasks/{taskId}/comments
+      let attachmentUploadFailures = 0;
+      let firstAttachmentError = "";
       if (createTaskImages.length > 0 && convertedTasks.length > 0) {
-        setSessionTaskAttachments((prev) => {
-          const next = { ...prev };
-          convertedTasks.forEach((createdTask) => {
-            next[createdTask.id] = createTaskImages.map((img, idx) => ({
-              id: `session-img-${createdTask.id}-${idx}-${Date.now()}`,
-              file: img.file,
-              previewUrl: URL.createObjectURL(img.file),
-              name: img.name,
-              size: img.size,
+        for (const createdTask of convertedTasks) {
+          const taskIdNum = Number(createdTask.id);
+          if (!Number.isFinite(taskIdNum) || taskIdNum <= 0) continue;
+
+          const failedNames: string[] = [];
+          for (const img of createTaskImages) {
+            try {
+              await apiService.addTaskComment(
+                taskIdNum,
+                TASK_ATTACHMENT_MARKER,
+                img.file,
+              );
+            } catch (uploadErr: unknown) {
+              attachmentUploadFailures += 1;
+              failedNames.push(img.name);
+              if (!firstAttachmentError) {
+                firstAttachmentError =
+                  uploadErr instanceof Error && uploadErr.message
+                    ? uploadErr.message
+                    : "Upload failed";
+              }
+            }
+          }
+
+          if (failedNames.length > 0) {
+            setFailedTaskAttachmentErrors((prev) => ({
+              ...prev,
+              [createdTask.id]: `Failed to upload ${failedNames.join(", ")} during creation. Use "Upload Images" below to retry.`,
             }));
-          });
-          return next;
-        });
+          }
+        }
       }
 
       // Also update project tasks if they belong to a project and that project is already loaded/expanded
@@ -2667,10 +2854,21 @@ const TaskManagement: React.FC = () => {
         }
       });
 
-      toast({
-        title: "Tasks Created",
-        description: `Successfully created ${convertedTasks.length} task(s).`,
-      });
+      if (attachmentUploadFailures > 0) {
+        toast({
+          title: "Task Created With Upload Warning",
+          description: `Created ${convertedTasks.length} task(s), but ${attachmentUploadFailures} attachment upload(s) failed (${firstAttachmentError}). Open the task details to re-upload.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Tasks Created",
+          description:
+            createTaskImages.length > 0
+              ? `Successfully created ${convertedTasks.length} task(s) with ${createTaskImages.length} image attachment(s).`
+              : `Successfully created ${convertedTasks.length} task(s).`,
+        });
+      }
 
       handleCreateDialogOpenChange(false);
       setNewTask({
@@ -2833,43 +3031,205 @@ const TaskManagement: React.FC = () => {
   // Task Comments Functions
   const loadTaskComments = useCallback(async (taskId: number) => {
     setIsLoadingComments(true);
+    setTaskAttachmentsError(null);
     try {
       const data = await apiService.getTaskComments(taskId);
-      setTaskComments(data || []);
-    } catch (error) {
+      setTaskComments(Array.isArray(data) ? data : []);
+    } catch (error: unknown) {
       console.error("Failed to load comments:", error);
-      // Silently handle errors - user may not have access to this task's comments
-      // This can happen when viewing a task they don't have access to
+      const errMsg = error instanceof Error ? error.message : "";
+      if (/403|unauthorized|forbidden|access/i.test(errMsg)) {
+        setTaskAttachmentsError("You do not have permission to view attachments for this task.");
+      } else {
+        setTaskAttachmentsError("Unable to load task attachments from the server.");
+      }
       setTaskComments([]);
     } finally {
       setIsLoadingComments(false);
     }
   }, []);
 
-  // Optimized function to sync comments without blinking - only adds new comments
+  // Optimized function to sync comments without blinking - handles additions and deletions
   const syncTaskComments = useCallback(async (taskId: number) => {
     try {
       const data = await apiService.getTaskComments(taskId);
-      if (!data) return;
+      if (!Array.isArray(data)) return;
 
-      // Only update if there are new comments (compare by ID)
+      setTaskAttachmentsError(null);
       setTaskComments((prevComments) => {
-        const existingIds = new Set(prevComments.map((c) => c.id));
-        const newComments = data.filter((c) => !existingIds.has(c.id));
+        const typedData = data as Array<{ id?: number | string }>;
+        const serverIds = new Set(typedData.map((c) => c.id));
+        const remaining = prevComments.filter((c) => serverIds.has(c.id));
+        const existingIds = new Set(remaining.map((c) => c.id));
+        const newComments = typedData.filter((c) => !existingIds.has(c.id));
 
-        // If there are new comments, add them without replacing the entire list
-        if (newComments.length > 0) {
-          return [...prevComments, ...newComments];
+        if (newComments.length === 0 && remaining.length === prevComments.length) {
+          return prevComments;
         }
-
-        // If no new comments, return the same reference to prevent re-renders
-        return prevComments;
+        return [...remaining, ...newComments];
       });
     } catch (error) {
       console.error("Failed to sync comments:", error);
-      // Silently fail - don't disrupt the user experience
     }
   }, []);
+
+  const discussionComments = useMemo(
+    () => taskComments.filter((c) => c.comment !== TASK_ATTACHMENT_MARKER),
+    [taskComments],
+  );
+
+  const selectedTaskAttachments = useMemo<TaskAttachmentItem[]>(() => {
+    if (!selectedTask) return [];
+    return buildTaskAttachmentsFromRecords(
+      selectedTask,
+      taskComments as Array<Record<string, unknown>>,
+      user?.id,
+      user?.role,
+    );
+  }, [selectedTask, taskComments, user?.id, user?.role]);
+
+  const canUploadSelectedTaskImages = useMemo(() => {
+    if (!selectedTask || !user?.id) return false;
+    const role = normalizeRole(user.role);
+    if (role === "admin" || role === "hr" || role === "manager") return true;
+    const uid = String(user.id);
+    if (String(selectedTask.assignedBy) === uid) return true;
+    return (selectedTask.assignedTo || []).some((id) => String(id) === uid);
+  }, [selectedTask, user?.id, user?.role]);
+
+  const handleUploadSelectedTaskImages = useCallback(
+    async (incomingFiles: FileList | File[]) => {
+      if (!selectedTask) return;
+      const filesArray = Array.from(incomingFiles);
+      if (filesArray.length === 0) return;
+
+      const validFiles: File[] = [];
+      const validationErrors: string[] = [];
+
+      filesArray.forEach((file) => {
+        if (!isSupportedTaskImageFile(file)) {
+          validationErrors.push(`"${file.name}" must be JPG, JPEG, PNG, or WEBP.`);
+          return;
+        }
+        if (file.size <= 0) {
+          validationErrors.push(`"${file.name}" is empty.`);
+          return;
+        }
+        if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
+          validationErrors.push(`"${file.name}" exceeds the 5 MB limit.`);
+          return;
+        }
+        validFiles.push(file);
+      });
+
+      if (validationErrors.length > 0) {
+        toast({
+          title: "Image Upload Validation",
+          description: validationErrors.join(" "),
+          variant: "destructive",
+        });
+      }
+
+      if (validFiles.length === 0) return;
+
+      setIsUploadingTaskImages(true);
+      let uploadedCount = 0;
+      const uploadErrors: string[] = [];
+
+      try {
+        for (const file of validFiles) {
+          try {
+            await apiService.addTaskComment(
+              Number(selectedTask.id),
+              TASK_ATTACHMENT_MARKER,
+              file,
+            );
+            uploadedCount += 1;
+          } catch (err: unknown) {
+            const msg = err instanceof Error && err.message ? err.message : "Upload failed";
+            uploadErrors.push(`${file.name}: ${msg}`);
+          }
+        }
+
+        await syncTaskComments(Number(selectedTask.id));
+
+        if (uploadErrors.length > 0) {
+          setFailedTaskAttachmentErrors((prev) => ({
+            ...prev,
+            [selectedTask.id]: uploadErrors.join("; "),
+          }));
+          toast({
+            title: "Partial Upload Failure",
+            description: `${uploadedCount} uploaded, ${uploadErrors.length} failed: ${uploadErrors[0]}`,
+            variant: "destructive",
+          });
+        } else {
+          setFailedTaskAttachmentErrors((prev) => {
+            if (!prev[selectedTask.id]) return prev;
+            const next = { ...prev };
+            delete next[selectedTask.id];
+            return next;
+          });
+          toast({
+            title: "Attachments Uploaded",
+            description: `Uploaded ${uploadedCount} image${uploadedCount === 1 ? "" : "s"} successfully.`,
+          });
+        }
+      } finally {
+        setIsUploadingTaskImages(false);
+      }
+    },
+    [selectedTask, syncTaskComments, toast],
+  );
+
+  const handleDownloadTaskAttachment = useCallback(
+    async (image: TaskAttachmentItem) => {
+      setDownloadingAttachmentId(image.id);
+      try {
+        await downloadTaskAttachment(image);
+      } catch (err: unknown) {
+        toast({
+          title: "Download Failed",
+          description:
+            err instanceof Error && err.message
+              ? err.message
+              : "Unable to download the original image file.",
+          variant: "destructive",
+        });
+      } finally {
+        setDownloadingAttachmentId((prev) => (prev === image.id ? null : prev));
+      }
+    },
+    [toast],
+  );
+
+  const handleDeleteTaskAttachment = useCallback(
+    async (image: TaskAttachmentItem) => {
+      if (!selectedTask || !image.commentId) return;
+      setDeletingAttachmentId(image.id);
+      try {
+        await apiService.deleteTaskComment(Number(selectedTask.id), image.commentId);
+        setTaskComments((prev) => prev.filter((c) => c.id !== image.commentId));
+        setPreviewTaskImage((prev) => (prev?.id === image.id ? null : prev));
+        toast({
+          title: "Attachment Removed",
+          description: `"${image.name}" was deleted.`,
+        });
+      } catch (err: unknown) {
+        toast({
+          title: "Delete Failed",
+          description:
+            err instanceof Error && err.message
+              ? err.message
+              : "You do not have permission to delete this attachment.",
+          variant: "destructive",
+        });
+      } finally {
+        setDeletingAttachmentId((prev) => (prev === image.id ? null : prev));
+      }
+    },
+    [selectedTask, toast],
+  );
 
   const handlePostComment = useCallback(async () => {
     if ((!newComment.trim() && attachedFiles.length === 0) || !selectedTask)
@@ -2974,20 +3334,22 @@ const TaskManagement: React.FC = () => {
       return () => clearInterval(commentPollInterval);
     } else {
       setTaskComments([]);
+      setTaskAttachmentsError(null);
       setNewComment("");
     }
   }, [selectedTask, loadTaskComments, syncTaskComments]);
 
-  // Auto-scroll to bottom when comments change
+  // Auto-scroll to bottom when discussion comments change
   useEffect(() => {
-    if (taskComments.length > 0) {
+    if (discussionComments.length > 0) {
       setTimeout(() => {
         commentsEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 100);
     }
-  }, [taskComments]);
+  }, [discussionComments.length]);
 
   const resetEditState = useCallback(() => {
+    editAttachmentRequestRef.current += 1;
     setIsEditDialogOpen(false);
     setEditingTask(null);
     setEditTaskForm({
@@ -2999,22 +3361,85 @@ const TaskManagement: React.FC = () => {
       priority: "medium",
       projectId: "",
     });
+    setEditNewImages((prev) => {
+      revokeTaskImages(prev);
+      return [];
+    });
+    setEditExistingAttachments([]);
+    setEditPendingDeleteIds([]);
+    setEditAttachmentError(null);
+    setEditUploadProgress(null);
+    setIsLoadingEditAttachments(false);
+    setConfirmDeleteEditAttachment(null);
+    setPreviewTaskImage((prevPreview) => {
+      if (!prevPreview) return null;
+      const isEditPreview = editNewImagesRef.current.some(
+        (img) => img.id === prevPreview.id,
+      );
+      return isEditPreview ? null : prevPreview;
+    });
     setIsUpdatingTask(false);
+    updateTaskInFlightRef.current = false;
   }, []);
 
-  const handleEditClick = useCallback((task: TaskWithPassMeta) => {
-    setEditingTask(task);
-    setEditTaskForm({
-      title: task.title,
-      description: task.description,
-      assignedTo: task.assignedTo[0] || "",
-      startDate: formatDateForInput(task.startDate),
-      deadline: formatDateForInput(task.deadline),
-      priority: task.priority || "medium",
-      projectId: task.projectId ? String(task.projectId) : "",
-    });
-    setIsEditDialogOpen(true);
-  }, []);
+  const loadEditTaskAttachments = useCallback(
+    async (task: TaskWithPassMeta) => {
+      const reqId = ++editAttachmentRequestRef.current;
+      setIsLoadingEditAttachments(true);
+      setEditAttachmentError(null);
+      try {
+        const data = await apiService.getTaskComments(Number(task.id));
+        if (editAttachmentRequestRef.current !== reqId) return;
+        const records = Array.isArray(data)
+          ? (data as Array<Record<string, unknown>>)
+          : [];
+        setEditExistingAttachments(
+          buildTaskAttachmentsFromRecords(task, records, user?.id, user?.role),
+        );
+      } catch (err: unknown) {
+        if (editAttachmentRequestRef.current !== reqId) return;
+        const errMsg = err instanceof Error ? err.message : "";
+        if (/403|unauthorized|forbidden|access/i.test(errMsg)) {
+          setEditAttachmentError("You do not have permission to load attachments for this task.");
+        } else {
+          setEditAttachmentError("Unable to load existing attachments for this task.");
+        }
+        setEditExistingAttachments([]);
+      } finally {
+        if (editAttachmentRequestRef.current === reqId) {
+          setIsLoadingEditAttachments(false);
+        }
+      }
+    },
+    [user?.id, user?.role],
+  );
+
+  const handleEditClick = useCallback(
+    (task: TaskWithPassMeta) => {
+      setEditingTask(task);
+      setEditTaskForm({
+        title: task.title,
+        description: task.description,
+        assignedTo: task.assignedTo[0] || "",
+        startDate: formatDateForInput(task.startDate),
+        deadline: formatDateForInput(task.deadline),
+        priority: task.priority || "medium",
+        projectId: task.projectId ? String(task.projectId) : "",
+      });
+      setEditNewImages((prev) => {
+        revokeTaskImages(prev);
+        return [];
+      });
+      setEditExistingAttachments([]);
+      setEditPendingDeleteIds([]);
+      setEditAttachmentError(null);
+      setEditUploadProgress(null);
+      setConfirmDeleteEditAttachment(null);
+      setIsEditDialogOpen(true);
+      void loadEditTaskAttachments(task);
+    },
+    [loadEditTaskAttachments],
+  );
 
   const handleReassignClick = useCallback((task: TaskWithPassMeta) => {
     setReassignTask(task);
@@ -3318,7 +3743,10 @@ const TaskManagement: React.FC = () => {
         : (editingTask.projectId ? Number(editingTask.projectId) : null),
     };
 
+    if (updateTaskInFlightRef.current) return;
+    updateTaskInFlightRef.current = true;
     setIsUpdatingTask(true);
+    setEditAttachmentError(null);
     try {
       const updatedTask: BackendTask = await apiService.updateTask(editingTask.id, payload);
       const converted = mapBackendTaskToFrontend(updatedTask);
@@ -3361,11 +3789,114 @@ const TaskManagement: React.FC = () => {
         return p;
       }));
 
+      // Process pending attachment uploads & deletions against existing Task ID
+      const pendingUploads = [...editNewImagesRef.current];
+      const pendingDeletes = editExistingAttachments.filter(
+        (att) => editPendingDeleteIds.includes(att.id) && Boolean(att.commentId),
+      );
+      const totalOps = pendingUploads.length + pendingDeletes.length;
+      let completedOps = 0;
+      const failedUploadNames: string[] = [];
+      const failedDeleteNames: string[] = [];
+      let uploadedCount = 0;
+      let deletedCount = 0;
+
+      if (totalOps > 0) {
+        setEditUploadProgress({
+          completed: 0,
+          total: totalOps,
+          phaseLabel:
+            pendingUploads.length > 0
+              ? 'Uploading new attachments...'
+              : 'Removing deleted attachments...',
+        });
+
+        for (const img of pendingUploads) {
+          try {
+            await apiService.addTaskComment(
+              Number(converted.id),
+              TASK_ATTACHMENT_MARKER,
+              img.file,
+            );
+            uploadedCount += 1;
+            // Remove immediately on success so retrying never duplicates uploaded files
+            if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+            setEditNewImages((prev) => prev.filter((item) => item.id !== img.id));
+          } catch {
+            failedUploadNames.push(img.name);
+          } finally {
+            completedOps += 1;
+            setEditUploadProgress({
+              completed: completedOps,
+              total: totalOps,
+              phaseLabel:
+                completedOps < totalOps && pendingDeletes.length > 0
+                  ? 'Updating task attachments...'
+                  : 'Finalizing attachments...',
+            });
+          }
+        }
+
+        for (const att of pendingDeletes) {
+          if (!att.commentId) continue;
+          try {
+            await apiService.deleteTaskComment(Number(converted.id), att.commentId);
+            deletedCount += 1;
+            setEditPendingDeleteIds((prev) => prev.filter((id) => id !== att.id));
+            setEditExistingAttachments((prev) => prev.filter((item) => item.id !== att.id));
+          } catch {
+            failedDeleteNames.push(att.name);
+          } finally {
+            completedOps += 1;
+            setEditUploadProgress({
+              completed: completedOps,
+              total: totalOps,
+              phaseLabel: 'Removing deleted attachments...',
+            });
+          }
+        }
+      }
+
+      // Refresh attachment & comment state for Details view and Edit view
+      if (selectedTask && selectedTask.id === converted.id) {
+        await syncTaskComments(Number(converted.id));
+      }
+
       await fetchAndStoreHistory(converted.id);
+
+      const hasAttachmentFailures =
+        failedUploadNames.length > 0 || failedDeleteNames.length > 0;
+
+      if (hasAttachmentFailures) {
+        // Reload fresh server attachments so retried state matches backend accurately
+        await loadEditTaskAttachments(converted);
+        const failureParts: string[] = [];
+        if (failedUploadNames.length > 0) {
+          failureParts.push(`Failed to upload: ${failedUploadNames.join(", ")}`);
+        }
+        if (failedDeleteNames.length > 0) {
+          failureParts.push(`Failed to delete: ${failedDeleteNames.join(", ")}`);
+        }
+        const combinedError = `${failureParts.join(". ")}. Click Save Changes to retry failed items.`;
+        setEditAttachmentError(combinedError);
+        toast({
+          title: "Task Updated With Attachment Errors",
+          description: combinedError,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const attachmentSummaryParts: string[] = [];
+      if (uploadedCount > 0) attachmentSummaryParts.push(`${uploadedCount} image(s) uploaded`);
+      if (deletedCount > 0) attachmentSummaryParts.push(`${deletedCount} removed`);
 
       toast({
         title: "Task updated",
-        description: `Task "${converted.title}" has been updated successfully.`,
+        description:
+          attachmentSummaryParts.length > 0
+            ? `Task "${converted.title}" updated (${attachmentSummaryParts.join(", ")}).`
+            : `Task "${converted.title}" has been updated successfully.`,
       });
 
       resetEditState();
@@ -3381,18 +3912,27 @@ const TaskManagement: React.FC = () => {
         variant: "destructive",
       });
     } finally {
+      setEditUploadProgress(null);
       setIsUpdatingTask(false);
+      updateTaskInFlightRef.current = false;
     }
   }, [
     authToken,
-    authorizedHeaders,
+    editExistingAttachments,
+    editPendingDeleteIds,
+    editTaskForm.assignedTo,
     editTaskForm.deadline,
     editTaskForm.description,
-    editTaskForm.assignedTo,
+    editTaskForm.priority,
+    editTaskForm.projectId,
+    editTaskForm.startDate,
     editTaskForm.title,
     editingTask,
     fetchAndStoreHistory,
+    loadEditTaskAttachments,
     resetEditState,
+    selectedTask,
+    syncTaskComments,
     toast,
   ]);
 
@@ -4538,12 +5078,12 @@ const TaskManagement: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Attachments / Upload Images (Frontend Memory Only) */}
+                    {/* Attachments / Upload Images */}
                     <TaskImageUploadSection
                       images={createTaskImages}
                       onAddFiles={handleAddCreateTaskImages}
                       onRemoveImage={handleRemoveCreateTaskImage}
-                      onPreviewImage={setPreviewTaskImage}
+                      onPreviewImage={(img) => setPreviewTaskImage(toTaskAttachmentItem(img))}
                       errorMessage={createTaskImageError}
                     />
 
@@ -6051,8 +6591,55 @@ const TaskManagement: React.FC = () => {
                 )}
               </CardContent>
             </Card>
-            <TaskImagePreviewDialog
+            <Dialog
+        open={Boolean(confirmDeleteEditAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteEditAttachment(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Mark Image for Deletion?
+            </DialogTitle>
+            <DialogDescription>
+              &ldquo;{confirmDeleteEditAttachment?.name}&rdquo; will be deleted from this task when you click Save Changes. You can undo this change before saving.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmDeleteEditAttachment(null)}
+            >
+              Keep Image
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (confirmDeleteEditAttachment) {
+                  const targetId = confirmDeleteEditAttachment.id;
+                  setEditPendingDeleteIds((prev) =>
+                    prev.includes(targetId) ? prev : [...prev, targetId],
+                  );
+                }
+                setConfirmDeleteEditAttachment(null);
+              }}
+            >
+              Mark for Deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <TaskImagePreviewDialog
         image={previewTaskImage}
+        isDownloading={Boolean(
+          previewTaskImage && downloadingAttachmentId === previewTaskImage.id,
+        )}
+        onDownload={handleDownloadTaskAttachment}
         onClose={() => setPreviewTaskImage(null)}
       />
     </div >
@@ -6189,7 +6776,9 @@ const TaskManagement: React.FC = () => {
         open={isEditDialogOpen}
         onOpenChange={(open) => {
           if (!open) {
-            resetEditState();
+            if (!isUpdatingTask) {
+              resetEditState();
+            }
           } else {
             setIsEditDialogOpen(true);
           }
@@ -6408,12 +6997,39 @@ const TaskManagement: React.FC = () => {
                   </Select>
                 </div>
               )}
+
+              <div className="min-w-0 sm:col-span-2 pt-1">
+                <TaskImageUploadSection
+                  inputId="edit-task-image-upload"
+                  title="Image Attachments"
+                  hintText="Supports JPG, JPEG, PNG, WEBP (max 5 MB per image · uploaded when you save changes)"
+                  showUploadButton
+                  disabled={isUpdatingTask}
+                  images={editNewImages}
+                  existingImages={editExistingAttachments}
+                  isLoadingExisting={isLoadingEditAttachments}
+                  pendingDeleteIds={editPendingDeleteIds}
+                  downloadingImageId={downloadingAttachmentId}
+                  uploadProgress={editUploadProgress}
+                  errorMessage={editAttachmentError}
+                  onAddFiles={handleAddEditTaskNewImages}
+                  onRemoveImage={handleRemoveEditTaskNewImage}
+                  onPreviewImage={(img) => setPreviewTaskImage(toTaskAttachmentItem(img))}
+                  onPreviewExisting={setPreviewTaskImage}
+                  onDownloadExisting={handleDownloadTaskAttachment}
+                  onRequestDeleteExisting={(img) => setConfirmDeleteEditAttachment(img)}
+                  onUndoDeleteExisting={(imgId) =>
+                    setEditPendingDeleteIds((prev) => prev.filter((id) => id !== imgId))
+                  }
+                />
+              </div>
             </div>
           </div>
 
           <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
             <Button
               variant="outline"
+              disabled={isUpdatingTask}
               onClick={resetEditState}
               className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
             >
@@ -6424,7 +7040,14 @@ const TaskManagement: React.FC = () => {
               disabled={isUpdatingTask}
               className="h-10 px-6 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {isUpdatingTask ? "Updating..." : "Save Changes"}
+              {isUpdatingTask ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Saving Changes...
+                </>
+              ) : (
+                "Save Changes"
+              )}
             </Button>
           </div>
         </DialogContent>
@@ -6851,8 +7474,20 @@ const TaskManagement: React.FC = () => {
                     </div>
 
                     <TaskDetailsImagesSection
-                      images={sessionTaskAttachments[selectedTask.id] || []}
+                      images={selectedTaskAttachments}
+                      isLoading={isLoadingComments}
+                      isUploading={isUploadingTaskImages}
+                      errorMessage={
+                        failedTaskAttachmentErrors[selectedTask.id] ||
+                        taskAttachmentsError
+                      }
+                      canUpload={canUploadSelectedTaskImages}
+                      deletingImageId={deletingAttachmentId}
+                      downloadingImageId={downloadingAttachmentId}
+                      onAddFiles={handleUploadSelectedTaskImages}
                       onPreviewImage={setPreviewTaskImage}
+                      onDownloadImage={handleDownloadTaskAttachment}
+                      onDeleteImage={handleDeleteTaskAttachment}
                     />
 
                     {selectedTask.tags && selectedTask.tags.length > 0 && (
@@ -7159,7 +7794,7 @@ const TaskManagement: React.FC = () => {
                           Loading comments...
                         </p>
                       </div>
-                    ) : taskComments.length === 0 ? (
+                    ) : discussionComments.length === 0 ? (
                       <div className="text-center py-16">
                         <div className="h-20 w-20 rounded-full bg-gradient-to-br from-violet-100 to-purple-100 dark:from-violet-900 dark:to-purple-900 flex items-center justify-center mx-auto mb-4">
                           <MessageSquare className="h-10 w-10 text-violet-600 dark:text-violet-400" />
@@ -7173,7 +7808,7 @@ const TaskManagement: React.FC = () => {
                       </div>
                     ) : (
                       <>
-                        {taskComments.map((comment, index) => {
+                        {discussionComments.map((comment, index) => {
                           const isOwnComment = comment.user_id === user?.id;
                           const commentUser = employeesById.get(
                             String(comment.user_id),
@@ -7197,7 +7832,7 @@ const TaskManagement: React.FC = () => {
 
                           // Check if we need to show date separator (different from previous comment's date)
                           const previousComment =
-                            index > 0 ? taskComments[index - 1] : null;
+                            index > 0 ? discussionComments[index - 1] : null;
                           const previousDateSeparator = previousComment
                             ? getDateSeparator(previousComment.created_at)
                             : null;
@@ -7276,7 +7911,7 @@ const TaskManagement: React.FC = () => {
                                     {/* File Attachment */}
                                     {comment.file_url && (
                                       <a
-                                        href={`${API_BASE_URL}${comment.file_url}`}
+                                        href={apiService.resolveFileUrl(comment.file_url)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         download={comment.file_name}
@@ -7290,7 +7925,7 @@ const TaskManagement: React.FC = () => {
                                         ) ? (
                                           <div className="flex flex-col gap-1 max-w-full min-w-0">
                                             <img
-                                              src={`${API_BASE_URL}${comment.file_url}`}
+                                              src={apiService.resolveFileUrl(comment.file_url)}
                                               alt={
                                                 comment.file_name || "Attachment"
                                               }
@@ -7941,8 +8576,55 @@ const TaskManagement: React.FC = () => {
 
 
 
+      <Dialog
+        open={Boolean(confirmDeleteEditAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteEditAttachment(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Mark Image for Deletion?
+            </DialogTitle>
+            <DialogDescription>
+              &ldquo;{confirmDeleteEditAttachment?.name}&rdquo; will be deleted from this task when you click Save Changes. You can undo this change before saving.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmDeleteEditAttachment(null)}
+            >
+              Keep Image
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (confirmDeleteEditAttachment) {
+                  const targetId = confirmDeleteEditAttachment.id;
+                  setEditPendingDeleteIds((prev) =>
+                    prev.includes(targetId) ? prev : [...prev, targetId],
+                  );
+                }
+                setConfirmDeleteEditAttachment(null);
+              }}
+            >
+              Mark for Deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <TaskImagePreviewDialog
         image={previewTaskImage}
+        isDownloading={Boolean(
+          previewTaskImage && downloadingAttachmentId === previewTaskImage.id,
+        )}
+        onDownload={handleDownloadTaskAttachment}
         onClose={() => setPreviewTaskImage(null)}
       />
     </div >

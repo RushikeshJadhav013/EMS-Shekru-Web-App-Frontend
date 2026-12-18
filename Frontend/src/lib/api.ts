@@ -1911,6 +1911,65 @@ class ApiService {
     });
   }
 
+  /**
+   * Resolves a backend-returned file path (e.g. `/uploads/...`, `uploads/...`, or `https://...`)
+   * without double-prefixing `/api` when Vite dev proxy is active.
+   */
+  resolveFileUrl(rawUrl: string): string {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed) return "";
+    if (/^(https?:|blob:|data:)/i.test(trimmed)) {
+      return trimmed;
+    }
+    const base = this.baseURL.replace(/\/+$/, "");
+    const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    if (base.endsWith("/api") && (normalizedPath === "/api" || normalizedPath.startsWith("/api/"))) {
+      return normalizedPath;
+    }
+    return `${base}${normalizedPath}`;
+  }
+
+  /**
+   * Fetches a persisted task attachment binary via the backend/storage URL,
+   * attaching auth & tenant headers for Staffly backend URLs and rejecting
+   * missing/unauthorized/HTML/JSON error payloads cleanly.
+   */
+  async fetchTaskAttachmentBlob(rawUrl: string, signal?: AbortSignal): Promise<Blob> {
+    const resolvedUrl = this.resolveFileUrl(rawUrl);
+    if (!resolvedUrl || resolvedUrl.startsWith("blob:")) {
+      throw new Error("This attachment has no persisted server URL. Please ask the task creator to re-upload the image.");
+    }
+
+    const normalizedBase = this.baseURL.replace(/\/+$/, "");
+    const isInternalBackend =
+      !rawUrl.trim().match(/^https?:/i) ||
+      (normalizedBase.startsWith("http") && resolvedUrl.startsWith(normalizedBase));
+
+    const headers: Record<string, string> = isInternalBackend ? this.getAuthHeader() : {};
+    const response = await fetch(resolvedUrl, { headers, signal });
+
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("You are not authorized to access this task attachment.");
+    }
+    if (response.status === 404) {
+      throw new Error("Attachment file is no longer available on the server. Ask the task creator to re-upload it.");
+    }
+    if (!response.ok) {
+      throw new Error(`Failed to load attachment (HTTP ${response.status}).`);
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("application/json") || contentType.includes("text/html")) {
+      throw new Error("Server returned an unexpected response instead of an image file.");
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error("Attachment file is empty.");
+    }
+    return blob;
+  }
+
   // Work From Home (WFH) APIs
   async submitWFHRequest(wfhData: {
     start_date: string;
