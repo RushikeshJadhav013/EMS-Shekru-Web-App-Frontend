@@ -29,8 +29,7 @@ import {
   Home,
   Video
 } from 'lucide-react';
-import { format } from 'date-fns';
-import { formatIST } from '@/utils/timezone';
+import { formatBackendDateIST, parseBackendTimestampMs } from '@/utils/timezone';
 
 // Note: Using Notification interface from NotificationContext
 
@@ -52,7 +51,8 @@ export default function Inbox() {
       if (filter === 'unread') return matchesSearch && !n.read;
       if (filter === 'important') return matchesSearch && (n.type === 'warning' || n.type === 'task');
       return matchesSearch;
-    });
+    })
+    .sort((a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt));
 
   const handleMarkAsRead = async (id: string) => {
     await markAsRead(id);
@@ -185,7 +185,7 @@ export default function Inbox() {
                         {notification.message}
                       </p>
                       <div className="flex items-center justify-between text-[10px] text-muted-foreground uppercase font-bold">
-                        <span>{formatIST(notification.createdAt, 'MMM dd, HH:mm')}</span>
+                        <span>{formatBackendDateIST(notification.createdAt, 'MMM dd, HH:mm', 'N/A')}</span>
                         {notification.actionUrl && (
                           <span className="text-blue-600 flex items-center gap-1 group-hover:translate-x-1 transition-transform">
                             View <ChevronRight className="h-3 w-3" />
@@ -212,7 +212,7 @@ export default function Inbox() {
                         {selectedNotification.type}
                       </Badge>
                       <span className="text-xs text-muted-foreground font-medium">
-                        {formatIST(selectedNotification.createdAt, 'MMMM dd, yyyy HH:mm')}
+                        {formatBackendDateIST(selectedNotification.createdAt, 'MMMM dd, yyyy HH:mm', 'N/A')}
                       </span>
                     </div>
                     <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">

@@ -35,6 +35,8 @@ import {
   ExpenseDocumentResponse,
   REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
   validateExpenseDocumentFile,
+  validateExpenseAmount,
+  mapExpenseApiValidationError,
 } from '@/services/expensesService';
 
 // Local storage key shared with Admin Expense management module
@@ -232,9 +234,9 @@ export default function AddExpensePage() {
       errors.description = 'Description must be at least 5 characters.';
     }
 
-    const numAmount = parseFloat(amount);
-    if (!amount || isNaN(numAmount) || numAmount <= 0) {
-      errors.amount = 'Please enter a valid positive amount (₹).';
+    const amountCheck = validateExpenseAmount(amount);
+    if (!amountCheck.valid) {
+      errors.amount = amountCheck.error || 'Please enter a valid positive amount (₹).';
     }
 
     if (!costCenter) {
@@ -378,9 +380,23 @@ export default function AddExpensePage() {
         resolvedVendorId = vendorsList[0].vendor_id;
       }
 
+      if (!resolvedVendorId) {
+        const refreshedVendors = await expensesService.getVendors();
+        if (refreshedVendors.length > 0) {
+          setVendorsList(refreshedVendors);
+          resolvedVendorId = refreshedVendors[0].vendor_id;
+        }
+      }
+
+      if (!resolvedVendorId) {
+        const vendorErrMsg = 'Please enter a vendor name so a vendor record can be linked.';
+        setFormErrors((prev) => ({ ...prev, vendorName: vendorErrMsg }));
+        throw new Error(vendorErrMsg);
+      }
+
       createdApiRecord = await expensesService.createExpense({
         category: selectedCategory,
-        sub_category: selectedSubCategory.trim() || 'General',
+        sub_category: selectedSubCategory.trim(),
         expense_date: isoExpenseDate,
         amount: parsedAmount,
         vendor_id: resolvedVendorId,
@@ -425,9 +441,13 @@ export default function AddExpensePage() {
     } catch (apiErr: any) {
       console.error('API createExpense failed:', apiErr);
       setIsSubmitting(false);
+      const { fieldErrors, summaryMessage } = mapExpenseApiValidationError(apiErr?.message);
+      if (Object.keys(fieldErrors).length > 0) {
+        setFormErrors((prev) => ({ ...prev, ...fieldErrors }));
+      }
       toast({
         title: 'Expense Submission Failed',
-        description: apiErr?.message || 'Unable to submit expense request. Please try again.',
+        description: summaryMessage,
         variant: 'destructive',
       });
       return;
@@ -705,7 +725,12 @@ export default function AddExpensePage() {
                       type="date"
                       max={localToday}
                       value={expenseDate}
-                      onChange={(e) => setExpenseDate(e.target.value)}
+                      onChange={(e) => {
+                        setExpenseDate(e.target.value);
+                        if (formErrors.expenseDate) {
+                          setFormErrors((prev) => ({ ...prev, expenseDate: '' }));
+                        }
+                      }}
                       className={`border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px] font-medium ${formErrors.expenseDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''
                         }`}
                     />
@@ -922,9 +947,17 @@ export default function AddExpensePage() {
                     list="vendors-datalist-page"
                     placeholder="e.g. Uber India, Amazon, Staples"
                     value={vendorName}
-                    onChange={(e) => setVendorName(e.target.value)}
-                    className="border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px]"
+                    onChange={(e) => {
+                      setVendorName(e.target.value);
+                      if (formErrors.vendorName) {
+                        setFormErrors((prev) => ({ ...prev, vendorName: '' }));
+                      }
+                    }}
+                    className={`border-2 border-black dark:border-slate-700 rounded-[12px] h-[46px] ${formErrors.vendorName ? 'border-rose-500 focus-visible:ring-rose-500' : ''}`}
                   />
+                  {formErrors.vendorName && (
+                    <p className="text-xs font-semibold text-rose-500">{formErrors.vendorName}</p>
+                  )}
                   <datalist id="vendors-datalist-page">
                     {vendorsList.map((v) => (
                       <option key={v.vendor_id} value={v.vendor_name} />

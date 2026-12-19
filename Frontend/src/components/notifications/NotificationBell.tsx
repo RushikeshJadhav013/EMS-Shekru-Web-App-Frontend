@@ -11,7 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Badge } from '@/components/ui/badge';
 import { useNotifications } from '@/contexts/NotificationContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatBackendDateIST } from '@/utils/timezone';
+import { formatBackendDateIST, parseBackendTimestampMs } from '@/utils/timezone';
 import TruncatedText from '@/components/ui/TruncatedText';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useNotificationSound } from '@/hooks/useNotificationSound';
@@ -63,7 +63,7 @@ export const NotificationBell: React.FC = () => {
 
   // Show all notifications - sorted by date (newest first)
   const allNotifications = [...notifications]
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    .sort((a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt));
 
   // Group notifications by type (maintaining sort order)
   const leaveNotifications = allNotifications.filter(n => n.type === 'leave');
@@ -223,12 +223,12 @@ export const NotificationBell: React.FC = () => {
                 {(() => {
                   try {
                     if (notification.createdAt) {
-                      return formatBackendDateIST(notification.createdAt, 'MMM dd, yyyy HH:mm');
+                      return formatBackendDateIST(notification.createdAt, 'MMM dd, yyyy HH:mm', 'N/A');
                     }
-                    return 'Just now';
+                    return 'N/A';
                   } catch (error) {
                     console.error('Error formatting notification time:', error);
-                    return 'Just now';
+                    return 'N/A';
                   }
                 })()}
               </p>

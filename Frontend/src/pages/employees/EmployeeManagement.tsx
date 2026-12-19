@@ -52,8 +52,16 @@ import { formatDateIST } from '@/utils/timezone';
 import { apiService, type EmployeeData } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 import { UserCheck, UserX, UserPlus } from 'lucide-react';
+import { DatePicker } from '@/components/ui/date-picker';
 
 type ShiftType = 'general' | 'morning' | 'afternoon' | 'night' | 'rotational';
+
+interface ManagerOption {
+  id: string;
+  name: string;
+  email?: string;
+  role?: string;
+}
 
 interface EmployeeRecord extends User {
   employeeId: string;
@@ -63,6 +71,7 @@ interface EmployeeRecord extends User {
   employeeType?: 'contract' | 'permanent';
   countryCode?: string;
   alternatePhone?: string;
+  managerId?: string;
   panCard?: string;
   aadharCard?: string;
   shift?: ShiftType;
@@ -201,6 +210,14 @@ const formatDisplayDate = (raw: unknown): string => {
   const localDate = new Date(year, month - 1, day);
   if (isNaN(localDate.getTime())) return '-';
   return format(localDate, 'dd MMM yyyy');
+};
+
+const parseLocalDate = (raw?: string): Date | undefined => {
+  const normalized = normalizeDateForInput(raw);
+  if (!normalized) return undefined;
+  const [year, month, day] = normalized.split('-').map(Number);
+  const localDate = new Date(year, month - 1, day);
+  return isNaN(localDate.getTime()) ? undefined : localDate;
 };
 
 const getEmployeeInitials = (name?: unknown): string => {
@@ -678,6 +695,7 @@ export default function EmployeeManagement() {
     gender: undefined,
     employeeType: undefined,
     countryCode: '+91',
+    managerId: '',
     panCard: '',
     aadharCard: '',
     shift: undefined,
@@ -711,14 +729,20 @@ export default function EmployeeManagement() {
   const [isExporting, setIsExporting] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
+  const [managers, setManagers] = useState<ManagerOption[]>([]);
+  const [isManagersLoading, setIsManagersLoading] = useState(false);
+  const [managerLoadError, setManagerLoadError] = useState<string | null>(null);
+  const [profilePhotoError, setProfilePhotoError] = useState<string>('');
   const [nameError, setNameError] = useState<string>('');
   const [employeeIdError, setEmployeeIdError] = useState<string>('');
   const [roleError, setRoleError] = useState<string>('');
   const [departmentError, setDepartmentError] = useState<string>('');
+  const [managerIdError, setManagerIdError] = useState<string>('');
   const [phoneError, setPhoneError] = useState<string>('');
   const [alternatePhoneError, setAlternatePhoneError] = useState<string>('');
   const [emailError, setEmailError] = useState<string>('');
   const [joiningDateError, setJoiningDateError] = useState<string>('');
+  const [resignationDateError, setResignationDateError] = useState<string>('');
   const [genderError, setGenderError] = useState<string>('');
   const [designationError, setDesignationError] = useState<string>('');
   const [shiftError, setShiftError] = useState<string>('');
@@ -1002,6 +1026,69 @@ export default function EmployeeManagement() {
     }
   };
 
+  const loadManagers = async () => {
+    setIsManagersLoading(true);
+    setManagerLoadError(null);
+    try {
+      let managerSource: any[] | null = null;
+      try {
+        const res = await apiService.getBranchManagers();
+        if (Array.isArray(res)) {
+          managerSource = res;
+        } else if (res && typeof res === 'object') {
+          const payload = res as Record<string, unknown>;
+          if (Array.isArray(payload.managers)) {
+            managerSource = payload.managers;
+          } else if (Array.isArray(payload.data)) {
+            managerSource = payload.data;
+          }
+        }
+      } catch {
+        // Fall back to active employees directory when dedicated managers endpoint fails
+      }
+
+      if (!Array.isArray(managerSource) || managerSource.length === 0) {
+        const empRes = await apiService.getEmployees({ is_active: 'true' });
+        const empList = Array.isArray(empRes) ? empRes : [];
+        const roleMatches = empList.filter((entry: any) => {
+          const roleKey = String(entry?.role ?? '').replace(/[\s_]+/g, '').toLowerCase();
+          return ['manager', 'admin', 'hr', 'teamlead'].includes(roleKey);
+        });
+        managerSource = roleMatches.length > 0 ? roleMatches : empList;
+      }
+
+      const seenIds = new Set<string>();
+      const normalizedManagers: ManagerOption[] = (managerSource || [])
+        .map((entry: any) => {
+          const idCandidate = entry?.user_id ?? entry?.userId ?? entry?.id;
+          const numericId = Number(idCandidate);
+          const name = normalizeStringField(entry?.name ?? entry?.full_name ?? '').trim();
+          return {
+            id: Number.isInteger(numericId) && numericId > 0 ? String(numericId) : '',
+            name,
+            email: normalizeStringField(entry?.email ?? entry?.work_email ?? '').trim() || undefined,
+            role: normalizeStringField(entry?.role ?? '').trim() || undefined,
+          };
+        })
+        .filter((mgr: ManagerOption) => {
+          if (!mgr.id || !mgr.name || seenIds.has(mgr.id)) return false;
+          seenIds.add(mgr.id);
+          return true;
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (normalizedManagers.length === 0) {
+        setManagerLoadError('No active managers available.');
+      }
+      setManagers(normalizedManagers);
+    } catch (error) {
+      console.error('Failed to load managers:', error);
+      setManagerLoadError(error instanceof Error ? error.message : 'Failed to load managers');
+    } finally {
+      setIsManagersLoading(false);
+    }
+  };
+
   // Initial load of departments and stats
   useEffect(() => {
     const fetchDepartments = async () => {
@@ -1044,6 +1131,7 @@ export default function EmployeeManagement() {
 
     fetchDepartments();
     fetchStats();
+    void loadManagers();
   }, []);
 
   // Fetch employees when filters change
@@ -1244,10 +1332,11 @@ export default function EmployeeManagement() {
     alternatePhone: string,
     primaryPhoneDigits: string,
     countryCode: string,
+    isRequired = false,
   ): string => {
     const digits = (alternatePhone || '').replace(/[^0-9]/g, '');
     if (!digits) {
-      return '';
+      return isRequired ? 'Alternate phone number is required' : '';
     }
 
     if (countryCode === '+91') {
@@ -1449,6 +1538,7 @@ export default function EmployeeManagement() {
     const file = e.target.files?.[0];
     if (file) {
       setImageFile(file);
+      setProfilePhotoError('');
       const reader = new FileReader();
       reader.onloadend = () => {
         setImagePreview(reader.result as string);
@@ -1504,6 +1594,9 @@ export default function EmployeeManagement() {
       allEmployees.length > 0 ? knownEmployees : await loadAllEmployeesForValidation();
 
     // Run field validations so inline required messages display together on submit
+    const profilePhotoValidationError = imageFile ? '' : 'Profile photo is required';
+    setProfilePhotoError(profilePhotoValidationError);
+
     const employeeIdValidation = validateEmployeeId(formData.employeeId || '', false, employeeDirectory);
     const employeeIdValidationError = employeeIdValidation.valid ? '' : employeeIdValidation.message;
     setEmployeeIdError(employeeIdValidationError);
@@ -1527,11 +1620,22 @@ export default function EmployeeManagement() {
           : (formData.department?.trim() ? '' : 'Department is required');
     setDepartmentError(departmentValidationError);
 
+    const parsedManagerId = formData.managerId ? Number(formData.managerId) : NaN;
+    const managerIdValidationError =
+      formData.managerId && Number.isInteger(parsedManagerId) && parsedManagerId > 0
+        ? ''
+        : 'Manager is required';
+    setManagerIdError(managerIdValidationError);
+
     const designationValidationError = getDesignationValidationError(formData.designation || '');
     setDesignationError(designationValidationError);
 
     const joiningDateValidationError = getJoiningDateValidationError(formData.joiningDate || '');
     setJoiningDateError(joiningDateValidationError);
+
+    const normalizedResignationDate = normalizeDateForInput(formData.resignationDate);
+    const resignationDateValidationError = normalizedResignationDate ? '' : 'Resignation date is required';
+    setResignationDateError(resignationDateValidationError);
 
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
@@ -1542,6 +1646,7 @@ export default function EmployeeManagement() {
       alternatePhoneDigits,
       phoneDigits,
       formData.countryCode || '+91',
+      true,
     );
     setAlternatePhoneError(alternatePhoneValidationError);
 
@@ -1589,6 +1694,7 @@ export default function EmployeeManagement() {
     setEmployeeTypeError(employeeTypeValidationError);
 
     const orderedValidationErrors: Array<{ focusId: string; scrollId?: string; message: string }> = [
+      { focusId: 'create-photo-container', message: profilePhotoValidationError },
       { focusId: 'create-employeeId', message: employeeIdValidationError },
       { focusId: 'create-name', message: nameValidationError },
       { focusId: 'create-email', message: emailValidationError },
@@ -1597,8 +1703,10 @@ export default function EmployeeManagement() {
         focusId: formData.role === 'manager' ? 'create-assigned-departments' : 'create-department',
         message: departmentValidationError,
       },
+      { focusId: 'create-managerId', message: managerIdValidationError },
       { focusId: 'create-designation', message: designationValidationError },
       { focusId: 'create-joiningDate', message: joiningDateValidationError },
+      { focusId: 'create-resignationDate', message: resignationDateValidationError },
       { focusId: 'create-phone', message: phoneValidationError },
       { focusId: 'create-alternatePhone', message: alternatePhoneValidationError },
       { focusId: 'create-houseNo', message: nextAddressErrors.houseNo },
@@ -1653,15 +1761,16 @@ export default function EmployeeManagement() {
         department: departmentValue,
         designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
-        alternate_phone: formattedAlternatePhone || undefined,
+        alternate_phone: formattedAlternatePhone,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
-        resignation_date: formData.resignationDate || null,
+        resignation_date: `${normalizedResignationDate}T00:00:00`,
         pan_card: normalizedPan,
         aadhar_card: formattedAadhar,
         shift_type: formData.shift,
         employee_type: formData.employeeType,
+        manager_id: parsedManagerId,
         company: formData.company,
         branches: formData.branches,
         company_id: formData.companyId,
@@ -2293,16 +2402,29 @@ export default function EmployeeManagement() {
 
     if (successCount > 0 && failedCount === 0) {
       toast({
-        title: 'Bulk Import Complete',
-        description: `${successCount} employees imported successfully.`,
+        title: 'Bulk Import Successful',
+        description: `${successCount} employee${successCount === 1 ? '' : 's'} imported successfully.`,
+        variant: 'success',
       });
       resetBulkUploadState();
       setIsBulkUploadOpen(false);
+    } else if (successCount > 0 && failedCount > 0) {
+      toast({
+        title: 'Bulk Import Partial Success',
+        description: `${successCount} succeeded, ${failedCount} failed. See details below.`,
+        variant: 'warning',
+      });
+    } else if (successCount === 0 && failedCount > 0) {
+      toast({
+        title: 'Bulk Import Failed',
+        description: `${successCount} succeeded, ${failedCount} failed. See details below.`,
+        variant: 'destructive',
+      });
     } else {
       toast({
-        title: failedCount > 0 ? 'Bulk Import Partial Success' : 'Bulk Import Result',
-        description: `${successCount} succeeded, ${failedCount} failed. See details below.`,
-        variant: failedCount > 0 ? 'destructive' : 'default',
+        title: 'No Employees Imported',
+        description: `${successCount} succeeded, ${failedCount} failed. No employee records were imported.`,
+        variant: 'default',
       });
     }
   };
@@ -2440,14 +2562,17 @@ export default function EmployeeManagement() {
   };
 
   const clearValidationErrors = () => {
+    setProfilePhotoError('');
     setEmployeeIdError('');
     setNameError('');
     setRoleError('');
     setDepartmentError('');
+    setManagerIdError('');
     setPhoneError('');
     setAlternatePhoneError('');
     setEmailError('');
     setJoiningDateError('');
+    setResignationDateError('');
     setGenderError('');
     setDesignationError('');
     setShiftError('');
@@ -2508,6 +2633,30 @@ export default function EmployeeManagement() {
       return true;
     }
 
+    if (mode === 'create' && (lower.includes('alternate_phone') || lower.includes('alternate phone'))) {
+      setAlternatePhoneError(errorMessage);
+      focusFormField('create-alternatePhone');
+      return true;
+    }
+
+    if (mode === 'create' && (lower.includes('manager_id') || lower.includes('manager id') || lower.includes('manager'))) {
+      setManagerIdError(errorMessage);
+      focusFormField('create-managerId');
+      return true;
+    }
+
+    if (mode === 'create' && (lower.includes('resignation_date') || lower.includes('resignation date'))) {
+      setResignationDateError(errorMessage);
+      focusFormField('create-resignationDate');
+      return true;
+    }
+
+    if (mode === 'create' && (lower.includes('profile_photo') || lower.includes('profile photo'))) {
+      setProfilePhotoError(errorMessage);
+      focusFormField('create-photo-container');
+      return true;
+    }
+
     return false; // Return false if no specific validation error was handled
   };
 
@@ -2528,6 +2677,7 @@ export default function EmployeeManagement() {
       gender: undefined,
       employeeType: undefined,
       countryCode: '+91',
+      managerId: '',
       panCard: '',
       aadharCard: '',
       shift: undefined,
@@ -2555,6 +2705,9 @@ export default function EmployeeManagement() {
     resetForm();
     setIsCreateDialogOpen(true);
     void loadAllEmployeesForValidation();
+    if (managers.length === 0 && !isManagersLoading) {
+      void loadManagers();
+    }
   };
 
   const openEditDialog = async (employee: EmployeeRecord) => {
@@ -2917,24 +3070,24 @@ export default function EmployeeManagement() {
                             </Badge>
                           </div>
                         </div>
-                        <div className="max-h-64 overflow-y-auto">
-                          <Table>
-                            <TableHeader className="bg-gray-50 sticky top-0">
+                        <div className="max-h-72 overflow-y-auto overflow-x-auto">
+                          <Table className="w-full">
+                            <TableHeader className="bg-gray-50 sticky top-0 z-10">
                               <TableRow className="border-b border-gray-200 hover:bg-gray-50">
-                                <TableHead className="text-gray-700 font-semibold">#</TableHead>
-                                <TableHead className="text-gray-700 font-semibold">Employee ID</TableHead>
-                                <TableHead className="text-gray-700 font-semibold">Name</TableHead>
-                                <TableHead className="text-gray-700 font-semibold">Status</TableHead>
-                                <TableHead className="text-gray-700 font-semibold">Details</TableHead>
+                                <TableHead className="w-12 text-gray-700 font-semibold whitespace-nowrap">#</TableHead>
+                                <TableHead className="w-28 text-gray-700 font-semibold whitespace-nowrap">Employee ID</TableHead>
+                                <TableHead className="w-36 text-gray-700 font-semibold whitespace-nowrap">Name</TableHead>
+                                <TableHead className="w-28 text-gray-700 font-semibold whitespace-nowrap">Status</TableHead>
+                                <TableHead className="min-w-[260px] text-gray-700 font-semibold">Details</TableHead>
                               </TableRow>
                             </TableHeader>
                             <TableBody>
                               {bulkSummary.map((item) => (
                                 <TableRow key={`${item.row}-${item.employeeId}`} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
-                                  <TableCell className="text-gray-600 text-sm">{item.row}</TableCell>
-                                  <TableCell className="font-semibold text-gray-900">{item.employeeId}</TableCell>
-                                  <TableCell className="text-gray-700">{item.name || '-'}</TableCell>
-                                  <TableCell>
+                                  <TableCell className="text-gray-600 text-sm align-top whitespace-nowrap">{item.row}</TableCell>
+                                  <TableCell className="font-semibold text-gray-900 align-top whitespace-nowrap">{item.employeeId}</TableCell>
+                                  <TableCell className="text-gray-700 align-top whitespace-normal break-words">{item.name || '-'}</TableCell>
+                                  <TableCell className="align-top whitespace-nowrap">
                                     <Badge
                                       className={
                                         item.status === 'success'
@@ -2945,7 +3098,7 @@ export default function EmployeeManagement() {
                                       {item.status === 'success' ? '✓ Imported' : '✕ Failed'}
                                     </Badge>
                                   </TableCell>
-                                  <TableCell className="text-xs text-gray-600 max-w-xs truncate">
+                                  <TableCell className="text-xs text-gray-700 min-w-[260px] whitespace-normal break-words [overflow-wrap:anywhere] align-top leading-relaxed">
                                     {item.message || '-'}
                                   </TableCell>
                                 </TableRow>
@@ -3119,7 +3272,11 @@ export default function EmployeeManagement() {
                     </div>
                   </DialogHeader>
                   <div className="space-y-4 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 !px-6 !py-4" onKeyDown={handleKeyDown}>
-                    <div className="flex flex-col items-center gap-3">
+                    <div
+                      id="create-photo-container"
+                      tabIndex={-1}
+                      className="flex flex-col items-center gap-3 focus:outline-none"
+                    >
                       <div
                         className="relative w-28 h-28 cursor-pointer group"
                         onClick={() => createFileInputRef.current?.click()}
@@ -3139,13 +3296,24 @@ export default function EmployeeManagement() {
                                 e.stopPropagation();
                                 setImageFile(null);
                                 setImagePreview('');
+                                if (createFileInputRef.current) {
+                                  createFileInputRef.current.value = '';
+                                }
+                                setProfilePhotoError('Profile photo is required');
                               }}
                             >
                               <X className="h-4 w-4" />
                             </Button>
                           </>
                         ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-50 rounded-full border-4 border-dashed border-blue-300 hover:border-blue-500 hover:bg-blue-100 transition-all shadow-md group-hover:shadow-lg">
+                          <div
+                            className={cn(
+                              "w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-50 rounded-full border-4 border-dashed hover:bg-blue-100 transition-all shadow-md group-hover:shadow-lg",
+                              profilePhotoError
+                                ? "border-red-500 hover:border-red-600"
+                                : "border-blue-300 hover:border-blue-500"
+                            )}
+                          >
                             <Upload className="h-8 w-8 text-blue-500 mb-1" />
                             <span className="text-xs font-semibold text-blue-600">Add Photo</span>
                           </div>
@@ -3160,8 +3328,11 @@ export default function EmployeeManagement() {
                         />
                       </div>
                       <p className="text-sm text-center text-slate-600 dark:text-slate-400">
-                        Click to upload employee photo
+                        Click to upload employee photo <span className="text-red-500">*</span>
                       </p>
+                      {profilePhotoError && (
+                        <p className="text-red-500 text-sm text-center -mt-1">{profilePhotoError}</p>
+                      )}
                     </div>
                     <div>
                       <Label htmlFor="create-employeeId">Employee ID <span className="text-red-500">*</span> <span className="text-xs text-gray-500">(Uppercase & Numbers only)</span></Label>
@@ -3509,6 +3680,54 @@ export default function EmployeeManagement() {
                       </div>
                     )}
 
+                    {/* Reporting Manager Field - Mandatory */}
+                    <div>
+                      <Label htmlFor="create-managerId">
+                        Manager <span className="text-red-500">*</span>
+                      </Label>
+                      <Select
+                        value={formData.managerId || ''}
+                        onValueChange={(value) => {
+                          setFormData((prev) => ({ ...prev, managerId: value }));
+                          setManagerIdError('');
+                        }}
+                        disabled={isManagersLoading}
+                      >
+                        <SelectTrigger
+                          id="create-managerId"
+                          aria-invalid={Boolean(managerIdError)}
+                          className={cn(
+                            "mt-1 w-full min-w-0 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate",
+                            managerIdError && "border-red-500 focus:ring-red-500"
+                          )}
+                        >
+                          <SelectValue
+                            placeholder={
+                              isManagersLoading
+                                ? 'Loading managers...'
+                                : 'Select Manager'
+                            }
+                          />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {managers.length === 0 ? (
+                            <div className="px-2 py-2 text-sm text-muted-foreground">
+                              {managerLoadError || 'No managers available'}
+                            </div>
+                          ) : (
+                            managers.map((mgr) => (
+                              <SelectItem key={mgr.id} value={mgr.id}>
+                                {mgr.name}
+                              </SelectItem>
+                            ))
+                          )}
+                        </SelectContent>
+                      </Select>
+                      {managerIdError && (
+                        <p className="text-red-500 text-sm mt-1">{managerIdError}</p>
+                      )}
+                    </div>
+
                     {/* Designation Field - Mandatory */}
                     <div>
                       <Label htmlFor="create-designation">
@@ -3557,6 +3776,28 @@ export default function EmployeeManagement() {
                       )}
                     </div>
 
+                    <div id="create-resignationDate" tabIndex={-1} className="focus:outline-none">
+                      <Label>
+                        Resignation Date <span className="text-red-500">*</span>
+                      </Label>
+                      <DatePicker
+                        date={parseLocalDate(formData.resignationDate)}
+                        onDateChange={(selectedDate) => {
+                          const formatted = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : undefined;
+                          setFormData((prev) => ({ ...prev, resignationDate: formatted }));
+                          setResignationDateError(formatted ? '' : 'Resignation date is required');
+                        }}
+                        placeholder="Select resignation date"
+                        className={cn(
+                          "mt-1 h-10 rounded-md border border-input bg-background px-3 py-2 text-sm font-normal shadow-none hover:bg-accent/30",
+                          resignationDateError && "border-red-500 focus-visible:ring-red-500"
+                        )}
+                      />
+                      {resignationDateError && (
+                        <p className="text-red-500 text-sm mt-1">{resignationDateError}</p>
+                      )}
+                    </div>
+
                     <div>
                       <Label htmlFor="create-phone">Phone <span className="text-red-500">*</span></Label>
                       <Input
@@ -3573,6 +3814,7 @@ export default function EmployeeManagement() {
                                 formData.alternatePhone.replace(/[^0-9]/g, ''),
                                 primaryDigits,
                                 formData.countryCode || '+91',
+                                true,
                               ),
                             );
                           }
@@ -3588,7 +3830,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-alternatePhone">Alternate Phone Number</Label>
+                      <Label htmlFor="create-alternatePhone">Alternate Phone Number <span className="text-red-500">*</span></Label>
                       <Input
                         id="create-alternatePhone"
                         value={formData.alternatePhone || ''}
@@ -3601,6 +3843,7 @@ export default function EmployeeManagement() {
                               altPhone.replace(/[^0-9]/g, ''),
                               primaryDigits,
                               formData.countryCode || '+91',
+                              true,
                             ),
                           );
                         }}
@@ -3611,9 +3854,11 @@ export default function EmployeeManagement() {
                               (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
                               primaryDigits,
                               formData.countryCode || '+91',
+                              true,
                             ),
                           );
                         }}
+                        required
                         aria-invalid={Boolean(alternatePhoneError)}
                         className={`mt-1 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., 9876543211"

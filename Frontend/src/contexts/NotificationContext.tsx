@@ -7,6 +7,7 @@ import { useDesktopNotification } from '@/hooks/useDesktopNotification';
 import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getNotificationNavigationTarget, getRoleBasePath, normalizeRole } from '@/utils/navigation';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
+import { parseBackendDate, parseBackendTimestampMs } from '@/utils/timezone';
 
 // Background polling keeps in-app and desktop notifications active even when minimized or unfocused
 const FETCH_INTERVAL_MS = 30_000;
@@ -368,6 +369,25 @@ const isClientPersistedNotificationId = (id: string): boolean =>
   id.startsWith('expense-req-') ||
   id.startsWith('expense-status-');
 
+const resolveNotificationTimestamp = (...candidates: Array<unknown>): string => {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed && trimmed.toLowerCase() !== 'null' && trimmed.toLowerCase() !== 'undefined') {
+        if (parseBackendDate(trimmed)) {
+          return trimmed;
+        }
+      }
+    } else if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      const parsed = parseBackendDate(candidate);
+      if (parsed) {
+        return parsed.toISOString();
+      }
+    }
+  }
+  return '';
+};
+
 const getStoredReadWfhRequestIds = (userId: string): Set<string> => {
   try {
     const raw = localStorage.getItem(`read_wfh_request_notifications_${userId}`);
@@ -529,7 +549,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'task',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl: userRole ? `${getRoleBasePath(userRole)}/tasks` : '/tasks',
       metadata: {
         taskId: String(notification.task_id),
@@ -567,7 +587,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message || '',
       type: 'leave',
       read: isRead,
-      createdAt: notification.created_at || notification.createdAt || new Date().toISOString(),
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, notification.timestamp),
       actionUrl: normRole ? `${getRoleBasePath(normRole)}/leaves` : '/leaves',
       metadata: {
         leaveId: leaveId ? String(leaveId) : undefined,
@@ -589,7 +609,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'shift',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl: teamRoute,
       metadata: {
         shiftAssignmentId: String(notification.shift_assignment_id),
@@ -641,7 +661,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message || '',
       type: 'wfh',
       read: isRead,
-      createdAt: notification.created_at || notification.createdAt || new Date().toISOString(),
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
       actionUrl: getAttendanceNavigationUrl(normRole, 'wfh_requests', wfhId ? { wfhId } : undefined),
       metadata: {
         wfhId,
@@ -663,7 +683,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'meeting',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl: '/meetings',
       metadata: {
         meetingId: String(notification.meeting_id),
@@ -683,7 +703,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'salary',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl: '/salary',
     };
   }, []);
@@ -700,7 +720,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'project',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl: userRole ? `${getRoleBasePath(userRole)}/projects` : '/projects',
     };
   }, []);
@@ -722,7 +742,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'chat',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl,
       metadata: {
         chatId: chatId,
@@ -746,7 +766,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'attendance',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl,
       metadata: {},
     };
@@ -766,7 +786,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message,
       type: 'hiring',
       read: notification.is_read,
-      createdAt: notification.created_at,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
       actionUrl,
       metadata: {},
     };
@@ -844,7 +864,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       message: notification.message || '',
       type: 'expenses',
       read: isRead,
-      createdAt: notification.created_at || notification.createdAt || new Date().toISOString(),
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
       actionUrl,
       metadata: {
         expenseId: expenseId !== undefined && expenseId !== null ? String(expenseId) : undefined,
@@ -1052,7 +1072,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             message: `${requesterName} (${roleLabel}) submitted a ${wfhTypeLabel} WFH request${dateRange ? ` for ${dateRange}` : ''}.`,
             type: 'wfh',
             read: readWfhRequestIds.has(notifId),
-            createdAt: req.created_at || req.updated_at || new Date().toISOString(),
+            createdAt: resolveNotificationTimestamp(req.created_at, (req as any).createdAt, req.updated_at),
             actionUrl: getAttendanceNavigationUrl('admin', 'wfh_requests', { wfhId: wfhIdStr }),
             metadata: {
               wfhId: wfhIdStr,
@@ -1149,7 +1169,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               message: `${requesterName} submitted an expense request of ₹${formattedAmount} for ${categoryLabel}.`,
               type: 'expenses',
               read: readExpenseNotifIds.has(notifId),
-              createdAt: exp.created_at || exp.createdAt || exp.expense_date || new Date().toISOString(),
+              createdAt: resolveNotificationTimestamp(exp.created_at, exp.createdAt, exp.expense_date),
               actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr, { tab: 'approval' }),
               metadata: {
                 expenseId: expIdStr,
@@ -1198,7 +1218,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               message,
               type: 'expenses',
               read: readExpenseNotifIds.has(notifId),
-              createdAt: exp.closed_at || exp.approved_at || exp.updated_at || exp.created_at || new Date().toISOString(),
+              createdAt: resolveNotificationTimestamp(exp.closed_at, exp.approved_at, exp.updated_at, exp.created_at, exp.createdAt),
               actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr),
               metadata: {
                 expenseId: expIdStr,
@@ -1250,12 +1270,24 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           }
           return true;
         });
+        const previousTimestampById = new Map<string, string>();
+        prev.forEach((n) => {
+          if (n.id && n.createdAt) {
+            previousTimestampById.set(n.id, n.createdAt);
+          }
+        });
+
         const combined = [...filteredBackendNotifications, ...localOnly];
         const uniqueById = new Map<string, Notification>();
-        combined.forEach((n) => { if (!uniqueById.has(n.id)) uniqueById.set(n.id, n); });
+        combined.forEach((n) => {
+          if (!uniqueById.has(n.id)) {
+            const preservedCreatedAt = n.createdAt || previousTimestampById.get(n.id) || '';
+            uniqueById.set(n.id, preservedCreatedAt === n.createdAt ? n : { ...n, createdAt: preservedCreatedAt });
+          }
+        });
 
         const sortedNotifications = Array.from(uniqueById.values()).sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          (a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt)
         );
 
         const currentUnreadCount = sortedNotifications.filter(n => !n.read).length;

@@ -6,10 +6,75 @@
  */
 
 import { format as dateFnsFormat, formatDistanceToNow as dateFnsFormatDistanceToNow } from 'date-fns';
-import { toZonedTime, fromZonedTime } from 'date-fns-tz';
+import { toZonedTime, fromZonedTime, formatInTimeZone } from 'date-fns-tz';
 
 // Application timezone constant
 export const APP_TIMEZONE = 'Asia/Kolkata';
+
+/**
+ * Parse a backend timestamp consistently as an exact UTC instant.
+ * - Strings with an explicit timezone (Z, z, +HH:MM, -HH:MM, +HHMM, -HHMM) are parsed as-is.
+ * - Naive ISO / SQL datetime strings without a timezone indicator are assumed to be UTC.
+ * - Date-only strings (YYYY-MM-DD) are parsed as UTC midnight.
+ */
+export function parseBackendDate(
+  dateInput: string | Date | number | null | undefined
+): Date | null {
+  if (dateInput === null || dateInput === undefined || dateInput === '') {
+    return null;
+  }
+
+  try {
+    if (dateInput instanceof Date) {
+      return isNaN(dateInput.getTime()) ? null : new Date(dateInput.getTime());
+    }
+
+    if (typeof dateInput === 'number') {
+      const d = new Date(dateInput);
+      return isNaN(d.getTime()) ? null : d;
+    }
+
+    const trimmed = String(dateInput).trim();
+    if (!trimmed || trimmed.toLowerCase() === 'null' || trimmed.toLowerCase() === 'undefined') {
+      return null;
+    }
+
+    // Pure date string (YYYY-MM-DD) -> UTC midnight
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const d = new Date(`${trimmed}T00:00:00Z`);
+      return isNaN(d.getTime()) ? null : d;
+    }
+
+    // Normalize space separator between date and time to ISO 'T'
+    let normalized = trimmed.replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})/, '$1T$2');
+
+    // Normalize trailing ' UTC' / ' GMT' labels
+    normalized = normalized.replace(/\s+(?:UTC|GMT)$/i, 'Z');
+
+    // Normalize numeric timezone offsets like +0530 -> +05:30
+    normalized = normalized.replace(/([+-]\d{2})(\d{2})$/, '$1:$2');
+
+    // If no explicit timezone indicator is present, treat naive backend timestamp as UTC
+    const hasTimezone = /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(normalized);
+    const parsed = new Date(hasTimezone ? normalized : `${normalized}Z`);
+
+    return isNaN(parsed.getTime()) ? null : parsed;
+  } catch (error) {
+    console.error('Error parsing backend date:', error);
+    return null;
+  }
+}
+
+/**
+ * Return UTC epoch milliseconds for a backend timestamp (0 if invalid/missing),
+ * useful for consistent chronological sorting across mixed Z/naive ISO strings.
+ */
+export function parseBackendTimestampMs(
+  dateInput: string | Date | number | null | undefined
+): number {
+  const parsed = parseBackendDate(dateInput);
+  return parsed ? parsed.getTime() : 0;
+}
 
 /**
  * Convert a date to IST timezone
@@ -77,7 +142,8 @@ export function formatDateIST(date: string | Date | number, formatStr: string = 
  * @returns Relative time string
  */
 export function formatDistanceToNowIST(date: string | Date | number): string {
-  const dateObj = typeof date === 'string' || typeof date === 'number' ? new Date(date) : date;
+  const dateObj = parseBackendDate(date) ?? (typeof date === 'string' || typeof date === 'number' ? new Date(date) : date);
+  if (isNaN(dateObj.getTime())) return 'N/A';
   return dateFnsFormatDistanceToNow(dateObj, { addSuffix: true });
 }
 
@@ -137,41 +203,25 @@ export function todayIST(formatStr: string = 'yyyy-MM-dd'): string {
  * @returns Date object in IST
  */
 export function parseToIST(dateStr: string | null | undefined): Date | null {
-  if (!dateStr) return null;
-
-  try {
-    // If the string doesn't have timezone info, assume it's UTC
-    let date: Date;
-    if (!dateStr.includes('Z') && !dateStr.includes('+') && !dateStr.includes('-', 10)) {
-      date = new Date(dateStr + 'Z');
-    } else {
-      date = new Date(dateStr);
-    }
-
-    if (isNaN(date.getTime())) {
-      return null;
-    }
-
-    return toIST(date);
-  } catch (error) {
-    console.error('Error parsing date:', error);
-    return null;
-  }
+  const parsed = parseBackendDate(dateStr);
+  if (!parsed) return null;
+  return toIST(parsed);
 }
 
 /**
  * Format a date-time string from backend to IST display format
- * @param dateStr - Date string from backend
+ * @param dateStr - Date string, Date object, or timestamp from backend
  * @param formatStr - Format string (default: 'MMM dd, yyyy HH:mm')
  * @returns Formatted string or fallback text
  */
 export function formatBackendDateIST(
-  dateStr: string | null | undefined,
+  dateStr: string | Date | number | null | undefined,
   formatStr: string = 'MMM dd, yyyy HH:mm',
   fallback: string = 'N/A'
 ): string {
-  const date = parseToIST(dateStr);
-  return date ? dateFnsFormat(date, formatStr) : fallback;
+  const parsed = parseBackendDate(dateStr);
+  if (!parsed) return fallback;
+  return formatInTimeZone(parsed, APP_TIMEZONE, formatStr);
 }
 
 /**

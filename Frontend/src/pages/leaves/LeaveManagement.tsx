@@ -11,6 +11,7 @@ import {
   isLeaveTypeDisabled,
   getAvailableLeaveTypes,
   validateLeaveRequest,
+  getLeaveTimingNotice,
 } from "@/utils/leaveUtils";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -218,6 +219,22 @@ export default function LeaveManagement() {
   const [reasonError, setReasonError] = useState<string>("");
   const [editDurationError, setEditDurationError] = useState<string>("");
   const [editReasonError, setEditReasonError] = useState<string>("");
+  const [defaultOfficeStartTime, setDefaultOfficeStartTime] = useState<string | null>(null);
+  const [shiftStartByDate, setShiftStartByDate] = useState<Record<string, string>>({});
+  const fetchedShiftDatesRef = React.useRef<Set<string>>(new Set());
+
+  const resolveLoginStartTimeForDate = useCallback(
+    (date?: Date | null): string | null => {
+      if (date && !isNaN(date.getTime())) {
+        const key = format(date, "yyyy-MM-dd");
+        if (shiftStartByDate[key]) {
+          return shiftStartByDate[key];
+        }
+      }
+      return defaultOfficeStartTime;
+    },
+    [shiftStartByDate, defaultOfficeStartTime],
+  );
 
   const canApproveLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
   const canViewTeamLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
@@ -933,6 +950,126 @@ export default function LeaveManagement() {
     loadDepartments();
   }, [user?.department]);
 
+  // Fetch employee's assigned shift start times and effective office timing
+  useEffect(() => {
+    if (!user?.id) return;
+    let isCancelled = false;
+
+    const loadEmployeeLoginTimings = async () => {
+      try {
+        let resolvedDefault: string | null = null;
+        try {
+          const effective = await apiService.getEffectiveOfficeTiming(user?.department || undefined);
+          if (effective && typeof effective.start_time === "string" && effective.start_time.trim()) {
+            resolvedDefault = effective.start_time.trim();
+          }
+        } catch {
+          // Fall back to full office-hours list when /effective is unavailable
+        }
+
+        if (!resolvedDefault) {
+          try {
+            const timings = await apiService.getOfficeTimings();
+            if (Array.isArray(timings)) {
+              const userDept = (user?.department || "").trim().toLowerCase();
+              const activeTimings = timings.filter((t: any) => t && t.is_active !== false && t.start_time);
+              const deptMatch = userDept
+                ? activeTimings.find((t: any) => String(t.department || "").trim().toLowerCase() === userDept)
+                : undefined;
+              const globalMatch = activeTimings.find((t: any) => !t.department || String(t.department).trim() === "");
+              const picked = deptMatch || globalMatch;
+              if (picked?.start_time) {
+                resolvedDefault = String(picked.start_time).trim();
+              }
+            }
+          } catch {
+            // Keep null when no office timing endpoint returns a start time
+          }
+        }
+
+        if (!isCancelled && resolvedDefault) {
+          setDefaultOfficeStartTime(resolvedDefault);
+        }
+      } catch {
+        // Ignore non-fatal timing fetch errors
+      }
+
+      try {
+        const start = new Date();
+        const end = new Date();
+        end.setDate(end.getDate() + 30);
+        const startStr = format(start, "yyyy-MM-dd");
+        const endStr = format(end, "yyyy-MM-dd");
+        const schedule = await apiService.getMyShiftSchedule(startStr, endStr);
+        if (!isCancelled && schedule) {
+          const entries = [
+            ...(Array.isArray(schedule.assignments) ? schedule.assignments : []),
+            ...(Array.isArray(schedule.upcoming_shifts) ? schedule.upcoming_shifts : []),
+            ...(Array.isArray(schedule.past_shifts) ? schedule.past_shifts : []),
+          ];
+          const mapped: Record<string, string> = {};
+          entries.forEach((item: any) => {
+            const dateKey = typeof item?.assignment_date === "string" ? item.assignment_date.slice(0, 10) : "";
+            const startTime = typeof item?.shift?.start_time === "string" ? item.shift.start_time.trim() : "";
+            if (dateKey && startTime) {
+              mapped[dateKey] = startTime;
+            }
+          });
+          for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+            fetchedShiftDatesRef.current.add(format(d, "yyyy-MM-dd"));
+          }
+          if (Object.keys(mapped).length > 0) {
+            setShiftStartByDate((prev) => ({ ...prev, ...mapped }));
+          }
+        }
+      } catch {
+        // Ignore when user has no shift assignments
+      }
+    };
+
+    void loadEmployeeLoginTimings();
+    return () => {
+      isCancelled = true;
+    };
+  }, [user?.id, user?.department]);
+
+  // Fetch shift start time if selected start date falls outside initial 30-day schedule window
+  useEffect(() => {
+    const targetDate = isEditDialogOpen ? editFormData.startDate : formData.startDate;
+    if (!user?.id || !targetDate || isNaN(targetDate.getTime())) return;
+    const dateKey = format(targetDate, "yyyy-MM-dd");
+    if (fetchedShiftDatesRef.current.has(dateKey)) return;
+    fetchedShiftDatesRef.current.add(dateKey);
+
+    let isCancelled = false;
+    apiService
+      .getMyShiftSchedule(dateKey, dateKey)
+      .then((schedule) => {
+        if (isCancelled || !schedule) return;
+        const entries = [
+          ...(Array.isArray(schedule.assignments) ? schedule.assignments : []),
+          ...(Array.isArray(schedule.upcoming_shifts) ? schedule.upcoming_shifts : []),
+          ...(Array.isArray(schedule.past_shifts) ? schedule.past_shifts : []),
+        ];
+        const matched = entries.find(
+          (item: any) => typeof item?.assignment_date === "string" && item.assignment_date.slice(0, 10) === dateKey && item?.shift?.start_time,
+        );
+        if (matched?.shift?.start_time) {
+          setShiftStartByDate((prev) => ({
+            ...prev,
+            [dateKey]: String(matched.shift.start_time).trim(),
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep fallback effective office timing
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [user?.id, formData.startDate, editFormData.startDate, isEditDialogOpen]);
+
   const loadLeaveRequests = useCallback(
     async (
       period: string = leaveHistoryPeriod,
@@ -1219,6 +1356,7 @@ export default function LeaveManagement() {
       formData.endDate,
       leaveBalance,
       formData.reason,
+      { officeStartTime: resolveLoginStartTimeForDate(formData.startDate) },
     );
 
     if (!validation.valid) {
@@ -1338,7 +1476,10 @@ export default function LeaveManagement() {
       console.error("Error submitting leave request:", error);
       toast({
         title: "Error",
-        description: "Failed to submit leave request. Please try again.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to submit leave request. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -1562,6 +1703,7 @@ export default function LeaveManagement() {
       editFormData.endDate,
       adjustedBalance,
       editFormData.reason,
+      { officeStartTime: resolveLoginStartTimeForDate(editFormData.startDate) },
     );
 
     if (!validation.valid) {
@@ -1600,7 +1742,10 @@ export default function LeaveManagement() {
       console.error("Error updating leave request:", error);
       toast({
         title: "Error",
-        description: "Failed to update leave request. Please try again.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to update leave request. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -2243,13 +2388,19 @@ export default function LeaveManagement() {
                       <div className="flex items-start gap-2">
                         <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
                         <p>
-                          <strong>Sick & Unpaid Leaves:</strong> can be applied at any time.
+                          <strong>Sick Leave:</strong> Must be applied at least 2 hours before office start time.
                         </p>
                       </div>
                       <div className="flex items-start gap-2">
                         <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
                         <p>
-                          <strong>Other Leaves:</strong> must be applied at least 24 hours in advance.
+                          <strong>Unpaid Leave:</strong> Can be applied at any time.
+                        </p>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
+                        <p>
+                          <strong>Other Leaves:</strong> Must be applied at least 24 hours in advance.
                         </p>
                       </div>
                     </div>
@@ -2376,46 +2527,39 @@ export default function LeaveManagement() {
 
                 {/* Dynamic validation feedback */}
                 {(() => {
+                  const normalizedStart = new Date(formData.startDate);
+                  normalizedStart.setHours(0, 0, 0, 0);
+                  const normalizedEnd = new Date(formData.endDate);
+                  normalizedEnd.setHours(0, 0, 0, 0);
                   const leaveDays =
-                    Math.ceil(
-                      (formData.endDate.getTime() -
-                        formData.startDate.getTime()) /
-                      (1000 * 60 * 60 * 24),
+                    Math.round(
+                      (normalizedEnd.getTime() - normalizedStart.getTime()) /
+                        (1000 * 60 * 60 * 24),
                     ) + 1;
-                  const now = new Date();
-                  const startDate = new Date(formData.startDate);
-                  const timeDifference = startDate.getTime() - now.getTime();
-                  const hoursDifference = timeDifference / (1000 * 60 * 60);
+
+                  const timingCheck = getLeaveTimingNotice(
+                    formData.type,
+                    formData.startDate,
+                    { officeStartTime: resolveLoginStartTimeForDate(formData.startDate) },
+                  );
 
                   const validationMessages: {
                     type: "error" | "success";
                     message: string;
                   }[] = [];
 
-                  // Check advance notice requirements for other leaves
-                  if (!['sick', 'unpaid'].includes(formData.type)) {
-                    if (hoursDifference < 24 && hoursDifference >= 0) {
-                      const hoursRemaining = Math.ceil(24 - hoursDifference);
-                      validationMessages.push({
-                        type: "error",
-                        message: `Leave must be applied 24 hours in advance. Please select a date at least ${hoursRemaining} hours from now.`,
-                      });
-                    }
-                  }
-
-                  // Show success message when valid
-                  if (validationMessages.length === 0 && leaveDays > 0) {
-                    if (['sick', 'unpaid'].includes(formData.type)) {
-                      validationMessages.push({
-                        type: "success",
-                        message: `Valid ${formData.type} leave request for ${leaveDays} day${leaveDays === 1 ? "" : "s"}.`,
-                      });
-                    } else if (hoursDifference >= 24) {
-                      validationMessages.push({
-                        type: "success",
-                        message: `Valid leave request with ${Math.floor(hoursDifference)} hours advance notice.`,
-                      });
-                    }
+                  if (!timingCheck.valid && timingCheck.error) {
+                    validationMessages.push({
+                      type: "error",
+                      message: timingCheck.error,
+                    });
+                  } else if (leaveDays > 0) {
+                    validationMessages.push({
+                      type: "success",
+                      message:
+                        timingCheck.noticeText ||
+                        `Valid ${formData.type} leave request for ${leaveDays} day${leaveDays === 1 ? "" : "s"}.`,
+                    });
                   }
 
                   return validationMessages.length > 0 ? (

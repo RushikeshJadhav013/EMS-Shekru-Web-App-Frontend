@@ -1,9 +1,18 @@
+import axios from "axios";
 import {
   getAttendanceRestrictionStatus,
   HolidayLike,
   isISTWeekend,
   WEEKEND_RESTRICTION_MESSAGE,
 } from "@/utils/attendanceDateRestriction";
+
+export type ExpenseDocumentFileMode = "view" | "download";
+
+export interface ExpenseDocumentFileResult {
+  blob: Blob;
+  filename?: string;
+  contentType: string;
+}
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "https://api-testing.staffly.space";
@@ -1233,29 +1242,89 @@ class ApiService {
     return this.download(`/hiring/candidates/${candidateId}/resume`);
   }
 
-  async downloadExpenseDocument(
+  /**
+   * GET /{company_slug}/expenses/{expense_id}/documents/{document_id}/file?mode=view|download
+   * Fetches an expense document binary file as a validated Blob with responseType: "blob".
+   */
+  async fetchExpenseDocumentFile(
     expenseId: number,
     documentId?: number,
-    options?: { expectedType?: string | null; expectedName?: string | null }
-  ): Promise<Blob> {
+    mode: ExpenseDocumentFileMode = "view",
+    options?: { expectedType?: string | null; expectedName?: string | null; companySlug?: string | null }
+  ): Promise<ExpenseDocumentFileResult> {
     const authHeaders = this.getAuthHeader();
-    const companySlug = localStorage.getItem("company_slug");
+
+    const resolveCompanySlug = (): string => {
+      if (options?.companySlug && String(options.companySlug).trim()) {
+        return String(options.companySlug).trim();
+      }
+      const storedSlug = localStorage.getItem("company_slug");
+      if (storedSlug && storedSlug.trim()) {
+        return storedSlug.trim();
+      }
+      try {
+        const authUserRaw = localStorage.getItem("auth_user");
+        if (authUserRaw) {
+          const parsed = JSON.parse(authUserRaw);
+          if (parsed?.company_slug) return String(parsed.company_slug).trim();
+        }
+      } catch {
+        // ignore JSON parse issues
+      }
+      return "";
+    };
+
+    const companySlug = resolveCompanySlug().replace(/^\/+|\/+$/g, "");
+    const cleanBaseUrl = String(this.baseURL || "").replace(/\/+$/, "");
 
     const buildFullUrl = (endpoint: string): string => {
       if (companySlug && !endpoint.startsWith(`/${companySlug}/`)) {
-        return `${this.baseURL}/${companySlug}${endpoint}`;
+        return `${cleanBaseUrl}/${companySlug}${endpoint}`;
       }
-      return `${this.baseURL}${endpoint}`;
+      return `${cleanBaseUrl}${endpoint}`;
     };
 
     const inferMimeFromName = (name?: string | null): string | null => {
       if (!name) return null;
       const lower = name.toLowerCase();
-      if (lower.endsWith('.pdf')) return 'application/pdf';
-      if (lower.endsWith('.png')) return 'image/png';
-      if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-      if (lower.endsWith('.webp')) return 'image/webp';
+      if (lower.endsWith(".pdf")) return "application/pdf";
+      if (lower.endsWith(".png")) return "image/png";
+      if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+      if (lower.endsWith(".webp")) return "image/webp";
       return null;
+    };
+
+    const readHeader = (headers: any, key: string): string => {
+      if (!headers) return "";
+      if (typeof headers.get === "function") {
+        return String(headers.get(key) || headers.get(key.toLowerCase()) || "");
+      }
+      const foundKey = Object.keys(headers).find((k) => k.toLowerCase() === key.toLowerCase());
+      return foundKey ? String(headers[foundKey] || "") : "";
+    };
+
+    const extractFilenameFromDisposition = (disposition?: string): string | undefined => {
+      if (!disposition) return undefined;
+      const utf8Match = disposition.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i);
+      if (utf8Match?.[1]) {
+        const raw = utf8Match[1].trim().replace(/^["']|["']$/g, "");
+        try {
+          return decodeURIComponent(raw);
+        } catch {
+          return raw;
+        }
+      }
+      const asciiMatch = disposition.match(/filename\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))/i);
+      const rawName = asciiMatch?.[1] || asciiMatch?.[2] || asciiMatch?.[3];
+      return rawName ? rawName.trim().replace(/^["']|["']$/g, "") : undefined;
+    };
+
+    const createHttpError = (message: string, status?: number): Error => {
+      const err: any = new Error(message);
+      if (typeof status === "number" && status > 0) {
+        err.status = status;
+      }
+      return err;
     };
 
     /**
@@ -1269,14 +1338,13 @@ class ApiService {
       hintName?: string | null
     ): Promise<{ blob?: Blob; json?: any; error?: string }> => {
       if (!rawBlob || rawBlob.size === 0) {
-        return { error: 'Received an empty response from the server.' };
+        return { error: "Received an empty document response from the server." };
       }
 
       const headerSlice = rawBlob.slice(0, 64);
       const buffer = await headerSlice.arrayBuffer();
       const bytes = new Uint8Array(buffer);
 
-      // Check PDF magic bytes: %PDF-
       const isPdfMagic =
         bytes.length >= 5 &&
         bytes[0] === 0x25 &&
@@ -1285,7 +1353,6 @@ class ApiService {
         bytes[3] === 0x46 &&
         bytes[4] === 0x2d;
 
-      // Check PNG magic bytes: 89 50 4E 47
       const isPngMagic =
         bytes.length >= 4 &&
         bytes[0] === 0x89 &&
@@ -1293,14 +1360,12 @@ class ApiService {
         bytes[2] === 0x4e &&
         bytes[3] === 0x47;
 
-      // Check JPEG magic bytes: FF D8 FF
       const isJpegMagic =
         bytes.length >= 3 &&
         bytes[0] === 0xff &&
         bytes[1] === 0xd8 &&
         bytes[2] === 0xff;
 
-      // Check WEBP magic bytes: RIFF....WEBP
       const isWebpMagic =
         bytes.length >= 12 &&
         bytes[0] === 0x52 &&
@@ -1313,263 +1378,224 @@ class ApiService {
         bytes[11] === 0x50;
 
       if (isPdfMagic) {
-        return { blob: new Blob([rawBlob], { type: 'application/pdf' }) };
+        return { blob: new Blob([rawBlob], { type: "application/pdf" }) };
       }
       if (isPngMagic) {
-        return { blob: new Blob([rawBlob], { type: 'image/png' }) };
+        return { blob: new Blob([rawBlob], { type: "image/png" }) };
       }
       if (isJpegMagic) {
-        return { blob: new Blob([rawBlob], { type: 'image/jpeg' }) };
+        return { blob: new Blob([rawBlob], { type: "image/jpeg" }) };
       }
       if (isWebpMagic) {
-        return { blob: new Blob([rawBlob], { type: 'image/webp' }) };
+        return { blob: new Blob([rawBlob], { type: "image/webp" }) };
       }
 
-      // Inspect text prefix to reject JSON or HTML disguised under generic MIME types
-      const prefixText = new TextDecoder('utf-8', { fatal: false }).decode(bytes).trim();
-      if (prefixText.startsWith('{') || prefixText.startsWith('[')) {
+      const prefixText = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trim();
+      if (prefixText.startsWith("{") || prefixText.startsWith("[")) {
         try {
           const fullText = await rawBlob.text();
-          const parsedJson = JSON.parse(fullText);
-          return { json: parsedJson };
+          return { json: JSON.parse(fullText) };
         } catch {
-          return { error: 'Server returned malformed JSON instead of a valid document file.' };
+          return { error: "Server returned malformed JSON instead of a valid document file." };
         }
       }
 
-      if (prefixText.toLowerCase().startsWith('<!doctype') || prefixText.toLowerCase().startsWith('<html')) {
-        return { error: 'Server returned an HTML error page instead of the document file.' };
+      if (prefixText.toLowerCase().startsWith("<!doctype") || prefixText.toLowerCase().startsWith("<html")) {
+        return { error: "Server returned an HTML page instead of the document file." };
       }
 
-      // Preserve explicit PDF/image Content-Type if not JSON/HTML
-      const cleanHeaderType = headerContentType.split(';')[0].trim().toLowerCase();
-      if (cleanHeaderType === 'application/pdf' || cleanHeaderType.startsWith('image/')) {
+      const cleanHeaderType = headerContentType.split(";")[0].trim().toLowerCase();
+      if (cleanHeaderType === "application/pdf" || cleanHeaderType.startsWith("image/")) {
         return { blob: new Blob([rawBlob], { type: cleanHeaderType }) };
       }
 
-      const blobType = (rawBlob.type || '').split(';')[0].trim().toLowerCase();
-      if (blobType === 'application/pdf' || blobType.startsWith('image/')) {
+      const blobType = (rawBlob.type || "").split(";")[0].trim().toLowerCase();
+      if (blobType === "application/pdf" || blobType.startsWith("image/")) {
         return { blob: new Blob([rawBlob], { type: blobType }) };
       }
 
-      if (cleanHeaderType === 'application/octet-stream' || cleanHeaderType === 'binary/octet-stream' || !cleanHeaderType) {
-        const inferred =
-          (hintType && (hintType === 'application/pdf' || hintType.startsWith('image/')) ? hintType : null) ||
-          inferMimeFromName(hintName);
-        if (inferred) {
-          return { blob: new Blob([rawBlob], { type: inferred }) };
-        }
+      const inferred =
+        (hintType && (hintType === "application/pdf" || hintType.startsWith("image/")) ? hintType : null) ||
+        inferMimeFromName(hintName);
+
+      if (inferred) {
+        return { blob: new Blob([rawBlob], { type: inferred }) };
       }
 
-      return { error: `Unsupported document response type (${cleanHeaderType || blobType || 'unknown'}).` };
+      if (cleanHeaderType === "application/octet-stream" || cleanHeaderType === "binary/octet-stream") {
+        return { blob: new Blob([rawBlob], { type: "application/octet-stream" }) };
+      }
+
+      return { error: `Unsupported or invalid document response type (${cleanHeaderType || blobType || "unknown"}).` };
     };
 
-    // Helper: try downloading binary directly from an endpoint
-    const tryDownloadBinary = async (
-      endpoint: string
-    ): Promise<{ blob?: Blob; status: number; contentType: string; error?: string; json?: any }> => {
-      const fullUrl = buildFullUrl(endpoint);
-      console.log(`[downloadExpenseDocument] Fetching: ${fullUrl}`);
+    const parseErrorBlobDetail = async (rawBlob: Blob, fallback: string): Promise<string> => {
       try {
-        const res = await fetch(fullUrl, {
-          method: 'GET',
+        const text = await rawBlob.text();
+        if (!text) return fallback;
+        try {
+          const parsed = JSON.parse(text);
+          return String(parsed?.detail || parsed?.message || parsed?.error || fallback);
+        } catch {
+          return text.trim().slice(0, 300) || fallback;
+        }
+      } catch {
+        return fallback;
+      }
+    };
+
+    // Resolve documentId and metadata dynamically if caller did not supply documentId
+    let targetDocId = documentId && Number(documentId) > 0 ? Number(documentId) : undefined;
+    let resolvedHintName = options?.expectedName || undefined;
+    let resolvedHintType = options?.expectedType || undefined;
+
+    if (!targetDocId) {
+      const listUrl = buildFullUrl(`/expenses/${Number(expenseId)}/documents/`);
+      try {
+        const listRes = await axios.get(listUrl, {
           headers: {
             ...authHeaders,
-            Accept: 'application/pdf, image/*, application/octet-stream, */*',
+            Accept: "application/json",
           },
+          validateStatus: () => true,
         });
 
-        const status = res.status;
-        const contentType = (res.headers.get('content-type') || '').toLowerCase();
-        console.log(`[downloadExpenseDocument] Status: ${status}, Content-Type: ${contentType}`);
-
-        if (!res.ok) {
-          let errDetail = `HTTP ${status}: ${res.statusText || 'Request failed'}`;
-          try {
-            const errJson = await res.json();
-            errDetail = errJson.detail || errJson.message || errDetail;
-          } catch {
-            // non-json error body
-          }
-          console.warn(`[downloadExpenseDocument] Endpoint ${endpoint} returned error: ${errDetail}`);
-          return { status, contentType, error: errDetail };
+        if (listRes.status === 401 || listRes.status === 403) {
+          const msg =
+            listRes.data?.detail ||
+            listRes.data?.message ||
+            "You are not authorized to view or download documents for this expense.";
+          throw createHttpError(`Access denied (HTTP ${listRes.status}): ${msg}`, listRes.status);
         }
 
-        // Check if the response is explicitly JSON metadata
-        if (contentType.includes('application/json')) {
-          try {
-            const data = await res.json();
-            console.log(`[downloadExpenseDocument] JSON metadata received from ${endpoint}:`, data);
-            return { status, contentType, json: data };
-          } catch (e) {
-            console.warn(`[downloadExpenseDocument] Failed to parse JSON response from ${endpoint}:`, e);
-            return { status, contentType, error: 'Failed to parse JSON response' };
-          }
-        }
-
-        const rawBlob = await res.blob();
-        const classified = await classifyAndValidateBlob(
-          rawBlob,
-          contentType,
-          options?.expectedType,
-          options?.expectedName
-        );
-        if (classified.blob) {
-          console.log(`[downloadExpenseDocument] Valid binary received from ${endpoint}: size=${classified.blob.size}, type=${classified.blob.type}`);
-          return { blob: classified.blob, status, contentType };
-        }
-        if (classified.json) {
-          console.log(`[downloadExpenseDocument] JSON body detected despite Content-Type '${contentType}':`, classified.json);
-          return { status, contentType, json: classified.json };
-        }
-        return { status, contentType, error: classified.error || 'Invalid document binary received' };
-      } catch (networkErr: any) {
-        console.error(`[downloadExpenseDocument] Network exception for ${endpoint}:`, networkErr);
-        return { status: 0, contentType: '', error: networkErr?.message || 'Network error' };
-      }
-    };
-
-    // Helper: Given a candidate URL (e.g. from file_url, download_url, s3, etc.), fetch actual binary
-    const fetchBinaryFromUrl = async (
-      candidateUrl: string,
-      candidateType?: string | null,
-      candidateName?: string | null
-    ): Promise<Blob | null> => {
-      console.log(`[downloadExpenseDocument] Resolving file from URL: ${candidateUrl}`);
-      try {
-        const targetUrl = candidateUrl.startsWith('http')
-          ? candidateUrl
-          : `${this.baseURL}${candidateUrl.startsWith('/') ? '' : '/'}${candidateUrl}`;
-
-        // If targetUrl points to our backend, include auth headers
-        const isInternalBackend = targetUrl.startsWith(this.baseURL) || targetUrl.startsWith('/') || !candidateUrl.startsWith('http');
-        const headers = isInternalBackend ? authHeaders : {};
-
-        const fileRes = await fetch(targetUrl, { headers });
-        const fileCt = (fileRes.headers.get('content-type') || '').toLowerCase();
-        console.log(`[downloadExpenseDocument] File URL response status: ${fileRes.status}, Content-Type: ${fileCt}`);
-
-        if (fileRes.ok && !fileCt.includes('application/json')) {
-          const fileBlob = await fileRes.blob();
-          const classified = await classifyAndValidateBlob(
-            fileBlob,
-            fileCt,
-            candidateType || options?.expectedType,
-            candidateName || options?.expectedName
+        if (listRes.status === 404) {
+          throw createHttpError(
+            `Document not found (HTTP 404): No documents found for expense #${expenseId}.`,
+            404
           );
-          if (classified.blob) {
-            return classified.blob;
-          }
         }
-      } catch (err) {
-        console.warn(`[downloadExpenseDocument] Failed to fetch binary from candidate URL ${candidateUrl}:`, err);
+
+        if (listRes.status < 200 || listRes.status >= 300) {
+          const msg = listRes.data?.detail || listRes.data?.message || `HTTP ${listRes.status}`;
+          throw createHttpError(`Failed to locate expense document (HTTP ${listRes.status}): ${msg}`, listRes.status);
+        }
+
+        const payload = listRes.data;
+        const docs: any[] = Array.isArray(payload)
+          ? payload
+          : Array.isArray(payload?.documents)
+            ? payload.documents
+            : Array.isArray(payload?.data)
+              ? payload.data
+              : payload?.document_id || payload?.id
+                ? [payload]
+                : [];
+
+        const firstDoc = docs.find((d) => d && (d.document_id || d.id));
+        if (!firstDoc) {
+          throw createHttpError(`Document not found (HTTP 404): No uploaded document exists for expense #${expenseId}.`, 404);
+        }
+
+        targetDocId = Number(firstDoc.document_id || firstDoc.id);
+        resolvedHintName = firstDoc.document_name || resolvedHintName;
+        resolvedHintType = firstDoc.document_type || resolvedHintType;
+      } catch (err: any) {
+        if (err?.status) throw err;
+        throw createHttpError(err?.message || "Failed to fetch expense document metadata.");
       }
-      return null;
+    }
+
+    const encodedMode = encodeURIComponent(mode === "download" ? "download" : "view");
+    const fileEndpoint = `/expenses/${Number(expenseId)}/documents/${Number(targetDocId)}/file?mode=${encodedMode}`;
+    const fullUrl = buildFullUrl(fileEndpoint);
+
+    let response;
+    try {
+      response = await axios.get<Blob>(fullUrl, {
+        headers: {
+          ...authHeaders,
+          Accept: "application/pdf, image/*, application/octet-stream, */*",
+        },
+        responseType: "blob",
+        validateStatus: () => true,
+      });
+    } catch (networkErr: any) {
+      throw createHttpError(networkErr?.message || "Network error while fetching expense document.");
+    }
+
+    const status = response.status;
+    const contentType = readHeader(response.headers, "content-type").toLowerCase();
+    const contentDisposition = readHeader(response.headers, "content-disposition");
+    const dispositionFilename = extractFilenameFromDisposition(contentDisposition);
+    const effectiveFilename = dispositionFilename || resolvedHintName;
+
+    const rawBlob =
+      response.data instanceof Blob
+        ? response.data
+        : new Blob([response.data ?? ""], { type: contentType || "application/octet-stream" });
+
+    if (status === 401 || status === 403) {
+      const detail = await parseErrorBlobDetail(
+        rawBlob,
+        "You are not authorized to access this expense document."
+      );
+      throw createHttpError(`Access denied (HTTP ${status}): ${detail}`, status);
+    }
+
+    if (status === 404) {
+      const detail = await parseErrorBlobDetail(
+        rawBlob,
+        "The requested expense document endpoint or file was not found on the server."
+      );
+      throw createHttpError(`Document not found (HTTP 404) at ${fileEndpoint}: ${detail}`, 404);
+    }
+
+    if (status < 200 || status >= 300) {
+      const detail = await parseErrorBlobDetail(
+        rawBlob,
+        response.statusText || `Request failed with status ${status}`
+      );
+      throw createHttpError(`Failed to load document (HTTP ${status}): ${detail}`, status);
+    }
+
+    const classified = await classifyAndValidateBlob(
+      rawBlob,
+      contentType,
+      resolvedHintType,
+      effectiveFilename
+    );
+
+    if (classified.json) {
+      const jsonErrMsg =
+        classified.json?.detail ||
+        classified.json?.message ||
+        "Server returned JSON metadata instead of binary file data.";
+      throw createHttpError(`Invalid document response: ${jsonErrMsg}`, 422);
+    }
+
+    if (!classified.blob) {
+      throw createHttpError(classified.error || "Server returned an invalid or empty document file.", 422);
+    }
+
+    return {
+      blob: classified.blob,
+      filename: effectiveFilename,
+      contentType: classified.blob.type || contentType || "application/octet-stream",
     };
+  }
 
-    // Helper: Parse docObj JSON metadata and resolve binary
-    const resolveBlobFromJsonMetadata = async (docObj: any): Promise<Blob | null> => {
-      if (!docObj || typeof docObj !== 'object') return null;
-
-      // 1. Check for file URL fields
-      const candidateUrl =
-        docObj.file_url ||
-        docObj.download_url ||
-        docObj.url ||
-        docObj.file_path ||
-        docObj.path ||
-        docObj.s3_url ||
-        docObj.attachment_url;
-
-      if (candidateUrl && typeof candidateUrl === 'string') {
-        const blobFromUrl = await fetchBinaryFromUrl(
-          candidateUrl,
-          docObj.document_type,
-          docObj.document_name
-        );
-        if (blobFromUrl) return blobFromUrl;
-      }
-
-      // 2. Check for base64 encoded content
-      const base64Content = docObj.file_data || docObj.base64 || docObj.data || docObj.file_base64;
-      if (typeof base64Content === 'string' && base64Content.length > 50) {
-        try {
-          const cleaned = base64Content.includes(',') ? base64Content.split(',')[1] : base64Content;
-          const binaryStr = atob(cleaned);
-          const bytes = new Uint8Array(binaryStr.length);
-          for (let i = 0; i < binaryStr.length; i++) {
-            bytes[i] = binaryStr.charCodeAt(i);
-          }
-          const rawDecoded = new Blob([bytes]);
-          const classified = await classifyAndValidateBlob(
-            rawDecoded,
-            docObj.document_type || '',
-            docObj.document_type || options?.expectedType,
-            docObj.document_name || options?.expectedName
-          );
-          if (classified.blob) return classified.blob;
-        } catch (b64Err) {
-          console.warn('[downloadExpenseDocument] Failed to decode base64 document content:', b64Err);
-        }
-      }
-
-      return null;
-    };
-
-    // Ordered endpoints: official binary download -> metadata -> fallback patterns
-    const orderedEndpoints: string[] = [];
-    if (documentId) {
-      orderedEndpoints.push(`/expenses/${expenseId}/documents/${documentId}/download`);
-    }
-    orderedEndpoints.push(`/expenses/${expenseId}/documents/download`);
-    if (documentId) {
-      orderedEndpoints.push(`/expenses/${expenseId}/documents/${documentId}`);
-    }
-    orderedEndpoints.push(`/expenses/${expenseId}/documents/`);
-    if (documentId) {
-      orderedEndpoints.push(`/expenses/${expenseId}/documents/${documentId}?download=true`);
-      orderedEndpoints.push(`/expenses/${expenseId}/documents/${documentId}/file`);
-    }
-    orderedEndpoints.push(`/expenses/${expenseId}/documents/file`);
-
-    let lastKnownError = '';
-    let lastStatusCode = 0;
-
-    for (const ep of orderedEndpoints) {
-      const result = await tryDownloadBinary(ep);
-      if (result.blob) return result.blob;
-
-      if (result.status === 401 || result.status === 403) {
-        throw new Error(
-          `Access denied while retrieving document (HTTP ${result.status}): ${result.error || 'Unauthorized'}`
-        );
-      }
-
-      if (result.json) {
-        const docList = Array.isArray(result.json)
-          ? result.json
-          : Array.isArray(result.json?.documents)
-            ? result.json.documents
-            : Array.isArray(result.json?.data)
-              ? result.json.data
-              : [result.json];
-
-        for (const docItem of docList) {
-          const resolvedBlob = await resolveBlobFromJsonMetadata(docItem);
-          if (resolvedBlob) return resolvedBlob;
-        }
-        if (result.json?.detail || result.json?.message) {
-          lastKnownError = String(result.json.detail || result.json.message);
-        }
-      }
-
-      if (result.status > 0) lastStatusCode = result.status;
-      if (result.error) lastKnownError = result.error;
-    }
-
-    const statusNote = lastStatusCode ? ` (HTTP ${lastStatusCode})` : '';
-    const errorDetail = lastKnownError ? `: ${lastKnownError}` : '';
-    throw new Error(`Failed to retrieve document from backend${statusNote}${errorDetail}`);
+  async downloadExpenseDocument(
+    expenseId: number,
+    documentId?: number,
+    options?: { mode?: ExpenseDocumentFileMode; expectedType?: string | null; expectedName?: string | null; companySlug?: string | null }
+  ): Promise<Blob> {
+    const result = await this.fetchExpenseDocumentFile(
+      expenseId,
+      documentId,
+      options?.mode ?? "download",
+      options
+    );
+    return result.blob;
   }
 
   // Interview Management APIs
@@ -2284,6 +2310,13 @@ class ApiService {
   // Office timings
   async getOfficeTimings() {
     return this.request("/attendance/office-hours");
+  }
+
+  async getEffectiveOfficeTiming(department?: string) {
+    const params = new URLSearchParams();
+    if (department) params.append("department", department);
+    const query = params.toString();
+    return this.request(`/attendance/office-hours/effective${query ? `?${query}` : ""}`);
   }
 
   async createOfficeTiming(data: any) {

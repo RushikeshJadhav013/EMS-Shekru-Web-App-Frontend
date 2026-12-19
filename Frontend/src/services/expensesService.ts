@@ -1,4 +1,4 @@
-import { apiService } from '@/lib/api';
+import { apiService, ExpenseDocumentFileMode, ExpenseDocumentFileResult } from '@/lib/api';
 
 export interface VendorCreatePayload {
   vendor_name: string;
@@ -237,6 +237,117 @@ export interface ExpenseDocumentResponse {
 
 export const REQUIRED_EXPENSE_DOCUMENT_MESSAGE =
   'Please upload a receipt or invoice document before submitting the expense.';
+export const MAX_EXPENSE_AMOUNT_LIMIT_MESSAGE =
+  'Requested amount exceeds the maximum allowed expense limit.';
+
+const SWAGGER_AMOUNT_PATTERN = /^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$/;
+
+/**
+ * Resolves an optional configured maximum expense amount from runtime/env config.
+ * Returns null when no explicit limit is configured (never invents an arbitrary limit).
+ */
+export const getConfiguredMaxExpenseLimit = (): number | null => {
+  const candidates: Array<unknown> = [
+    import.meta.env.VITE_MAX_EXPENSE_AMOUNT,
+    typeof window !== 'undefined' ? (window as any).__STAFFLY_MAX_EXPENSE_AMOUNT__ : undefined,
+  ];
+  for (const raw of candidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+};
+
+/**
+ * Validates requested expense amount against numeric/Swagger rules and any configured max limit.
+ */
+export const validateExpenseAmount = (
+  rawAmount: string | number | null | undefined
+): { valid: boolean; numericAmount?: number; formattedAmount?: string; error?: string } => {
+  if (rawAmount === null || rawAmount === undefined) {
+    return { valid: false, error: 'Requested amount must be greater than zero.' };
+  }
+
+  const trimmed = String(rawAmount).trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Requested amount must be greater than zero.' };
+  }
+
+  if (/[eE]/.test(trimmed) || !SWAGGER_AMOUNT_PATTERN.test(trimmed)) {
+    return { valid: false, error: 'Please enter a valid numeric amount.' };
+  }
+
+  const numericAmount = Number(trimmed);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    return { valid: false, error: 'Requested amount must be greater than zero.' };
+  }
+
+  // Reject JS numbers whose canonical string uses scientific notation (violates Swagger amount pattern)
+  const canonical = String(numericAmount);
+  if (/[eE]/.test(canonical)) {
+    return { valid: false, error: MAX_EXPENSE_AMOUNT_LIMIT_MESSAGE };
+  }
+
+  const configuredMax = getConfiguredMaxExpenseLimit();
+  if (configuredMax !== null && numericAmount > configuredMax) {
+    return { valid: false, error: MAX_EXPENSE_AMOUNT_LIMIT_MESSAGE };
+  }
+
+  return {
+    valid: true,
+    numericAmount,
+    formattedAmount: trimmed.replace(/^\+/, ''),
+  };
+};
+
+/**
+ * Maps backend validation/error messages from POST /expenses/ into field-level UI errors.
+ */
+export const mapExpenseApiValidationError = (
+  rawMessage?: string | null
+): { fieldErrors: Record<string, string>; summaryMessage: string } => {
+  const message = String(rawMessage || '').trim() || 'Unable to submit expense request. Please try again.';
+  const lower = message.toLowerCase();
+  const fieldErrors: Record<string, string> = {};
+
+  if (
+    lower.includes('numeric value out of range') ||
+    lower.includes('numeric field overflow') ||
+    lower.includes('decimal') ||
+    lower.includes('precision') ||
+    lower.includes('exceed') ||
+    lower.includes('maximum') ||
+    lower.includes('max amount') ||
+    lower.includes('amount limit') ||
+    lower.includes('too large')
+  ) {
+    fieldErrors.amount = MAX_EXPENSE_AMOUNT_LIMIT_MESSAGE;
+    return { fieldErrors, summaryMessage: MAX_EXPENSE_AMOUNT_LIMIT_MESSAGE };
+  }
+
+  const parts = message.split(/\s*;\s*/).filter(Boolean);
+  for (const part of parts) {
+    const pLower = part.toLowerCase();
+    if (pLower.startsWith('category:') || pLower.includes('expensecategoryenum')) {
+      fieldErrors.category = part;
+    } else if (pLower.startsWith('sub category:') || pLower.includes('sub_category')) {
+      fieldErrors.subCategory = part;
+    } else if (pLower.startsWith('expense date:') || pLower.includes('expense_date')) {
+      fieldErrors.expenseDate = part;
+    } else if (pLower.startsWith('amount:') || /\bamount\b/.test(pLower)) {
+      fieldErrors.amount = part;
+    } else if (pLower.startsWith('vendor id:') || pLower.includes('vendor_id') || /\bvendor\b/.test(pLower)) {
+      fieldErrors.vendorName = part;
+    } else if (pLower.startsWith('description:')) {
+      fieldErrors.description = part;
+    }
+  }
+
+  return { fieldErrors, summaryMessage: message };
+};
 export const MAX_EXPENSE_DOCUMENT_BYTES = 10 * 1024 * 1024; // 10 MB
 export const SUPPORTED_EXPENSE_DOC_EXTENSIONS = ['pdf', 'png', 'jpg', 'jpeg', 'webp'] as const;
 export const SUPPORTED_EXPENSE_DOC_MIME_TYPES = [
@@ -529,21 +640,34 @@ export interface ExpenseDocumentPreviewResult {
     isPdf: boolean;
     isImage: boolean;
     revokeOnClose: boolean;
+    expenseId?: number;
+    documentId?: number;
   };
 }
 
+interface ResolvedExpenseDocumentMeta {
+  backendId: number | null;
+  resolvedDocs: ExpenseDocumentResponse[];
+  documentId?: number;
+  docName: string;
+  docType?: string;
+  externalDirectUrl?: string;
+  notFound: boolean;
+}
+
 /**
- * Resolves and downloads an authentic expense document for authorized viewers (Admin, HR approver, or Owner).
- * Propagates backend 403 Forbidden errors transparently without bypassing authorization.
+ * Shared metadata & authorization resolver for both document Preview (mode=view)
+ * and Download (mode=download). Never bypasses backend 403/404 responses.
  */
-export const resolveExpenseDocumentForPreview = async (
+const resolveExpenseDocumentMetadata = async (
   expenseItem: any,
   user: any,
-  cachedDocs?: ExpenseDocumentResponse[]
-): Promise<ExpenseDocumentPreviewResult> => {
+  cachedDocs?: ExpenseDocumentResponse[],
+  targetDocumentId?: number
+): Promise<ResolvedExpenseDocumentMeta> => {
   if (!canViewExpenseDocuments(expenseItem, user)) {
     const err: any = new Error(
-      'Permission Denied: You are only authorized to view documents for your own expenses.'
+      'Permission Denied: You are only authorized to access documents for your own expenses.'
     );
     err.status = 403;
     throw err;
@@ -557,30 +681,54 @@ export const resolveExpenseDocumentForPreview = async (
         ? expenseItem.documents
         : [];
 
+  const getDocNumericId = (doc: any): number | undefined => {
+    const val = Number(doc?.document_id ?? doc?.id);
+    return Number.isFinite(val) && val > 0 ? val : undefined;
+  };
+
+  const pickDoc = (docs: ExpenseDocumentResponse[]): ExpenseDocumentResponse | undefined => {
+    if (!Array.isArray(docs) || docs.length === 0) return undefined;
+    if (targetDocumentId) {
+      const matched = docs.find((d) => getDocNumericId(d) === Number(targetDocumentId));
+      if (matched) return matched;
+    }
+    return docs.find((d) => Boolean(getDocNumericId(d))) || docs[0];
+  };
+
   let resolvedDocs: ExpenseDocumentResponse[] = initialDocs;
-  let docName = initialDocs[0]?.document_name;
-  let docType = initialDocs[0]?.document_type || undefined;
-  let documentId = initialDocs[0]?.document_id;
+  let selectedDoc = pickDoc(resolvedDocs);
+  let docName = selectedDoc?.document_name;
+  let docType = selectedDoc?.document_type || undefined;
+  let documentId = targetDocumentId ? Number(targetDocumentId) : getDocNumericId(selectedDoc);
   let directUrl =
-    initialDocs[0]?.file_url ||
-    initialDocs[0]?.download_url ||
+    selectedDoc?.file_url ||
+    selectedDoc?.download_url ||
     expenseItem?.file_url ||
     expenseItem?.receiptUrl;
 
-  if (backendId) {
+  const hasAuthoritativeCachedDocs =
+    Array.isArray(cachedDocs) &&
+    cachedDocs.length > 0 &&
+    (!targetDocumentId || cachedDocs.some((d) => getDocNumericId(d) === Number(targetDocumentId)));
+
+  // Always verify authoritative backend documents list unless cachedDocs from backend was just supplied
+  if (backendId && (!hasAuthoritativeCachedDocs || !documentId)) {
     try {
       const docs = await expensesService.getExpenseDocuments(backendId, { throwOnError: true });
-      resolvedDocs = Array.isArray(docs) ? docs : [];
-      if (resolvedDocs.length > 0) {
-        documentId = resolvedDocs[0].document_id;
-        docName = resolvedDocs[0].document_name;
-        docType = resolvedDocs[0].document_type || docType;
+      const fetchedDocs = Array.isArray(docs) ? docs : [];
+      if (fetchedDocs.length > 0) {
+        resolvedDocs = fetchedDocs;
+        selectedDoc = pickDoc(fetchedDocs);
+        documentId = getDocNumericId(selectedDoc) ?? (targetDocumentId ? Number(targetDocumentId) : undefined);
+        docName = selectedDoc?.document_name;
+        docType = selectedDoc?.document_type || docType;
         directUrl =
-          resolvedDocs[0].file_url ||
-          resolvedDocs[0].download_url ||
-          (resolvedDocs[0] as any).url ||
+          selectedDoc?.file_url ||
+          selectedDoc?.download_url ||
+          (selectedDoc as any)?.url ||
           directUrl;
       } else {
+        resolvedDocs = [];
         documentId = undefined;
         docName = undefined;
         directUrl = undefined;
@@ -588,14 +736,14 @@ export const resolveExpenseDocumentForPreview = async (
     } catch (fetchErr: any) {
       if (isForbiddenError(fetchErr)) {
         const forbiddenErr: any = new Error(
-          `Permission Denied (403 Forbidden): Backend returned "${fetchErr?.message || 'Operation not permitted'}" for GET /expenses/${backendId}/documents/.`
+          `Permission Denied (403 Forbidden): ${fetchErr?.message || 'Operation not permitted'}`
         );
         forbiddenErr.status = 403;
         throw forbiddenErr;
       }
       throw fetchErr;
     }
-  } else {
+  } else if (!backendId) {
     const localReceipt = expenseItem?.receiptName;
     if (localReceipt && !isDummyExpenseDocumentName(localReceipt, expenseItem?.invoiceNumber)) {
       docName = localReceipt;
@@ -605,77 +753,184 @@ export const resolveExpenseDocumentForPreview = async (
   const validBackendDoc = resolvedDocs.some(
     (d) =>
       d &&
-      (Boolean(d.document_id) ||
+      (Boolean(getDocNumericId(d)) ||
         (d.document_name && !isDummyExpenseDocumentName(d.document_name)))
   );
 
   if (!validBackendDoc && !directUrl && !docName) {
-    return { status: 'not_found', docs: resolvedDocs };
+    return {
+      backendId,
+      resolvedDocs,
+      docName: 'expense_document',
+      notFound: true,
+    };
   }
 
   const finalDocName = docName || 'expense_document';
   const baseUrl = apiService.getBaseURL();
   const isExternalDirectUrl =
-    directUrl &&
-    typeof directUrl === 'string' &&
-    (directUrl.startsWith('blob:') ||
-      (directUrl.startsWith('http') && (!baseUrl || !directUrl.startsWith(baseUrl))));
+    Boolean(
+      directUrl &&
+        typeof directUrl === 'string' &&
+        (directUrl.startsWith('blob:') ||
+          (directUrl.startsWith('http') && (!baseUrl || !directUrl.startsWith(baseUrl))))
+    );
 
-  if (isExternalDirectUrl && directUrl) {
-    const lowerTarget = `${finalDocName} ${directUrl} ${docType || ''}`.toLowerCase();
+  return {
+    backendId,
+    resolvedDocs,
+    documentId: documentId ? Number(documentId) : undefined,
+    docName: finalDocName,
+    docType,
+    externalDirectUrl: isExternalDirectUrl && directUrl ? directUrl : undefined,
+    notFound: false,
+  };
+};
+
+/**
+ * Resolves and fetches an expense document for inline Preview using GET .../file?mode=view.
+ * Returns an object URL (created via URL.createObjectURL) that callers must revoke on close/unmount.
+ */
+export const resolveExpenseDocumentForPreview = async (
+  expenseItem: any,
+  user: any,
+  cachedDocs?: ExpenseDocumentResponse[],
+  targetDocumentId?: number
+): Promise<ExpenseDocumentPreviewResult> => {
+  const meta = await resolveExpenseDocumentMetadata(expenseItem, user, cachedDocs, targetDocumentId);
+  if (meta.notFound) {
+    return { status: 'not_found', docs: meta.resolvedDocs };
+  }
+
+  if (meta.externalDirectUrl && !meta.documentId) {
+    const lowerTarget = `${meta.docName} ${meta.externalDirectUrl} ${meta.docType || ''}`.toLowerCase();
     const isImage =
       /\.(png|jpe?g|webp)(\?|$)/i.test(lowerTarget) || lowerTarget.includes('image/');
     const isPdf = !isImage && (lowerTarget.includes('.pdf') || lowerTarget.includes('application/pdf'));
     return {
       status: 'ready',
-      docs: resolvedDocs,
+      docs: meta.resolvedDocs,
       preview: {
-        url: directUrl,
-        name: finalDocName,
-        mimeType: isImage ? (docType || 'image/*') : 'application/pdf',
+        url: meta.externalDirectUrl,
+        name: meta.docName,
+        mimeType: isImage ? (meta.docType || 'image/*') : 'application/pdf',
         isPdf,
         isImage,
         revokeOnClose: false,
+        expenseId: meta.backendId || undefined,
+        documentId: meta.documentId,
       },
     };
   }
 
-  if (!backendId) {
-    return { status: 'not_found', docs: resolvedDocs };
+  if (!meta.backendId) {
+    return { status: 'not_found', docs: meta.resolvedDocs };
   }
 
-  const blob = await expensesService.downloadExpenseDocument(
-    backendId,
-    documentId ? Number(documentId) : undefined,
-    { expectedType: docType, expectedName: finalDocName }
+  const { blob, filename, contentType } = await expensesService.fetchExpenseDocumentFile(
+    meta.backendId,
+    meta.documentId,
+    'view',
+    { expectedType: meta.docType, expectedName: meta.docName }
   );
 
   if (!blob || blob.size === 0) {
     throw new Error('Server returned an empty document file.');
   }
 
-  const mimeType = (blob.type || '').toLowerCase();
+  const mimeType = (blob.type || contentType || '').toLowerCase();
   if (mimeType.includes('json') || mimeType.includes('html') || mimeType.includes('text/plain')) {
     throw new Error(`Server returned non-document content (${mimeType}) instead of a PDF or image.`);
   }
 
-  const isPdf = mimeType === 'application/pdf';
-  const isImage = mimeType.startsWith('image/');
+  const resolvedName = filename || meta.docName;
+  const lowerName = resolvedName.toLowerCase();
+  const isPdf = mimeType === 'application/pdf' || (!mimeType.startsWith('image/') && lowerName.endsWith('.pdf'));
+  const isImage = mimeType.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(lowerName);
   if (!isPdf && !isImage) {
     throw new Error(`Unsupported document format (${mimeType || 'unknown'}).`);
   }
 
   return {
     status: 'ready',
-    docs: resolvedDocs,
+    docs: meta.resolvedDocs,
     preview: {
       url: URL.createObjectURL(blob),
-      name: finalDocName,
-      mimeType,
+      name: resolvedName,
+      mimeType: mimeType || (isImage ? 'image/*' : 'application/pdf'),
       isPdf,
       isImage,
       revokeOnClose: true,
+      expenseId: meta.backendId,
+      documentId: meta.documentId,
     },
+  };
+};
+
+export interface ExpenseDocumentDownloadResult {
+  status: 'downloaded' | 'not_found';
+  filename?: string;
+  docs?: ExpenseDocumentResponse[];
+}
+
+/**
+ * Triggers a browser file download for an expense document using GET .../file?mode=download.
+ * Cleans up temporary object URLs immediately after initiating download.
+ */
+export const downloadExpenseDocumentFile = async (
+  expenseItem: any,
+  user: any,
+  cachedDocs?: ExpenseDocumentResponse[],
+  targetDocumentId?: number
+): Promise<ExpenseDocumentDownloadResult> => {
+  const meta = await resolveExpenseDocumentMetadata(expenseItem, user, cachedDocs, targetDocumentId);
+  if (meta.notFound) {
+    return { status: 'not_found', docs: meta.resolvedDocs };
+  }
+
+  const triggerBrowserDownload = (href: string, filename: string, shouldRevoke: boolean) => {
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    if (shouldRevoke) {
+      setTimeout(() => {
+        URL.revokeObjectURL(href);
+      }, 1500);
+    }
+  };
+
+  if (meta.externalDirectUrl && !meta.backendId) {
+    triggerBrowserDownload(meta.externalDirectUrl, meta.docName, false);
+    return { status: 'downloaded', filename: meta.docName, docs: meta.resolvedDocs };
+  }
+
+  if (!meta.backendId) {
+    return { status: 'not_found', docs: meta.resolvedDocs };
+  }
+
+  const { blob, filename } = await expensesService.fetchExpenseDocumentFile(
+    meta.backendId,
+    meta.documentId,
+    'download',
+    { expectedType: meta.docType, expectedName: meta.docName }
+  );
+
+  if (!blob || blob.size === 0) {
+    throw new Error('Server returned an empty document file.');
+  }
+
+  const finalFilename = filename || meta.docName || 'expense_document';
+  const objectUrl = URL.createObjectURL(blob);
+  triggerBrowserDownload(objectUrl, finalFilename, true);
+
+  return {
+    status: 'downloaded',
+    filename: finalFilename,
+    docs: meta.resolvedDocs,
   };
 };
 
@@ -1547,38 +1802,56 @@ export const expensesService = {
    * Create Expense Record
    */
   async createExpense(payload: ExpenseCreatePayload): Promise<ExpenseOut> {
+    if (!payload.category || !String(payload.category).trim()) {
+      throw new Error('Category: Field required');
+    }
+    if (!payload.sub_category || !String(payload.sub_category).trim()) {
+      throw new Error('Sub Category: Field required');
+    }
+    if (!payload.expense_date || !String(payload.expense_date).trim()) {
+      throw new Error('Expense Date: Field required');
+    }
+
+    const amountCheck = validateExpenseAmount(payload.amount);
+    if (!amountCheck.valid || amountCheck.numericAmount === undefined || !amountCheck.formattedAmount) {
+      throw new Error(amountCheck.error || 'Amount: Please enter a valid positive amount.');
+    }
+
     const categoryVal = mapToExpenseCategoryEnum(payload.category);
-    const subCategoryVal = (payload.sub_category || 'General').trim();
-    const amountVal = Number(payload.amount) || 0;
-    const expenseDateVal = payload.expense_date || new Date().toISOString();
+    const subCategoryVal = payload.sub_category.trim();
+    const expenseDateVal = payload.expense_date.trim();
 
-    // Swagger / Pydantic schema expects vendor_id as integer.
-    // If not provided, fetch existing vendors from the company or use default.
-    let vendorIdVal: number | undefined = (payload.vendor_id !== undefined && payload.vendor_id !== null)
-      ? Number(payload.vendor_id)
-      : undefined;
+    // Swagger ExpenseCreate requires vendor_id as integer (> 0).
+    // If not explicitly provided, resolve from existing company vendors (never a hardcoded fallback ID).
+    let vendorIdVal: number | undefined =
+      payload.vendor_id !== undefined && payload.vendor_id !== null
+        ? Number(payload.vendor_id)
+        : undefined;
 
-    if (!vendorIdVal || isNaN(vendorIdVal)) {
+    if (!vendorIdVal || !Number.isInteger(vendorIdVal) || vendorIdVal <= 0) {
       try {
         const existingVendors = await this.getVendors();
-        if (existingVendors && existingVendors.length > 0 && existingVendors[0]?.vendor_id) {
-          vendorIdVal = existingVendors[0].vendor_id;
+        const firstValid = existingVendors.find((v) => Number.isInteger(Number(v?.vendor_id)) && Number(v.vendor_id) > 0);
+        if (firstValid) {
+          vendorIdVal = Number(firstValid.vendor_id);
         }
       } catch {
-        // Ignore vendor fetch warning
+        // Ignore vendor lookup warning and validate below
       }
     }
 
-    const sanitizedPayload: any = {
+    if (!vendorIdVal || !Number.isInteger(vendorIdVal) || vendorIdVal <= 0) {
+      throw new Error('Vendor Id: Please enter a valid vendor name so a vendor record can be linked.');
+    }
+
+    const sanitizedPayload: Record<string, string | number | null | undefined> = {
       category: categoryVal,
       sub_category: subCategoryVal,
       expense_date: expenseDateVal,
-      amount: amountVal,
+      amount: amountCheck.formattedAmount,
+      vendor_id: vendorIdVal,
     };
 
-    if (vendorIdVal && !isNaN(vendorIdVal)) {
-      sanitizedPayload.vendor_id = vendorIdVal;
-    }
     if (payload.description !== undefined && payload.description !== null) {
       sanitizedPayload.description = payload.description.trim() || null;
     }
@@ -1604,7 +1877,9 @@ export const expensesService = {
       sanitizedPayload.client_name = payload.client_name.trim() || null;
     }
 
-    // Attempt 1: application/x-www-form-urlencoded (as specified in FastAPI Swagger endpoint)
+    // Swagger POST /{company_slug}/expenses/ strictly expects application/x-www-form-urlencoded.
+    // Never retry validation/server errors (400/422/500) as application/json, which strips form fields
+    // and causes FastAPI to return spurious "Field required" errors for all 5 required fields.
     const formParams = new URLSearchParams();
     for (const [key, val] of Object.entries(sanitizedPayload)) {
       if (val !== null && val !== undefined) {
@@ -1621,22 +1896,19 @@ export const expensesService = {
         body: formParams.toString(),
       });
     } catch (urlEncodedErr: any) {
-      const errorMsg = String(urlEncodedErr?.message || '');
-      console.warn('Form-urlencoded createExpense failed, trying JSON:', errorMsg);
-
-      // Attempt 2: application/json
-      try {
+      if (urlEncodedErr?.status === 415) {
         return await apiService.request('/expenses/', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(sanitizedPayload),
+          body: JSON.stringify({
+            ...sanitizedPayload,
+            amount: amountCheck.numericAmount,
+          }),
         });
-      } catch (jsonErr: any) {
-        console.error('JSON createExpense failed:', jsonErr);
-        throw jsonErr;
       }
+      throw urlEncodedErr;
     }
   },
 
@@ -2020,12 +2292,30 @@ export const expensesService = {
   },
 
   /**
+   * Fetch Expense Document Binary File (View / Download)
+   * GET /{company_slug}/expenses/{expense_id}/documents/{document_id}/file?mode=view|download
+   */
+  async fetchExpenseDocumentFile(
+    expenseId: number,
+    documentId?: number,
+    mode: ExpenseDocumentFileMode = 'view',
+    options?: { expectedType?: string | null; expectedName?: string | null; companySlug?: string | null }
+  ): Promise<ExpenseDocumentFileResult> {
+    return apiService.fetchExpenseDocumentFile(
+      Number(expenseId),
+      documentId ? Number(documentId) : undefined,
+      mode,
+      options
+    );
+  },
+
+  /**
    * Download / View Expense Document
    */
   async downloadExpenseDocument(
     expenseId: number,
     documentId?: number,
-    options?: { expectedType?: string | null; expectedName?: string | null }
+    options?: { mode?: ExpenseDocumentFileMode; expectedType?: string | null; expectedName?: string | null; companySlug?: string | null }
   ): Promise<Blob> {
     return apiService.downloadExpenseDocument(
       Number(expenseId),
