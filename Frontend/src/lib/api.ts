@@ -194,6 +194,21 @@ export interface WorkingHoursSummaryResponse {
   attendances: WorkingHoursAttendanceSummary[];
 }
 
+export interface TaskCommentOut {
+  id: number;
+  task_id: number;
+  user_id: number;
+  user_name: string;
+  user_role: string;
+  comment?: string | null;
+  file_url?: string | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
 class ApiService {
   private baseURL: string;
 
@@ -385,12 +400,28 @@ class ApiService {
     }
   }
 
+  private getValidCompanySlug(): string | null {
+    const raw = localStorage.getItem("company_slug")?.trim();
+    if (!raw || raw === "null" || raw === "undefined") {
+      return null;
+    }
+    return raw;
+  }
+
+  private requireCompanySlug(): string {
+    const slug = this.getValidCompanySlug();
+    if (!slug) {
+      throw new Error("Company context is missing. Please log in or select a company again.");
+    }
+    return slug;
+  }
+
   public async request(endpoint: string, options: RequestInit = {}) {
     let url = `${this.baseURL}${endpoint}`;
 
     // If company_slug is available and the endpoint doesn't already start with it,
     // inject it into the path (except for auth endpoints)
-    const companySlug = localStorage.getItem("company_slug");
+    const companySlug = this.getValidCompanySlug();
     if (companySlug &&
       !endpoint.startsWith("/auth/") &&
       !endpoint.startsWith(`/${companySlug}/`) &&
@@ -516,7 +547,7 @@ class ApiService {
     let url = `${this.baseURL}${endpoint}`;
 
     // If company_slug is available, inject it into the path
-    const companySlug = localStorage.getItem("company_slug");
+    const companySlug = this.getValidCompanySlug();
     if (companySlug && !endpoint.startsWith(`/${companySlug}/`)) {
       url = `${this.baseURL}/${companySlug}${endpoint}`;
       console.debug(`Tenant download path adjusted: ${url}`);
@@ -561,7 +592,7 @@ class ApiService {
         throw error;
       }
 
-      const contentType = response.headers.get("content-type") || "";
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
       if (contentType.includes("application/json")) {
         const rawText = await response.text().catch(() => "");
         if (rawText.trim()) {
@@ -581,7 +612,15 @@ class ApiService {
         }
       }
 
-      return await response.blob();
+      if (contentType.includes("text/html")) {
+        throw new Error("Server returned an unexpected HTML response instead of the requested file.");
+      }
+
+      const blob = await response.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error("Downloaded file is empty.");
+      }
+      return blob;
     } catch (error: any) {
       if (
         error instanceof TypeError &&
@@ -2013,19 +2052,76 @@ class ApiService {
     return this.download(`/reports/task-management?${query.toString()}`);
   }
 
-  // Task Comments
-  async getTaskComments(taskId: number) {
-    return this.request(`/tasks/${taskId}/comments`);
+  private validateTaskCommentUploadFiles(files: File[]): void {
+    const allowedExtensions = [".jpg", ".jpeg", ".png", ".webp"];
+    const allowedMimeTypes = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+    const maxBytes = 5 * 1024 * 1024;
+
+    for (const file of files) {
+      const lowerName = (file.name || "").toLowerCase();
+      const mime = (file.type || "").toLowerCase();
+      const hasAllowedExt = allowedExtensions.some((ext) => lowerName.endsWith(ext));
+      const hasAllowedMime = !mime || allowedMimeTypes.includes(mime);
+
+      if (!hasAllowedExt || !hasAllowedMime) {
+        throw new Error(`"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`);
+      }
+      if (file.size <= 0) {
+        throw new Error(`"${file.name}" is empty and cannot be uploaded.`);
+      }
+      if (file.size > maxBytes) {
+        throw new Error(`"${file.name}" exceeds the 5 MB per-image limit.`);
+      }
+    }
   }
 
-  async addTaskComment(taskId: number, comment?: string, file?: File) {
-    const formData = new FormData();
-
-    if (comment) {
-      formData.append("comment", comment);
+  // Task Comments
+  async getTaskComments(taskId: number): Promise<TaskCommentOut[]> {
+    this.requireCompanySlug();
+    const response = await this.request(`/tasks/${taskId}/comments`);
+    if (Array.isArray(response)) {
+      return response as TaskCommentOut[];
     }
-    if (file) {
-      formData.append("file", file);
+    if (response && typeof response === "object") {
+      const payload = response as { comments?: unknown; data?: unknown };
+      if (Array.isArray(payload.comments)) return payload.comments as TaskCommentOut[];
+      if (Array.isArray(payload.data)) return payload.data as TaskCommentOut[];
+    }
+    return [];
+  }
+
+  async addTaskComment(
+    taskId: number,
+    comment?: string,
+    fileOrFiles?: File | File[],
+  ): Promise<TaskCommentOut[]> {
+    this.requireCompanySlug();
+    const formData = new FormData();
+    const hasComment = typeof comment === "string" && comment.trim().length > 0;
+    const filesList = Array.isArray(fileOrFiles)
+      ? fileOrFiles.filter((f): f is File => f instanceof File)
+      : fileOrFiles instanceof File
+        ? [fileOrFiles]
+        : [];
+
+    if (!hasComment && filesList.length === 0) {
+      throw new Error("Please enter a comment or attach at least one image.");
+    }
+
+    if (filesList.length > 0) {
+      this.validateTaskCommentUploadFiles(filesList);
+    }
+
+    if (hasComment) {
+      formData.append("comment", comment.trim());
+    }
+
+    if (Array.isArray(fileOrFiles)) {
+      filesList.forEach((f) => {
+        formData.append("files", f);
+      });
+    } else if (fileOrFiles instanceof File) {
+      formData.append("file", fileOrFiles);
     }
 
     const response = await this.request(`/tasks/${taskId}/comments`, {
@@ -2033,36 +2129,129 @@ class ApiService {
       body: formData,
     });
 
-    return response;
+    if (Array.isArray(response)) {
+      return response as TaskCommentOut[];
+    }
+    if (response && typeof response === "object") {
+      return [response as TaskCommentOut];
+    }
+    return [];
   }
 
-  async deleteTaskComment(taskId: number, commentId: number) {
-    return this.request(`/tasks/${taskId}/comments/${commentId}`, {
+  async updateTaskComment(
+    taskId: number,
+    commentId: number,
+    comment?: string | null,
+    file?: File | null,
+  ): Promise<TaskCommentOut> {
+    this.requireCompanySlug();
+    const formData = new FormData();
+    const hasComment = typeof comment === "string" && comment.trim().length > 0;
+    const hasFile = file instanceof File;
+
+    if (!hasComment && !hasFile) {
+      throw new Error("Please enter comment text or select a replacement image.");
+    }
+
+    if (hasFile) {
+      this.validateTaskCommentUploadFiles([file]);
+    }
+
+    if (hasComment) {
+      formData.append("comment", comment.trim());
+    }
+    if (hasFile) {
+      formData.append("file", file);
+    }
+
+    return (await this.request(`/tasks/${taskId}/comments/${commentId}`, {
+      method: "PUT",
+      body: formData,
+    })) as TaskCommentOut;
+  }
+
+  async deleteTaskComment(taskId: number, commentId: number): Promise<void> {
+    this.requireCompanySlug();
+    await this.request(`/tasks/${taskId}/comments/${commentId}`, {
       method: "DELETE",
+    });
+  }
+
+  async getTaskCommentFile(
+    taskId: number,
+    commentId: number,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    this.requireCompanySlug();
+    return this.download(`/tasks/${taskId}/comments/${commentId}/file`, {
+      signal,
     });
   }
 
   /**
    * Resolves a backend-returned file path (e.g. `/uploads/...`, `uploads/...`, or `https://...`)
-   * without double-prefixing `/api` when Vite dev proxy is active.
+   * without double-prefixing `/api` or `/{company_slug}`.
    */
   resolveFileUrl(rawUrl: string): string {
     const trimmed = (rawUrl || "").trim();
     if (!trimmed) return "";
-    if (/^(https?:|blob:|data:)/i.test(trimmed)) {
+    if (/^(https?:|blob:|data:)/i.test(trimmed) || trimmed.startsWith("//")) {
       return trimmed;
     }
     const base = this.baseURL.replace(/\/+$/, "");
-    const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    let normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    const companySlug = this.getValidCompanySlug();
+    if (
+      companySlug &&
+      normalizedPath.startsWith("/tasks/") &&
+      !normalizedPath.startsWith(`/${companySlug}/`)
+    ) {
+      normalizedPath = `/${companySlug}${normalizedPath}`;
+    }
     if (base.endsWith("/api") && (normalizedPath === "/api" || normalizedPath.startsWith("/api/"))) {
       return normalizedPath;
     }
     return `${base}${normalizedPath}`;
   }
 
+  private isTrustedBackendUrl(rawUrl: string, resolvedUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith("//") || /^(blob:|data:)/i.test(trimmed)) {
+      return false;
+    }
+    try {
+      const originBase = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+      const parsedResolved = new URL(resolvedUrl, originBase);
+      if (parsedResolved.protocol !== "http:" && parsedResolved.protocol !== "https:") {
+        return false;
+      }
+      const normalizedBase = this.baseURL.replace(/\/+$/, "");
+      const parsedBase = new URL(normalizedBase || "/", originBase);
+      if (parsedResolved.origin !== parsedBase.origin) {
+        return false;
+      }
+      if (normalizedBase.startsWith("/")) {
+        return (
+          parsedResolved.pathname === normalizedBase ||
+          parsedResolved.pathname.startsWith(`${normalizedBase}/`)
+        );
+      }
+      const basePath = parsedBase.pathname.replace(/\/+$/, "");
+      if (basePath && basePath !== "/") {
+        return (
+          parsedResolved.pathname === basePath ||
+          parsedResolved.pathname.startsWith(`${basePath}/`)
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Fetches a persisted task attachment binary via the backend/storage URL,
-   * attaching auth & tenant headers for Staffly backend URLs and rejecting
+   * attaching auth & tenant headers only for verified Staffly backend URLs and rejecting
    * missing/unauthorized/HTML/JSON error payloads cleanly.
    */
   async fetchTaskAttachmentBlob(rawUrl: string, signal?: AbortSignal): Promise<Blob> {
@@ -2071,11 +2260,7 @@ class ApiService {
       throw new Error("This attachment has no persisted server URL. Please ask the task creator to re-upload the image.");
     }
 
-    const normalizedBase = this.baseURL.replace(/\/+$/, "");
-    const isInternalBackend =
-      !rawUrl.trim().match(/^https?:/i) ||
-      (normalizedBase.startsWith("http") && resolvedUrl.startsWith(normalizedBase));
-
+    const isInternalBackend = this.isTrustedBackendUrl(rawUrl, resolvedUrl);
     const headers: Record<string, string> = isInternalBackend ? this.getAuthHeader() : {};
     const response = await fetch(resolvedUrl, { headers, signal });
 

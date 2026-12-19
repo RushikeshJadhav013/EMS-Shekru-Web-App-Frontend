@@ -33,6 +33,7 @@ export interface TemporaryTaskImage {
 
 export interface TaskAttachmentItem {
   id: string;
+  taskId?: number;
   name: string;
   size?: number | null;
   mimeType?: string | null;
@@ -42,6 +43,7 @@ export interface TaskAttachmentItem {
   commentId?: number;
   uploadedBy?: string;
   uploadedAt?: string;
+  cacheVersion?: string;
   canDelete?: boolean;
   isUnavailable?: boolean;
   unavailableReason?: string;
@@ -55,6 +57,8 @@ export const ALLOWED_TASK_IMAGE_TYPES = [
 ] as const;
 
 export const ALLOWED_TASK_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as const;
+export const ALLOWED_TASK_IMAGE_ACCEPT =
+  '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp';
 export const MAX_TASK_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export function formatFileSize(bytes?: number | null): string {
@@ -73,6 +77,59 @@ export function isSupportedTaskImageFile(file: File): boolean {
   if (!hasAllowedExt) return false;
   if (!mime) return true;
   return (ALLOWED_TASK_IMAGE_TYPES as readonly string[]).includes(mime);
+}
+
+export function getTaskImageValidationError(file: File): string | null {
+  if (!isSupportedTaskImageFile(file)) {
+    return `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`;
+  }
+  if (file.size <= 0) {
+    return `"${file.name}" is empty and cannot be attached.`;
+  }
+  if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
+    return `"${file.name}" exceeds the 5 MB limit.`;
+  }
+  return null;
+}
+
+export function validateTaskImageFiles(
+  incomingFiles: FileList | File[],
+  existingFiles: Array<Pick<File, 'name' | 'size' | 'lastModified'>> = [],
+): { validFiles: File[]; errors: string[] } {
+  const filesArray = Array.from(incomingFiles);
+  const validFiles: File[] = [];
+  const errors: string[] = [];
+
+  filesArray.forEach((file) => {
+    const validationError = getTaskImageValidationError(file);
+    if (validationError) {
+      errors.push(validationError);
+      return;
+    }
+
+    const isDuplicate =
+      existingFiles.some(
+        (existing) =>
+          existing.name === file.name &&
+          existing.size === file.size &&
+          existing.lastModified === file.lastModified,
+      ) ||
+      validFiles.some(
+        (accepted) =>
+          accepted.name === file.name &&
+          accepted.size === file.size &&
+          accepted.lastModified === file.lastModified,
+      );
+
+    if (isDuplicate) {
+      errors.push(`"${file.name}" is already selected.`);
+      return;
+    }
+
+    validFiles.push(file);
+  });
+
+  return { validFiles, errors };
 }
 
 export function revokeTaskImages(images: TemporaryTaskImage[]): void {
@@ -113,6 +170,48 @@ export function downloadLocalTaskImage(image: TemporaryTaskImage): void {
   triggerBlobDownload(image.file, image.name || 'task-image');
 }
 
+function normalizeBlobMimeType(blob: Blob, fallbackMime?: string | null): Blob {
+  if (blob.type && blob.type !== 'application/octet-stream') {
+    return blob;
+  }
+  const cleanFallback = (fallbackMime || '').trim();
+  if (!cleanFallback) {
+    return blob;
+  }
+  return new Blob([blob], { type: cleanFallback });
+}
+
+export async function fetchAuthenticatedTaskCommentBlob(
+  taskId: number,
+  commentId: number,
+  fallbackUrl?: string | null,
+  fallbackMime?: string | null,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  try {
+    const blob = await apiService.getTaskCommentFile(taskId, commentId, signal);
+    return normalizeBlobMimeType(blob, fallbackMime);
+  } catch (err: unknown) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    const status =
+      err && typeof err === 'object' && 'status' in err
+        ? Number((err as { status?: unknown }).status)
+        : undefined;
+    const trimmedFallback = (fallbackUrl || '').trim();
+    const isSameFileEndpoint =
+      trimmedFallback.endsWith(`/comments/${commentId}/file`) ||
+      trimmedFallback.includes(`/comments/${commentId}/file?`);
+
+    if (status === 404 && trimmedFallback && !trimmedFallback.startsWith('blob:') && !isSameFileEndpoint) {
+      const fallbackBlob = await apiService.fetchTaskAttachmentBlob(trimmedFallback, signal);
+      return normalizeBlobMimeType(fallbackBlob, fallbackMime);
+    }
+    throw err;
+  }
+}
+
 export async function downloadTaskAttachment(
   image: TaskAttachmentItem | TemporaryTaskImage,
 ): Promise<void> {
@@ -128,12 +227,33 @@ export async function downloadTaskAttachment(
     );
   }
 
+  if (!('source' in image)) {
+    throw new Error('Unable to download unsaved attachment without a local file reference.');
+  }
+
+  if (image.source === 'backend' && image.taskId && image.commentId) {
+    const blob = await fetchAuthenticatedTaskCommentBlob(
+      image.taskId,
+      image.commentId,
+      image.previewUrl,
+      image.mimeType,
+    );
+    triggerBlobDownload(blob, image.name || 'task-attachment');
+    return;
+  }
+
   const blob = await apiService.fetchTaskAttachmentBlob(image.previewUrl);
-  triggerBlobDownload(blob, image.name || 'task-image');
+  triggerBlobDownload(
+    normalizeBlobMimeType(blob, image.mimeType),
+    image.name || 'task-image',
+  );
 }
 
 function isLegacyOrMissingBackendSource(image: TaskAttachmentItem): boolean {
   if (image.isUnavailable) return true;
+  if (image.source === 'backend' && image.taskId && image.commentId) {
+    return Boolean(image.previewUrl?.trim().startsWith('blob:'));
+  }
   if (!image.previewUrl || !image.previewUrl.trim()) return true;
   if (image.source === 'backend' && image.previewUrl.trim().startsWith('blob:')) {
     return true;
@@ -149,11 +269,11 @@ interface TaskAttachmentImageProps {
 }
 
 /**
- * Loads task attachment images with spinner state, authenticated fetch fallback
- * when `<img src>` fails (e.g. protected endpoints or expired storage URLs),
+ * Loads task attachment images with spinner state, authenticated blob fetching
+ * for comment-backed files (never exposing JWT tokens in URLs),
  * and a clean unavailable placeholder so broken native image icons never appear.
  */
-const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
+export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   image,
   imgClassName = 'h-full w-full object-cover',
   compactFallback = false,
@@ -168,10 +288,10 @@ const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
 
-  const isMissingSource =
-    Boolean(image.isUnavailable) ||
-    !image.previewUrl?.trim() ||
-    (image.source === 'backend' && image.previewUrl.trim().startsWith('blob:'));
+  const isMissingSource = isLegacyOrMissingBackendSource(image);
+  const shouldFetchCommentFileAuth = Boolean(
+    image.source === 'backend' && image.taskId && image.commentId && !isMissingSource,
+  );
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -199,6 +319,54 @@ const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
       return;
     }
 
+    if (shouldFetchCommentFileAuth && image.taskId && image.commentId) {
+      attemptedAuthFetchRef.current = true;
+      setSrc('');
+      setIsLoading(true);
+      setErrorText(null);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      fetchAuthenticatedTaskCommentBlob(
+        image.taskId,
+        image.commentId,
+        image.previewUrl,
+        image.mimeType,
+        controller.signal,
+      )
+        .then((blob) => {
+          if (controller.signal.aborted) return;
+          const resolvedMime = (blob.type || image.mimeType || '').toLowerCase();
+          if (resolvedMime && !resolvedMime.startsWith('image/')) {
+            throw new Error('Attachment is not a supported image format.');
+          }
+          const objectUrl = URL.createObjectURL(blob);
+          blobUrlRef.current = objectUrl;
+          setSrc(objectUrl);
+          setErrorText(null);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          const reason =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to load attachment image.';
+          setIsLoading(false);
+          setErrorText(reason);
+          setSrc('');
+          onUnavailableRef.current?.(reason);
+        });
+
+      return () => {
+        controller.abort();
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
+      };
+    }
+
     const resolved = apiService.resolveFileUrl(image.previewUrl);
     setSrc(resolved);
     setIsLoading(true);
@@ -211,7 +379,20 @@ const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
         blobUrlRef.current = null;
       }
     };
-  }, [image.id, image.previewUrl, image.source, isMissingSource, image.unavailableReason]);
+  }, [
+    image.id,
+    image.taskId,
+    image.commentId,
+    image.previewUrl,
+    image.mimeType,
+    image.size,
+    image.name,
+    image.cacheVersion,
+    image.source,
+    isMissingSource,
+    shouldFetchCommentFileAuth,
+    image.unavailableReason,
+  ]);
 
   const handleImageError = async () => {
     if (image.source === 'local' || attemptedAuthFetchRef.current) {
@@ -750,7 +931,22 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
   }
 
   return (
-    <div className="p-4 rounded-lg bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 border-2 border-[#000000] min-w-0 overflow-hidden space-y-3">
+    <div
+      className="p-4 rounded-lg bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 border-2 border-[#000000] min-w-0 overflow-hidden space-y-3"
+      onDragOver={(e) => {
+        if (canUpload && onAddFiles && !isUploading) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onDrop={(e) => {
+        if (canUpload && onAddFiles && !isUploading && e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          e.stopPropagation();
+          onAddFiles(e.dataTransfer.files);
+        }
+      }}
+    >
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h4 className="font-semibold flex items-center gap-2">
           <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shrink-0">
@@ -769,7 +965,7 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
                 ref={detailsUploadInputRef}
                 type="file"
                 multiple
-                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                accept={ALLOWED_TASK_IMAGE_ACCEPT}
                 className="hidden"
                 onChange={(e) => {
                   if (e.target.files && e.target.files.length > 0) {
