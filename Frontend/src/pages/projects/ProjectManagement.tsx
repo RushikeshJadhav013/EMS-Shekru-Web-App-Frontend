@@ -551,22 +551,86 @@ function statusColor(s?: string) {
 }
 
 const normalizeRole = (role: string | null | undefined): string => {
-  const normalized = role?.trim().toLowerCase();
-  switch (normalized) {
-    case "admin":
-      return "admin";
-    case "hr":
-      return "hr";
-    case "manager":
-      return "manager";
-    case "teamlead":
-    case "team_lead":
-      return "team_lead";
-    case "employee":
-    default:
-      return "employee";
+  const normalized = role?.trim().toLowerCase().replace(/[\s-]+/g, "_") || "";
+  if (normalized === "admin") return "admin";
+  if (normalized === "hr") return "hr";
+  if (normalized === "manager") return "manager";
+  if (normalized === "teamlead" || normalized === "team_lead" || normalized.includes("lead")) {
+    return "team_lead";
   }
+  return "employee";
 };
+
+function formatSafeDate(date?: string | null, pattern = "MMM dd, yyyy"): string {
+  if (!date) return "—";
+  const parsed = new Date(date);
+  if (Number.isNaN(parsed.getTime())) return "—";
+  try {
+    return formatDateIST(parsed, pattern);
+  } catch {
+    return "—";
+  }
+}
+
+function normalizeProjectTask(
+  t: any,
+  membersList: Array<{ user_id?: number | string; name?: string }> = [],
+  employeesList: Employee[] = [],
+): ProjectTask {
+  const normStatus = normalizeStatus(t.status || "Pending");
+  let effectiveStatus = t.status || "Pending";
+
+  if (normStatus !== "Completed" && normStatus !== "Cancelled" && t.due_date) {
+    const due = new Date(t.due_date);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (!Number.isNaN(due.getTime()) && due < today) {
+      effectiveStatus = "Overdue";
+    }
+  }
+
+  const assigneeId = t.assigned_to ?? t.user_id;
+  const matchedAssignee =
+    assigneeId !== undefined && assigneeId !== null
+      ? membersList.find((m) => String(m.user_id) === String(assigneeId)) ||
+        employeesList.find((e) => String(e.user_id) === String(assigneeId))
+      : undefined;
+
+  const matchedAssigner =
+    t.assigned_by !== undefined && t.assigned_by !== null
+      ? membersList.find((m) => String(m.user_id) === String(t.assigned_by)) ||
+        employeesList.find((e) => String(e.user_id) === String(t.assigned_by))
+      : undefined;
+
+  const resolvedAssignedToName =
+    t.assigned_to_name ||
+    t.assignee_name ||
+    t.assigned_name ||
+    t.employee_name ||
+    t.user_name ||
+    (t.assigned_to_first_name
+      ? `${t.assigned_to_first_name} ${t.assigned_to_last_name || ""}`.trim()
+      : null) ||
+    matchedAssignee?.name ||
+    undefined;
+
+  const resolvedAssignedByName =
+    (t.assigned_by_name && isNaN(Number(t.assigned_by_name))
+      ? t.assigned_by_name
+      : null) ||
+    matchedAssigner?.name ||
+    t.assigned_by_name ||
+    undefined;
+
+  return {
+    ...t,
+    task_id: t.task_id ?? t.id,
+    task_name: t.task_name || t.title || t.name || "Untitled Task",
+    assigned_to_name: resolvedAssignedToName,
+    assigned_by_name: resolvedAssignedByName,
+    status: effectiveStatus,
+  };
+}
 
 function statusLabel(s?: string) {
   const status = normalizeStatus(s);
@@ -621,21 +685,20 @@ function TaskRow({
       : normalizeStatus(task.status);
 
   // Buttons Need to Appear For Person Who Assigned Tasks or has management role
-  const normalizedUserRole = useMemo(() => {
-    const role = user?.role?.toLowerCase() || "";
-    if (role === "admin") return "admin";
-    if (role === "hr") return "hr";
-    if (role.includes("manager")) return "manager";
-    if (role.includes("lead")) return "team_lead";
-    return "employee";
-  }, [user?.role]);
+  const normalizedUserRole = useMemo(
+    () => normalizeRole(user?.role),
+    [user?.role],
+  );
+  const isTeamLead = normalizedUserRole === "team_lead";
 
-  // isAssigner: user is admin/hr/manager/team_lead OR the person who assigned the task
+  // isAssigner: user is admin/hr/manager OR the person who assigned the task
   const isAssigner = Boolean(
     user?.id &&
     (String(task.assigned_by) === String(user.id) ||
-      ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole))
+      ["admin", "hr", "manager"].includes(normalizedUserRole))
   );
+  // Hide Edit, Reassign/Refresh, and Delete action icons from Team Lead profile only
+  const canEditOrManageTaskRow = !isTeamLead && isAssigner;
   // isAssignee: the task is directly assigned to the logged-in user
   const isAssignedToMe = String(task.user_id || task.assigned_to) === String(user?.id);
 
@@ -687,10 +750,10 @@ function TaskRow({
         </div>
       </TableCell>
       <TableCell className="text-xs font-bold text-slate-600 dark:text-slate-400 tabular-nums">
-        {task.start_date ? formatDateIST(task.start_date, "MMM dd, yyyy") : "—"}
+        {formatSafeDate(task.start_date)}
       </TableCell>
       <TableCell className={`text-xs font-bold tabular-nums ${isOverdue ? 'text-red-600' : 'text-slate-600 dark:text-slate-400'}`}>
-        {task.due_date ? formatDateIST(task.due_date, "MMM dd, yyyy") : "—"}
+        {formatSafeDate(task.due_date)}
       </TableCell>
       <TableCell>
         {(canManageProjects || isAssignedToMe || isAssigner) ? (
@@ -758,7 +821,7 @@ function TaskRow({
               <ArrowRight className="h-4 w-4" />
             </Button>
           )}
-          {isAssigner && (
+          {canEditOrManageTaskRow && (
             <>
               {onEdit && (
                 <Button
@@ -1245,11 +1308,18 @@ export default function ProjectManagement() {
     setIsLoading(true);
     try {
       const data = await apiService.getProjects();
-      const projectList = Array.isArray(data) ? data : data?.projects || [];
-      const normalizedProjects = projectList.map((p: any) => ({
-        ...p,
-        members: (p.members || []).map((m: any) => ({
+      const projectList = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.projects)
+          ? data.projects
+          : Array.isArray(data?.data)
+            ? data.data
+            : [];
+      const normalizedProjects = projectList.map((p: any) => {
+        const pId = p.project_id ?? p.id;
+        const normalizedMembers = (p.members || []).map((m: any) => ({
           ...m,
+          role: m.role || m.user_role || m.project_role || "member",
           name:
             m.name ||
             m.employee_name ||
@@ -1265,33 +1335,10 @@ export default function ProjectManagement() {
             m.position ||
             m.title ||
             null,
-        })),
-        tasks: (p.tasks || [])
-          .map((t: any) => {
-            const normStatus = normalizeStatus(t.status || "Pending");
-            let effectiveStatus = t.status || "Pending";
+        }));
 
-            // Detect overdue automatically
-            if (
-              normStatus !== "Completed" &&
-              normStatus !== "Cancelled" &&
-              t.due_date
-            ) {
-              const due = new Date(t.due_date);
-              const today = new Date();
-              today.setHours(0, 0, 0, 0);
-              if (due < today) {
-                effectiveStatus = "Overdue";
-              }
-            }
-
-            return {
-              ...t,
-              status: effectiveStatus,
-            };
-          })
+        const normalizedTasks = (p.tasks || [])
           .filter((t: any) => {
-            const pId = p.project_id || p.id;
             const tPid =
               t.project_id ??
               t.projectId ??
@@ -1300,8 +1347,16 @@ export default function ProjectManagement() {
             // If task has no project ID info, we assume it belongs if it was returned in the project's payload
             if (tPid === undefined || tPid === null) return true;
             return String(tPid) === String(pId);
-          }),
-      }));
+          })
+          .map((t: any) => normalizeProjectTask(t, normalizedMembers, employees));
+
+        return {
+          ...p,
+          project_id: pId,
+          members: normalizedMembers,
+          tasks: normalizedTasks,
+        };
+      });
       setProjects(normalizedProjects);
     } catch (err: any) {
       toast({
@@ -1817,43 +1872,6 @@ export default function ProjectManagement() {
         return String(pId) === String(projectId);
       });
 
-      // Normalize task field names — backend may use `title` instead of `task_name`,
-      // and assignee name may be in several different fields
-      const tasks = tasksArr.map((t: any) => {
-        const normStatus = normalizeStatus(t.status || "Pending");
-        let effectiveStatus = t.status || "Pending";
-
-        // Detect overdue automatically
-        if (normStatus !== "Completed" && normStatus !== "Cancelled" && t.due_date) {
-          const due = new Date(t.due_date);
-          const now = new Date();
-          // Reset time to start of day for inclusive comparison if needed, 
-          // but here we just follow the same logic as TaskRow
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          if (due < today) {
-            effectiveStatus = "Overdue";
-          }
-        }
-
-        return {
-          ...t,
-          task_id: t.task_id || t.id,
-          task_name: t.task_name || t.title || t.name || "Untitled Task",
-          assigned_to_name:
-            t.assigned_to_name ||
-            t.assignee_name ||
-            t.assigned_name ||
-            t.employee_name ||
-            t.user_name ||
-            (t.assigned_to_first_name
-              ? `${t.assigned_to_first_name} ${t.assigned_to_last_name || ""}`.trim()
-              : null) ||
-            null,
-          status: effectiveStatus,
-        };
-      });
-
       // Normalise Meetings — getProjectMeetings returns any[] directly
       const meetingsRaw =
         meetingsRes.status === "fulfilled" ? meetingsRes.value : null;
@@ -1863,6 +1881,7 @@ export default function ProjectManagement() {
 
       const normalizedMembers = members.map((m: any) => ({
         ...m,
+        role: m.role || m.user_role || m.project_role || "member",
         name:
           m.name ||
           m.employee_name ||
@@ -1878,31 +1897,51 @@ export default function ProjectManagement() {
           m.position ||
           m.title ||
           employees.find((e) => String(e.user_id) === String(m.user_id))?.designation ||
+          m.user_role ||
           m.role ||
           "Member",
       }));
+
+      const effectiveMembers =
+        membersRes.status === "fulfilled"
+          ? normalizedMembers
+          : localProject?.members || [];
+
+      if (tasksRes.status === "rejected") {
+        console.warn("Failed to fetch project tasks:", tasksRes.reason);
+      }
+
+      const tasks = tasksArr.map((t: any) =>
+        normalizeProjectTask(t, effectiveMembers, employees),
+      );
+
+      const fallbackTasks = (
+        Array.isArray(projectData?.tasks)
+          ? projectData.tasks
+          : localProject?.tasks || []
+      ).map((t: any) => normalizeProjectTask(t, effectiveMembers, employees));
+
+      const resolvedTasks =
+        tasksRes.status === "fulfilled" ? tasks : fallbackTasks;
 
       const normalized: Project = {
         ...(localProject || {}),
         ...projectData,
         project_id: projectId,
-        members:
-          membersRes.status === "fulfilled"
-            ? normalizedMembers
-            : localProject?.members || [],
-        tasks: tasksRes.status === "fulfilled" ? tasks : localProject?.tasks || [],
+        members: effectiveMembers,
+        tasks: resolvedTasks,
         meetings:
           meetingsRes.status === "fulfilled"
             ? meetings
             : localProject?.meetings || [],
         member_count:
           projectData?.member_count ??
-          members.length ??
+          effectiveMembers.length ??
           localProject?.member_count ??
           0,
         task_count:
           projectData?.task_count ??
-          tasks.length ??
+          resolvedTasks.length ??
           localProject?.task_count ??
           0,
         person_in_charge_name:
@@ -3004,9 +3043,9 @@ export default function ProjectManagement() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {selectedProject.tasks.map((task: any) => (
+                          {selectedProject.tasks.map((task: any, idx: number) => (
                             <TaskRow
-                              key={task.task_id}
+                              key={task.task_id ?? task.id ?? idx}
                               task={task}
                               project={selectedProject}
                               canManageProjects={canManageProjects}
@@ -4004,45 +4043,59 @@ export default function ProjectManagement() {
           VIEW TASK DIALOG
          ══════════════════════════════════════ */}
       <Dialog open={isViewTaskDialogOpen} onOpenChange={setIsViewTaskDialogOpen}>
-        <DialogContent className="max-w-md rounded-3xl border-0 shadow-2xl overflow-hidden p-0">
-          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-6 text-white">
+        <DialogContent className="w-[95vw] max-w-md max-h-[85vh] flex flex-col rounded-3xl border-0 shadow-2xl overflow-hidden p-0 [&>button]:text-white [&>button]:hover:bg-white/20">
+          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-6 pr-12 text-white shrink-0">
             <h3 className="text-xl font-bold flex items-center gap-2">
               <Eye className="h-5 w-5" /> Task Details
             </h3>
           </div>
-          <div className="p-6 space-y-4 bg-white dark:bg-slate-950">
+          <div className="p-6 space-y-4 bg-white dark:bg-slate-950 flex-1 min-h-0 overflow-y-auto">
             <div>
               <Label className="text-[10px] uppercase font-bold text-slate-400">Task Name</Label>
-              <p className="text-base font-semibold text-slate-800 dark:text-slate-100">{viewingTask?.task_name}</p>
+              <p className="text-base font-semibold text-slate-800 dark:text-slate-100 break-words [overflow-wrap:anywhere]">{viewingTask?.task_name}</p>
             </div>
             {viewingTask?.description && (
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Description</Label>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{viewingTask.description}</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words [overflow-wrap:anywhere]">{viewingTask.description}</p>
               </div>
             )}
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Start Date</Label>
-                <p className="text-sm font-medium">{viewingTask?.start_date ? formatDateIST(viewingTask.start_date, "MMM dd, yyyy") : "—"}</p>
+                <p className="text-sm font-medium">{formatSafeDate(viewingTask?.start_date)}</p>
               </div>
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Due Date</Label>
-                <p className="text-sm font-medium">{viewingTask?.due_date ? formatDateIST(viewingTask.due_date, "MMM dd, yyyy") : "—"}</p>
+                <p className="text-sm font-medium">{formatSafeDate(viewingTask?.due_date)}</p>
               </div>
             </div>
-            <div>
-              <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned To</Label>
-              <p className="text-sm font-medium">{viewingTask?.assigned_to_name || "Unassigned"}</p>
-            </div>
-            <div>
-              <Label className="text-[10px] uppercase font-bold text-slate-400">Status</Label>
-              <div className="mt-1">
-                <TaskStatusBadge status={viewingTask ? (normalizeStatus(viewingTask.status)) : ""} />
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned To</Label>
+                <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">{viewingTask?.assigned_to_name || "Unassigned"}</p>
               </div>
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned By</Label>
+                <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">{viewingTask?.assigned_by_name || "Admin"}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Status</Label>
+                <div className="mt-1">
+                  <TaskStatusBadge status={viewingTask ? (normalizeStatus(viewingTask.status)) : ""} />
+                </div>
+              </div>
+              {viewingTask?.priority && (
+                <div>
+                  <Label className="text-[10px] uppercase font-bold text-slate-400">Priority</Label>
+                  <p className="text-sm font-medium mt-1">{viewingTask.priority}</p>
+                </div>
+              )}
             </div>
           </div>
-          <DialogFooter className="p-4 bg-slate-50 dark:bg-slate-900/50">
+          <DialogFooter className="p-4 bg-slate-50 dark:bg-slate-900/50 shrink-0 border-t border-slate-200 dark:border-slate-800">
             <Button onClick={() => setIsViewTaskDialogOpen(false)} className="w-full rounded-xl">Close</Button>
           </DialogFooter>
         </DialogContent>

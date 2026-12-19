@@ -699,6 +699,19 @@ class ApiService {
     });
   }
 
+  async updateBranchStatus(
+    id: number,
+    status: "active" | "inactive",
+  ): Promise<Branch> {
+    return this.request(`/departments/${id}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+      headers: {
+        "Content-Type": "application/json",
+      },
+    });
+  }
+
   async deleteBranch(id: number): Promise<void> {
     await this.request(`/departments/${id}`, {
       method: "DELETE",
@@ -732,6 +745,10 @@ class ApiService {
 
   async updateDepartment(id: number, data: Partial<BranchData>) {
     return this.updateBranch(id, data);
+  }
+
+  async updateDepartmentStatus(id: number, status: "active" | "inactive") {
+    return this.updateBranchStatus(id, status);
   }
 
   async deleteDepartment(id: number) {
