@@ -189,10 +189,7 @@ const buildTaskAttachmentsFromRecords = (
   task: Pick<TaskWithPassMeta, "id" | "attachments">,
   commentRecords: Array<TaskCommentOut | Record<string, unknown>>,
   currentUserId?: string | number | null,
-  currentUserRole?: string | null,
 ): TaskAttachmentItem[] => {
-  const currentRole = normalizeRole(currentUserRole);
-  const isAdminOrHr = currentRole === "admin" || currentRole === "hr";
   const numericTaskId = Number(task.id);
   const validTaskId = Number.isFinite(numericTaskId) && numericTaskId > 0 ? numericTaskId : undefined;
   const items: TaskAttachmentItem[] = [];
@@ -224,7 +221,9 @@ const buildTaskAttachmentsFromRecords = (
           : typeof comment.created_at === "string"
             ? comment.created_at
             : undefined,
-      canDelete: String(comment.user_id) === String(currentUserId) || isAdminOrHr,
+      canDelete:
+        Boolean(currentUserId) &&
+        String(comment.user_id) === String(currentUserId),
       isUnavailable: isDeadBlob || (!rawUrl && !hasFileName),
       unavailableReason: isDeadBlob
         ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
@@ -3146,9 +3145,8 @@ const TaskManagement: React.FC = () => {
       selectedTask,
       taskComments,
       user?.id,
-      user?.role,
     );
-  }, [selectedTask, taskComments, user?.id, user?.role]);
+  }, [selectedTask, taskComments, user?.id]);
 
   const canUploadSelectedTaskImages = useMemo(() => {
     if (!selectedTask || !user?.id) return false;
@@ -3256,12 +3254,18 @@ const TaskManagement: React.FC = () => {
           description: `"${image.name}" was deleted.`,
         });
       } catch (err: unknown) {
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Delete Failed",
+          title: status === 403 ? "Permission Denied" : "Delete Failed",
           description:
-            err instanceof Error && err.message
-              ? err.message
-              : "You do not have permission to delete this attachment.",
+            status === 403
+              ? "Only the original author can delete this attachment."
+              : err instanceof Error && err.message
+                ? err.message
+                : "You do not have permission to delete this attachment.",
           variant: "destructive",
         });
       } finally {
@@ -3398,19 +3402,37 @@ const TaskManagement: React.FC = () => {
           editingCommentFile,
         );
 
+        const nextUpdated: TaskCommentOut = editingCommentFile
+          ? {
+              ...updated,
+              updated_at:
+                updated.updated_at &&
+                updated.updated_at !== (originalComment.updated_at || originalComment.created_at)
+                  ? updated.updated_at
+                  : new Date().toISOString(),
+            }
+          : {
+              ...originalComment,
+              ...updated,
+              file_url: updated.file_url ?? originalComment.file_url,
+              file_name: updated.file_name ?? originalComment.file_name,
+              file_type: updated.file_type ?? originalComment.file_type,
+              file_size: updated.file_size ?? originalComment.file_size,
+            };
+
         commentMutationSeqRef.current += 1;
         setTaskComments((prev) =>
-          prev.map((c) => (c.id === updated.id ? updated : c)),
+          prev.map((c) => (c.id === nextUpdated.id ? nextUpdated : c)),
         );
         setPreviewTaskImage((prev) => {
-          if (!prev || prev.commentId !== updated.id) return prev;
+          if (!prev || prev.commentId !== nextUpdated.id) return prev;
           return {
             ...prev,
-            name: updated.file_name?.trim() || prev.name,
-            size: updated.file_size ?? prev.size,
-            mimeType: updated.file_type ?? prev.mimeType,
-            previewUrl: (updated.file_url || prev.previewUrl || '').trim(),
-            cacheVersion: updated.updated_at || updated.created_at,
+            name: nextUpdated.file_name?.trim() || prev.name,
+            size: nextUpdated.file_size ?? prev.size,
+            mimeType: nextUpdated.file_type ?? prev.mimeType,
+            previewUrl: (nextUpdated.file_url || prev.previewUrl || '').trim(),
+            cacheVersion: nextUpdated.updated_at || nextUpdated.created_at,
           };
         });
         handleCancelEditComment();
@@ -3420,12 +3442,18 @@ const TaskManagement: React.FC = () => {
         });
       } catch (error: unknown) {
         console.error("Failed to update comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Update Failed",
+          title: status === 403 ? "Permission Denied" : "Update Failed",
           description:
-            error instanceof Error && error.message
-              ? error.message
-              : "Failed to update comment",
+            status === 403
+              ? "Only the original comment author can edit this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to update comment",
           variant: "destructive",
         });
       } finally {
@@ -3510,12 +3538,18 @@ const TaskManagement: React.FC = () => {
         });
       } catch (error: unknown) {
         console.error("Failed to delete comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Error",
+          title: status === 403 ? "Permission Denied" : "Error",
           description:
-            error instanceof Error && error.message
-              ? error.message
-              : "Failed to delete comment",
+            status === 403
+              ? "Only the original comment author can delete this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to delete comment",
           variant: "destructive",
         });
       }
@@ -3603,7 +3637,7 @@ const TaskManagement: React.FC = () => {
         if (editAttachmentRequestRef.current !== reqId) return;
         const records: TaskCommentOut[] = Array.isArray(data) ? data : [];
         setEditExistingAttachments(
-          buildTaskAttachmentsFromRecords(task, records, user?.id, user?.role),
+          buildTaskAttachmentsFromRecords(task, records, user?.id),
         );
       } catch (err: unknown) {
         if (editAttachmentRequestRef.current !== reqId) return;
@@ -3620,7 +3654,7 @@ const TaskManagement: React.FC = () => {
         }
       }
     },
-    [user?.id, user?.role],
+    [user?.id],
   );
 
   const handleEditClick = useCallback(

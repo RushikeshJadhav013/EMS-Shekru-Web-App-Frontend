@@ -4,6 +4,7 @@ import {
   isISTWeekend,
   WEEKEND_RESTRICTION_MESSAGE,
 } from "@/utils/attendanceDateRestriction";
+import type { CallStartRequest, CallTokenResponse } from "@/types/calling";
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "https://api-testing.staffly.space";
@@ -3730,6 +3731,62 @@ class ApiService {
       method: "POST",
       body: JSON.stringify(data),
     });
+  }
+
+  // Calls Module APIs
+  async startCall(payload: CallStartRequest): Promise<CallTokenResponse> {
+    this.requireCompanySlug();
+    return (await this.request("/calls/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })) as CallTokenResponse;
+  }
+
+  async acceptCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/accept`, {
+      method: "PUT",
+    });
+  }
+
+  async rejectCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/reject`, {
+      method: "PUT",
+    });
+  }
+
+  async joinCall(callId: number): Promise<CallTokenResponse> {
+    this.requireCompanySlug();
+    return (await this.request(`/calls/${callId}/join`, {
+      method: "POST",
+    })) as CallTokenResponse;
+  }
+
+  async leaveCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/leave`, {
+      method: "PUT",
+    });
+  }
+
+  async endCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/end`, {
+      method: "PUT",
+    });
+  }
+
+  async markCallMissed(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/missed`, {
+      method: "PUT",
+    });
+  }
+
+  async getCallHistory(): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request("/calls/history");
   }
 }
 

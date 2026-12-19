@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { PhoneOff, AlertCircle, Loader2, Video, Phone } from 'lucide-react';
+import { PhoneOff, AlertCircle, Loader2, Video, Phone, RotateCcw } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,12 +9,14 @@ interface OutgoingCallModalProps {
   call: CallSession;
   localStream: MediaStream | null;
   onEndCall: () => void;
+  onRetryJoin?: () => void;
 }
 
 export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
   call,
   localStream,
   onEndCall,
+  onRetryJoin,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -96,14 +98,28 @@ export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
           </div>
         </div>
 
-        <Button
-          type="button"
-          onClick={onEndCall}
-          className="h-12 px-7 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
-        >
-          <PhoneOff className="h-5 w-5" />
-          {call.status === 'error' || call.status === 'rejected' || call.status === 'busy' ? 'Close' : 'Cancel Call'}
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {call.status === 'error' && call.isAccepted && onRetryJoin && (
+            <Button
+              type="button"
+              onClick={onRetryJoin}
+              className="h-12 px-6 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-2 shadow-lg shadow-emerald-600/30"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Retry Join
+            </Button>
+          )}
+          <Button
+            type="button"
+            onClick={onEndCall}
+            className="h-12 px-7 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
+          >
+            <PhoneOff className="h-5 w-5" />
+            {call.status === 'error' || call.status === 'rejected' || call.status === 'busy' || call.status === 'missed'
+              ? 'Close'
+              : 'Cancel Call'}
+          </Button>
+        </div>
       </div>
     </div>
   );

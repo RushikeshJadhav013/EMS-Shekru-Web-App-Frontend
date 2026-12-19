@@ -22,7 +22,9 @@ export const CallModalHost: React.FC = () => {
     formattedDuration,
     screenShare,
     acceptIncomingCall,
+    retryJoinCall,
     rejectIncomingCall,
+    leaveCall,
     endCall,
     toggleMute,
     toggleCamera,
@@ -34,9 +36,11 @@ export const CallModalHost: React.FC = () => {
       <IncomingCallModal
         call={incomingCall}
         onAccept={() => {
-          acceptIncomingCall();
+          void acceptIncomingCall();
         }}
-        onReject={() => rejectIncomingCall('rejected')}
+        onReject={() => {
+          void rejectIncomingCall();
+        }}
       />
     );
     return typeof document !== 'undefined' ? createPortal(incomingNode, document.body) : incomingNode;
@@ -62,6 +66,7 @@ export const CallModalHost: React.FC = () => {
         call={activeCall}
         localStream={localStream}
         onEndCall={endCall}
+        onRetryJoin={activeCall.isAccepted ? () => { void retryJoinCall(); } : undefined}
       />
     );
   } else if (activeCall.callMode === 'group' && activeCall.callType === 'video') {
@@ -84,6 +89,9 @@ export const CallModalHost: React.FC = () => {
           switchCamera();
         }}
         onSelectAudioOutput={setSelectedAudioOutputId}
+        onLeaveCall={() => {
+          void leaveCall();
+        }}
         onEndCall={endCall}
       />
     );
@@ -121,6 +129,7 @@ export const CallModalHost: React.FC = () => {
         isAudioOutputSupported={isAudioOutputSupported}
         onToggleMute={toggleMute}
         onSelectAudioOutput={setSelectedAudioOutputId}
+        onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}
         onEndCall={endCall}
       />
     );

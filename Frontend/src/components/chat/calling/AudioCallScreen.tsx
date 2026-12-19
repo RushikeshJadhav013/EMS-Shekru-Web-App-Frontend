@@ -15,6 +15,7 @@ interface AudioCallScreenProps {
   isAudioOutputSupported: boolean;
   onToggleMute: () => void;
   onSelectAudioOutput: (deviceId: string) => void;
+  onLeaveCall?: () => void;
   onEndCall: () => void;
 }
 
@@ -27,6 +28,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   isAudioOutputSupported,
   onToggleMute,
   onSelectAudioOutput,
+  onLeaveCall,
   onEndCall,
 }) => {
   const remoteParticipants = call.participants.filter((p) => !p.isLocal);
@@ -57,7 +59,8 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
     if (call.status === 'reconnecting') return 'Reconnecting...';
     if (call.status === 'connecting') return 'Connecting audio...';
     if (call.status === 'ringing') return 'Ringing...';
-    return 'Not connected to remote peer';
+    if (call.isRoomConnected) return 'Waiting for participant...';
+    return 'Connecting to LiveKit room...';
   })();
 
   return (
@@ -148,6 +151,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
       {/* Controls */}
       <CallControls
         callType="audio"
+        callMode={call.callMode}
         isMuted={isMuted}
         isCameraOn={false}
         isScreenSharing={false}
@@ -161,6 +165,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         onStartScreenShare={() => { /* Video only */ }}
         onStopScreenShare={() => { /* Video only */ }}
         onSelectAudioOutput={onSelectAudioOutput}
+        onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}
       />
     </div>

@@ -32,6 +32,7 @@ interface GroupCallScreenProps {
   onToggleCamera: () => void;
   onSwitchCamera: () => void;
   onSelectAudioOutput: (deviceId: string) => void;
+  onLeaveCall?: () => void;
   onEndCall: () => void;
 }
 
@@ -49,8 +50,15 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   onToggleCamera,
   onSwitchCamera,
   onSelectAudioOutput,
+  onLeaveCall,
   onEndCall,
 }) => {
+  const remoteScreenShare = !screenShare.isScreenSharing ? call.remoteScreenShare : undefined;
+  const activeScreenStream = screenShare.isScreenSharing
+    ? screenShare.screenStream
+    : remoteScreenShare?.stream || null;
+  const isLocalPresenter = screenShare.isScreenSharing;
+  const isPresenting = screenShare.isScreenSharing || Boolean(remoteScreenShare);
   const joinedCount = call.participants.filter((p) => p.connectionState === 'connected').length;
   const gridColsClass =
     call.participants.length <= 2
@@ -71,7 +79,11 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
             <h2 className="text-sm sm:text-base font-bold text-white truncate">{call.chatName}</h2>
             <p className="text-[11px] text-slate-400">
               {joinedCount} active / {call.participants.length} members •{' '}
-              {call.isTransportConnected ? formattedDuration : 'Waiting for signaling'}
+              {call.isTransportConnected
+                ? formattedDuration
+                : call.isRoomConnected
+                  ? 'Waiting for participants...'
+                  : 'Connecting...'}
             </p>
           </div>
         </div>
@@ -84,7 +96,11 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
           }
         >
           <Radio className="h-3 w-3" />
-          {call.isTransportConnected ? 'Group Connected' : 'Group Preview'}
+          {call.isTransportConnected
+            ? 'Group Connected'
+            : call.isRoomConnected
+              ? 'Room Ready'
+              : 'Connecting'}
         </Badge>
       </div>
 
@@ -107,17 +123,17 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
       ) : null}
 
       {/* Presentation Mode OR Responsive Group Participant Grid */}
-      {screenShare.isScreenSharing ? (
+      {isPresenting ? (
         <ScreenShareLayout
-          screenStream={screenShare.screenStream}
-          presenterName={screenShare.presenterName}
-          isLocalPresenter
-          displaySurface={screenShare.displaySurface}
-          screenShareInfo={screenShare.screenShareInfo}
+          screenStream={activeScreenStream}
+          presenterName={isLocalPresenter ? screenShare.presenterName : (remoteScreenShare?.presenterName || 'Participant')}
+          isLocalPresenter={isLocalPresenter}
+          displaySurface={isLocalPresenter ? screenShare.displaySurface : undefined}
+          screenShareInfo={isLocalPresenter ? screenShare.screenShareInfo : null}
           isTransportConnected={call.isTransportConnected}
           participants={call.participants}
           audioOutputDeviceId={selectedAudioOutputId}
-          onStopSharing={() => screenShare.stopScreenShare('stopped')}
+          onStopSharing={isLocalPresenter ? () => screenShare.stopScreenShare('stopped') : undefined}
         />
       ) : (
         <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-5 custom-scrollbar">
@@ -137,6 +153,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
       {/* Floating Bottom Controls */}
       <CallControls
         callType={call.callType}
+        callMode="group"
         isMuted={isMuted}
         isCameraOn={isCameraOn}
         isScreenSharing={screenShare.isScreenSharing}
@@ -154,6 +171,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         onStopScreenShare={() => screenShare.stopScreenShare('stopped')}
         onSwitchCamera={onSwitchCamera}
         onSelectAudioOutput={onSelectAudioOutput}
+        onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}
       />
     </div>
