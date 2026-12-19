@@ -273,6 +273,118 @@ class ApiService {
     return headers;
   }
 
+  private formatApiErrorMessage(
+    errorData: unknown,
+    fallbackMessage: string,
+  ): string {
+    if (!errorData || typeof errorData !== "object") {
+      return typeof errorData === "string" && errorData.trim()
+        ? errorData
+        : fallbackMessage;
+    }
+
+    const payload = errorData as {
+      detail?: unknown;
+      message?: unknown;
+      error?: unknown;
+    };
+
+    const formatDetailItem = (item: unknown): string => {
+      if (typeof item === "string") return item;
+      if (!item || typeof item !== "object") return String(item ?? "");
+
+      const obj = item as { loc?: unknown; msg?: unknown; message?: unknown };
+      const rawMsg = String(
+        obj.msg ?? obj.message ?? JSON.stringify(item),
+      ).replace(/^Value error,\s*/i, "");
+
+      if (Array.isArray(obj.loc) && obj.loc.length > 0) {
+        const fieldKey = String(obj.loc[obj.loc.length - 1]);
+        if (fieldKey && !["body", "query", "path"].includes(fieldKey)) {
+          const fieldLabel = fieldKey
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (ch) => ch.toUpperCase());
+          return `${fieldLabel}: ${rawMsg}`;
+        }
+      }
+      return rawMsg;
+    };
+
+    if (payload.detail !== undefined && payload.detail !== null) {
+      if (Array.isArray(payload.detail)) {
+        const messages = payload.detail
+          .map(formatDetailItem)
+          .filter((msg) => msg.trim().length > 0);
+        if (messages.length > 0) {
+          return Array.from(new Set(messages)).join("; ");
+        }
+      } else if (typeof payload.detail === "string") {
+        if (payload.detail.trim()) return payload.detail;
+      } else if (typeof payload.detail === "object") {
+        const detailObj = payload.detail as { message?: unknown; error?: unknown };
+        if (typeof detailObj.message === "string" && detailObj.message.trim()) {
+          return detailObj.message;
+        }
+        if (typeof detailObj.error === "string" && detailObj.error.trim()) {
+          return detailObj.error;
+        }
+        return JSON.stringify(payload.detail);
+      }
+    }
+
+    if (typeof payload.message === "string" && payload.message.trim()) {
+      return payload.message;
+    }
+    if (payload.message && typeof payload.message === "object") {
+      return JSON.stringify(payload.message);
+    }
+    if (typeof payload.error === "string" && payload.error.trim()) {
+      return payload.error;
+    }
+    if (payload.error && typeof payload.error === "object") {
+      return JSON.stringify(payload.error);
+    }
+
+    return fallbackMessage;
+  }
+
+  private isScopeConflictError(status?: number, message?: string): boolean {
+    return (
+      status === 409 ||
+      status === 403 ||
+      Boolean(message?.includes("409")) ||
+      Boolean(message?.includes("403")) ||
+      Boolean(message?.includes("Scope conflict")) ||
+      Boolean(message?.includes("Multiple company"))
+    );
+  }
+
+  private resolveScopeFallbackHeaders(): Record<string, string> | null {
+    try {
+      const storedUser = localStorage.getItem("user");
+      if (!storedUser) return null;
+      const user = JSON.parse(storedUser);
+      const fallbackBranchId = user.branch_id || user.branchId;
+      const fallbackCompanyId = user.company_id || user.companyId;
+      if (!fallbackBranchId) return null;
+
+      console.log(
+        `Setting automatic scope fallback -> Branch: ${fallbackBranchId}, Company: ${fallbackCompanyId}`,
+      );
+      localStorage.setItem("branchId", String(fallbackBranchId));
+      if (fallbackCompanyId) {
+        localStorage.setItem("companyId", String(fallbackCompanyId));
+      }
+
+      return {
+        "X-Branch-Id": String(fallbackBranchId),
+        "X-Company-Id": fallbackCompanyId ? String(fallbackCompanyId) : "",
+      };
+    } catch {
+      return null;
+    }
+  }
+
   public async request(endpoint: string, options: RequestInit = {}) {
     let url = `${this.baseURL}${endpoint}`;
 
@@ -313,31 +425,7 @@ class ApiService {
         let errorMessage = `HTTP error! status: ${response.status}`;
         try {
           const errorData = await response.json();
-          if (errorData.detail) {
-            if (Array.isArray(errorData.detail)) {
-              const formattedMessages = errorData.detail.map((item: any) => {
-                if (typeof item === "string") return item;
-                const rawMsg = String(item?.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, "");
-                if (Array.isArray(item?.loc) && item.loc.length > 0) {
-                  const fieldKey = String(item.loc[item.loc.length - 1]);
-                  if (fieldKey && !["body", "query", "path"].includes(fieldKey)) {
-                    const fieldLabel = fieldKey
-                      .replace(/_/g, " ")
-                      .replace(/\b\w/g, (ch) => ch.toUpperCase());
-                    return `${fieldLabel}: ${rawMsg}`;
-                  }
-                }
-                return rawMsg;
-              });
-              errorMessage = Array.from(new Set(formattedMessages)).join("; ");
-            } else if (typeof errorData.detail === "string") {
-              errorMessage = errorData.detail;
-            } else {
-              errorMessage = JSON.stringify(errorData.detail);
-            }
-          } else if (errorData.message) {
-            errorMessage = errorData.message;
-          }
+          errorMessage = this.formatApiErrorMessage(errorData, errorMessage);
         } catch (parseError) {
           // If JSON parsing fails, use status text
           errorMessage =
@@ -447,13 +535,50 @@ class ApiService {
 
       if (!response.ok) {
         let errorMessage = `HTTP error! status: ${response.status}`;
-        try {
-          const errorData = await response.json();
-          errorMessage = errorData.detail || errorData.message || errorMessage;
-        } catch {
-          errorMessage = response.statusText || errorMessage;
+        const rawText = await response.text().catch(() => "");
+        if (rawText.trim()) {
+          try {
+            const errorData = JSON.parse(rawText);
+            errorMessage = this.formatApiErrorMessage(errorData, errorMessage);
+          } catch {
+            errorMessage = rawText.trim();
+          }
+        } else if (response.statusText) {
+          errorMessage = response.statusText;
         }
-        throw new Error(errorMessage);
+
+        const error = new Error(errorMessage) as Error & { status?: number };
+        error.status = response.status;
+
+        if (
+          response.status === 409 ||
+          errorMessage.includes("Scope conflict") ||
+          errorMessage.includes("Multiple company")
+        ) {
+          window.dispatchEvent(new CustomEvent("scope-conflict"));
+        }
+
+        throw error;
+      }
+
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const rawText = await response.text().catch(() => "");
+        if (rawText.trim()) {
+          try {
+            const jsonPayload = JSON.parse(rawText);
+            throw new Error(
+              this.formatApiErrorMessage(
+                jsonPayload,
+                "Unexpected JSON response while downloading file",
+              ),
+            );
+          } catch (parsedOrThrown) {
+            if (parsedOrThrown instanceof Error && !(parsedOrThrown instanceof SyntaxError)) {
+              throw parsedOrThrown;
+            }
+          }
+        }
       }
 
       return await response.blob();
@@ -507,40 +632,16 @@ class ApiService {
       });
       return Array.isArray(data) ? data : data?.employees || [];
     } catch (error: any) {
-      const isScopeConflict =
-        error.status === 409 ||
-        error.status === 403 ||
-        error.message?.includes("409") ||
-        error.message?.includes("403") ||
-        error.message?.includes("Scope conflict") ||
-        error.message?.includes("Multiple company");
-
-      if (isScopeConflict) {
+      if (this.isScopeConflictError(error.status, error.message)) {
         console.warn("Scope conflict/forbidden detected. Attempting to sync branch/company assignment from user profile...");
         try {
-          const storedUser = localStorage.getItem("user");
-          if (storedUser) {
-            const user = JSON.parse(storedUser);
-            // If the user already has a branch_id in their profile, use it as fallback
-            const fallbackBranchId = user.branch_id || user.branchId;
-            const fallbackCompanyId = user.company_id || user.companyId;
-
-            if (fallbackBranchId) {
-              console.log(`Setting automatic scope fallback -> Branch: ${fallbackBranchId}, Company: ${fallbackCompanyId}`);
-              localStorage.setItem("branchId", String(fallbackBranchId));
-              if (fallbackCompanyId) {
-                localStorage.setItem("companyId", String(fallbackCompanyId));
-              }
-
-              // Retry the request ONCE with the new stored IDs
-              const retryData = await this.request(queryString ? `/employees/${queryString}` : `/employees/`, {
-                headers: {
-                  "X-Branch-Id": String(fallbackBranchId),
-                  "X-Company-Id": fallbackCompanyId ? String(fallbackCompanyId) : ""
-                }
-              });
-              return Array.isArray(retryData) ? retryData : retryData?.employees || [];
-            }
+          const fallbackHeaders = this.resolveScopeFallbackHeaders();
+          if (fallbackHeaders) {
+            // Retry the request ONCE with the new stored IDs
+            const retryData = await this.request(queryString ? `/employees/${queryString}` : `/employees/`, {
+              headers: fallbackHeaders,
+            });
+            return Array.isArray(retryData) ? retryData : retryData?.employees || [];
           }
         } catch (retryError) {
           console.error("Automatic scope resolution failed:", retryError);
@@ -563,6 +664,76 @@ class ApiService {
   }
 
 
+  private async downloadEmployeeExport(
+    format: "pdf" | "csv",
+    params?: {
+      department?: string;
+      role?: string;
+      designation?: string;
+      status?: boolean | string;
+      is_active?: boolean | string;
+      branch_id?: number | string;
+      company_id?: number | string;
+    },
+  ): Promise<Blob> {
+    const queryParams = new URLSearchParams();
+    const extraHeaders: Record<string, string> = {};
+
+    if (params) {
+      if (params.department && params.department !== "all") {
+        queryParams.append("department", params.department);
+      }
+      if (params.role && params.role !== "all") {
+        queryParams.append("role", params.role);
+      }
+      if (params.designation && params.designation !== "all") {
+        queryParams.append("designation", params.designation);
+      }
+
+      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
+      if (activeStatus !== undefined && activeStatus !== "all") {
+        queryParams.append(
+          "is_active",
+          String(
+            activeStatus === "active"
+              ? "true"
+              : activeStatus === "inactive"
+                ? "false"
+                : activeStatus,
+          ),
+        );
+      }
+
+      if (params.branch_id) extraHeaders["X-Branch-Id"] = String(params.branch_id);
+      if (params.company_id) extraHeaders["X-Company-Id"] = String(params.company_id);
+    }
+
+    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
+    const endpoint = `/employees/export/${format}${queryString}`;
+
+    try {
+      return await this.download(endpoint, { headers: extraHeaders });
+    } catch (error: unknown) {
+      const errorStatus =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined;
+      const errorMessage = error instanceof Error ? error.message : undefined;
+      if (this.isScopeConflictError(errorStatus, errorMessage)) {
+        const fallbackHeaders = this.resolveScopeFallbackHeaders();
+        if (fallbackHeaders) {
+          return await this.download(endpoint, {
+            headers: {
+              ...extraHeaders,
+              ...fallbackHeaders,
+            },
+          });
+        }
+      }
+      throw error;
+    }
+  }
+
   // Export all employees to PDF
   async exportEmployeesPDF(params?: {
     department?: string;
@@ -573,27 +744,7 @@ class ApiService {
     branch_id?: number | string;
     company_id?: number | string;
   }): Promise<Blob> {
-    const queryParams = new URLSearchParams();
-    const extraHeaders: Record<string, string> = {};
-
-    if (params) {
-      if (params.department && params.department !== "all") queryParams.append("department", params.department);
-      if (params.role && params.role !== "all") queryParams.append("role", params.role);
-      if (params.designation && params.designation !== "all") queryParams.append("designation", params.designation);
-
-      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
-      if (activeStatus !== undefined && activeStatus !== "all") {
-        queryParams.append("is_active", String(activeStatus === 'active' ? 'true' : activeStatus === 'inactive' ? 'false' : activeStatus));
-      }
-
-      if (params.branch_id) extraHeaders['X-Branch-Id'] = String(params.branch_id);
-      if (params.company_id) extraHeaders['X-Company-Id'] = String(params.company_id);
-    }
-
-    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
-    return this.download(`/employees/export/pdf${queryString}`, {
-      headers: extraHeaders
-    });
+    return this.downloadEmployeeExport("pdf", params);
   }
 
   // Export all employees to CSV
@@ -606,27 +757,7 @@ class ApiService {
     branch_id?: number | string;
     company_id?: number | string;
   }): Promise<Blob> {
-    const queryParams = new URLSearchParams();
-    const extraHeaders: Record<string, string> = {};
-
-    if (params) {
-      if (params.department && params.department !== "all") queryParams.append("department", params.department);
-      if (params.role && params.role !== "all") queryParams.append("role", params.role);
-      if (params.designation && params.designation !== "all") queryParams.append("designation", params.designation);
-
-      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
-      if (activeStatus !== undefined && activeStatus !== "all") {
-        queryParams.append("is_active", String(activeStatus === 'active' ? 'true' : activeStatus === 'inactive' ? 'false' : activeStatus));
-      }
-
-      if (params.branch_id) extraHeaders['X-Branch-Id'] = String(params.branch_id);
-      if (params.company_id) extraHeaders['X-Company-Id'] = String(params.company_id);
-    }
-
-    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
-    return this.download(`/employees/export/csv${queryString}`, {
-      headers: extraHeaders
-    });
+    return this.downloadEmployeeExport("csv", params);
   }
 
   // Alias for getEmployees to satisfy various component imports

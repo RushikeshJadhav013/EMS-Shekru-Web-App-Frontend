@@ -43,6 +43,7 @@ import {
   ToggleRight
 } from 'lucide-react';
 import { format } from 'date-fns';
+import { jsPDF } from 'jspdf';
 import { useNavigate } from 'react-router-dom';
 import { useChat } from '@/contexts/ChatContext';
 import { User, type UserRole } from '@/types';
@@ -635,6 +636,244 @@ const isCurrentMonthNewJoiner = (emp: { status?: string; joiningDate?: string })
   }
 };
 
+const matchesEmployeeDirectoryFilters = (
+  emp: EmployeeRecord | null | undefined,
+  filters: {
+    search?: string;
+    department: string;
+    role: string;
+    status: string;
+  },
+): boolean => {
+  if (!emp) return false;
+  // Exclude Admin users - Admin should not appear in employee lists
+  if (emp.role === 'admin') {
+    return false;
+  }
+
+  const query = (filters.search ?? '').trim().toLowerCase();
+  if (query) {
+    const name = String(emp.name ?? '');
+    const employeeId = String(emp.employeeId ?? '');
+    const email = String(emp.email ?? '');
+    const matchesSearch =
+      name.toLowerCase().includes(query) ||
+      employeeId.toLowerCase().includes(query) ||
+      email.toLowerCase().includes(query);
+    if (!matchesSearch) return false;
+  }
+
+  const deptStr = typeof emp.department === 'string' ? emp.department : normalizeStringField(emp.department);
+  const matchesDepartment =
+    filters.department === 'all' ||
+    (deptStr
+      ? deptStr
+          .split(',')
+          .map((d: string) => d.trim().toLowerCase())
+          .includes(filters.department.toLowerCase())
+      : false);
+  if (!matchesDepartment) return false;
+
+  const roleStr = typeof emp.role === 'string' ? emp.role : normalizeStringField(emp.role);
+  const matchesRole =
+    filters.role === 'all' ||
+    (Boolean(roleStr) &&
+      roleStr.toLowerCase().replace(/[\s_]+/g, '') ===
+        filters.role.toLowerCase().replace(/[\s_]+/g, ''));
+  if (!matchesRole) return false;
+
+  const statusStr = typeof emp.status === 'string' ? emp.status : normalizeStringField(emp.status);
+  if (filters.status === 'all') {
+    // Ex Employees must only be shown when explicitly filtering by Ex Employee
+    return !isExEmployeeStatus(statusStr);
+  }
+  if (filters.status === 'new-joinee') {
+    return !isExEmployeeStatus(statusStr) && isCurrentMonthNewJoiner(emp);
+  }
+  if (filters.status === 'ex-employee') {
+    return isExEmployeeStatus(statusStr);
+  }
+  return Boolean(statusStr) && statusStr.toLowerCase() === filters.status.toLowerCase();
+};
+
+const formatRoleForExport = (role?: string): string => {
+  if (!role) return '-';
+  return role
+    .split(/[\s_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ');
+};
+
+const formatStatusForExport = (status?: string): string => {
+  if (!status) return '-';
+  if (isExEmployeeStatus(status)) return 'Ex-Employee';
+  return status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
+};
+
+const escapeCSVCell = (value: unknown): string => {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+};
+
+const buildEmployeeExportCSVBlob = (records: EmployeeRecord[]): Blob => {
+  const headers = [
+    'Employee ID',
+    'Name',
+    'Email',
+    'Department',
+    'Role',
+    'Designation',
+    'Phone',
+    'Alternate Phone',
+    'Joining Date',
+    'Status',
+    'Shift',
+    'Employee Type',
+  ];
+
+  const rows = records.map((emp) => [
+    emp.employeeId || '-',
+    emp.name || '-',
+    emp.email || '-',
+    emp.department || '-',
+    formatRoleForExport(emp.role),
+    formatDesignation(emp.designation) || '-',
+    emp.phone || '-',
+    emp.alternatePhone || '-',
+    formatDisplayDate(emp.joiningDate),
+    formatStatusForExport(emp.status),
+    emp.shift ? emp.shift.charAt(0).toUpperCase() + emp.shift.slice(1) : '-',
+    emp.employeeType ? emp.employeeType.charAt(0).toUpperCase() + emp.employeeType.slice(1) : '-',
+  ]);
+
+  const csvContent = [
+    headers.map(escapeCSVCell).join(','),
+    ...rows.map((row) => row.map(escapeCSVCell).join(',')),
+  ].join('\r\n');
+
+  return new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+};
+
+const buildEmployeeExportPDFBlob = (
+  records: EmployeeRecord[],
+  filters: { status: string; department: string; role: string },
+): Blob => {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const margin = 36;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const tableWidth = pageWidth - margin * 2;
+
+  const columns = [
+    { title: 'Employee ID', width: tableWidth * 0.11 },
+    { title: 'Name', width: tableWidth * 0.14 },
+    { title: 'Email', width: tableWidth * 0.19 },
+    { title: 'Department', width: tableWidth * 0.16 },
+    { title: 'Role', width: tableWidth * 0.09 },
+    { title: 'Designation', width: tableWidth * 0.13 },
+    { title: 'Phone', width: tableWidth * 0.1 },
+    { title: 'Status', width: tableWidth * 0.08 },
+  ];
+
+  const statusLabel =
+    filters.status === 'all' ? 'All Status' : formatStatusForExport(filters.status);
+  const deptLabel = filters.department === 'all' ? 'All Departments' : filters.department;
+  const roleLabel = filters.role === 'all' ? 'All Roles' : formatRoleForExport(filters.role);
+  const headerHeight = 24;
+  let y = 96;
+
+  const drawHeader = () => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Employee Directory Report', margin, 42);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Filters: Status: ${statusLabel}  |  Department: ${deptLabel}  |  Role: ${roleLabel}`,
+      margin,
+      62,
+    );
+    doc.text(`Generated: ${formatDateIST(new Date(), 'MMM dd, yyyy')}`, margin, 78);
+    doc.text(`Total Employees: ${records.length}`, pageWidth - margin, 78, { align: 'right' });
+
+    doc.setFillColor(79, 70, 229);
+    doc.rect(margin, y, tableWidth, headerHeight, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(255, 255, 255);
+
+    let x = margin;
+    columns.forEach((col) => {
+      doc.text(col.title, x + 6, y + 15);
+      x += col.width;
+    });
+    y += headerHeight;
+  };
+
+  drawHeader();
+
+  records.forEach((emp, index) => {
+    const values = [
+      emp.employeeId || '-',
+      emp.name || '-',
+      emp.email || '-',
+      emp.department || '-',
+      formatRoleForExport(emp.role),
+      formatDesignation(emp.designation) || '-',
+      emp.phone || '-',
+      formatStatusForExport(emp.status),
+    ];
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+
+    const cellLines = values.map((val, colIdx) => {
+      const lines = doc.splitTextToSize(String(val || '-'), columns[colIdx].width - 12);
+      if (lines.length <= 4) return lines;
+      const clipped = lines.slice(0, 4);
+      clipped[3] = `${String(clipped[3]).slice(0, Math.max(0, String(clipped[3]).length - 3))}...`;
+      return clipped;
+    });
+
+    const rowHeight = Math.max(24, Math.max(...cellLines.map((l) => l.length)) * 10 + 10);
+
+    if (y + rowHeight > pageHeight - margin) {
+      doc.addPage();
+      y = 96;
+      drawHeader();
+    }
+
+    if (index % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y, tableWidth, rowHeight, 'F');
+    }
+
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, y + rowHeight, margin + tableWidth, y + rowHeight);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+
+    let x = margin;
+    cellLines.forEach((lines, colIdx) => {
+      doc.text(lines, x + 6, y + 14);
+      x += columns[colIdx].width;
+    });
+
+    y += rowHeight;
+  });
+
+  return doc.output('blob');
+};
+
 
 export default function EmployeeManagement() {
   const { t } = useLanguage();
@@ -1053,47 +1292,14 @@ export default function EmployeeManagement() {
 
 
   const filteredEmployees = useMemo(() => {
-    return employees.filter(emp => {
-      if (!emp) return false;
-      // ✅ Exclude Admin users - Admin is the boss and should not appear in employee lists
-      if (emp.role === 'admin') {
-        return false;
-      }
-
-      const query = searchQuery.trim().toLowerCase();
-      const name = String(emp.name ?? '');
-      const employeeId = String(emp.employeeId ?? '');
-      const email = String(emp.email ?? '');
-
-      const matchesSearch =
-        name.toLowerCase().includes(query) ||
-        employeeId.toLowerCase().includes(query) ||
-        email.toLowerCase().includes(query);
-      const deptStr = typeof emp.department === 'string' ? emp.department : normalizeStringField(emp.department);
-      const matchesDepartment = selectedDepartment === 'all' || (
-        deptStr
-          ? deptStr.split(',').map((d: string) => d.trim().toLowerCase()).includes(selectedDepartment.toLowerCase())
-          : false
-      );
-      const roleStr = typeof emp.role === 'string' ? emp.role : normalizeStringField(emp.role);
-      const matchesRole = selectedRole === 'all' ||
-        (Boolean(roleStr) && roleStr.toLowerCase().replace(/[\s_]+/g, '') === selectedRole.toLowerCase().replace(/[\s_]+/g, ''));
-
-      let matchesStatus = false;
-      const statusStr = typeof emp.status === 'string' ? emp.status : normalizeStringField(emp.status);
-      if (selectedStatus === 'all') {
-        // Ex Employees must only be shown when explicitly filtering by Ex Employee
-        matchesStatus = !isExEmployeeStatus(statusStr);
-      } else if (selectedStatus === 'new-joinee') {
-        matchesStatus = isCurrentMonthNewJoiner(emp);
-      } else if (selectedStatus === 'ex-employee') {
-        matchesStatus = isExEmployeeStatus(statusStr);
-      } else {
-        matchesStatus = Boolean(statusStr) && statusStr.toLowerCase() === selectedStatus.toLowerCase();
-      }
-
-      return matchesSearch && matchesDepartment && matchesRole && matchesStatus;
-    });
+    return employees.filter((emp) =>
+      matchesEmployeeDirectoryFilters(emp, {
+        search: searchQuery,
+        department: selectedDepartment,
+        role: selectedRole,
+        status: selectedStatus,
+      }),
+    );
   }, [employees, searchQuery, selectedDepartment, selectedRole, selectedStatus]);
 
   // Paginated employees
@@ -2334,9 +2540,78 @@ export default function EmployeeManagement() {
         company_id: companyId || undefined
       };
 
-      const blob = exportType === 'csv'
-        ? await apiService.exportEmployeesCSV(filtersWithScope)
-        : await apiService.exportEmployeesPDF(filtersWithScope);
+      let blob: Blob | null = null;
+      const canTryBackendExport =
+        exportFilters.status !== 'ex-employee' && exportFilters.status !== 'new-joinee';
+
+      if (canTryBackendExport) {
+        try {
+          const backendBlob = exportType === 'csv'
+            ? await apiService.exportEmployeesCSV(filtersWithScope)
+            : await apiService.exportEmployeesPDF(filtersWithScope);
+
+          const blobType = (backendBlob?.type || '').toLowerCase();
+          if (
+            backendBlob &&
+            backendBlob.size > 0 &&
+            !blobType.includes('application/json') &&
+            !blobType.includes('text/html')
+          ) {
+            blob = backendBlob;
+          }
+        } catch (backendError: unknown) {
+          const status =
+            backendError && typeof backendError === 'object' && 'status' in backendError
+              ? Number((backendError as { status?: unknown }).status)
+              : undefined;
+          const backendMsg = backendError instanceof Error ? backendError.message : '';
+          if (status === 401 || backendMsg.includes('Cannot connect to backend server')) {
+            throw backendError;
+          }
+          console.warn('Backend employee export failed, falling back to filtered directory export:', backendError);
+        }
+      }
+
+      if (!blob) {
+        const parsedBranchId = branchId && !Number.isNaN(Number(branchId)) ? Number(branchId) : undefined;
+        const parsedCompanyId = companyId && !Number.isNaN(Number(companyId)) ? Number(companyId) : undefined;
+        const isActiveParam =
+          exportFilters.status === 'active'
+            ? 'true'
+            : exportFilters.status === 'inactive'
+              ? 'false'
+              : exportFilters.status === 'ex-employee'
+                ? 'ex-employee'
+                : 'all';
+
+        const rawEmployees = await apiService.getEmployees({
+          is_active: isActiveParam,
+          branch_id: parsedBranchId,
+          company_id: parsedCompanyId,
+        });
+        const mappedEmployees = Array.isArray(rawEmployees)
+          ? rawEmployees.map(mapEmployeeData).filter(Boolean)
+          : [];
+        const exportRecords = mappedEmployees.filter((emp) =>
+          matchesEmployeeDirectoryFilters(emp, {
+            department: exportFilters.department,
+            role: exportFilters.role,
+            status: exportFilters.status,
+          }),
+        );
+
+        if (exportRecords.length === 0) {
+          toast({
+            title: 'No Data to Export',
+            description: 'No employees match the selected filters.',
+          });
+          return;
+        }
+
+        blob = exportType === 'csv'
+          ? buildEmployeeExportCSVBlob(exportRecords)
+          : buildEmployeeExportPDFBlob(exportRecords, exportFilters);
+      }
 
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -2353,9 +2628,16 @@ export default function EmployeeManagement() {
       });
     } catch (error) {
       console.error(`Failed to export ${exportType}:`, error);
+      const fallbackMsg = `Failed to export ${exportType.toUpperCase()}`;
+      const description =
+        error instanceof Error && error.message && error.message !== '[object Object]'
+          ? error.message
+          : typeof error === 'string' && error.trim()
+            ? error
+            : fallbackMsg;
       toast({
         title: 'Error',
-        description: error instanceof Error ? error.message : `Failed to export ${exportType.toUpperCase()}`,
+        description,
         variant: 'destructive'
       });
     } finally {
@@ -5097,6 +5379,8 @@ export default function EmployeeManagement() {
                     <SelectItem value="all">All Status</SelectItem>
                     <SelectItem value="active">Active</SelectItem>
                     <SelectItem value="inactive">Inactive</SelectItem>
+                    <SelectItem value="ex-employee">Ex Employee</SelectItem>
+                    <SelectItem value="new-joinee">New Joinee</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
