@@ -1433,7 +1433,6 @@ const AddEditSalary = () => {
                                                 <CardTitle className="flex items-center gap-2" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>
                                                     <FileText className="h-5 w-5 text-orange-600 dark:text-orange-400" />
                                                     Manual Compensation Entry
-                                                    <Badge variant="destructive" className="ml-2">Admin Only</Badge>
                                                 </CardTitle>
                                                 <CardDescription style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Provide exact annual values for each salary component.</CardDescription>
                                             </CardHeader>

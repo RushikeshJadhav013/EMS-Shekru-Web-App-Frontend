@@ -123,13 +123,13 @@ interface Interview {
   round_type: string;
   panel_members: number[];
   status:
-  | "scheduled"
-  | "completed"
-  | "cancelled"
-  | "rescheduled"
-  | "no_show"
-  | "selected"
-  | "rejected";
+    | "scheduled"
+    | "completed"
+    | "cancelled"
+    | "rescheduled"
+    | "no_show"
+    | "selected"
+    | "rejected";
   scheduled_by?: number;
   scheduled_at: string;
   updated_at: string | null;
@@ -228,6 +228,20 @@ export default function HiringManagement() {
     posted_on_indeed: false,
     posted_on_other: false,
   });
+
+  type VacancyFormErrorField =
+    | "title"
+    | "department"
+    | "location"
+    | "description"
+    | "salary_range"
+    | "responsibilities"
+    | "requirements"
+    | "nice_to_have_skills";
+
+  const [vacancyFormErrors, setVacancyFormErrors] = useState<
+    Partial<Record<VacancyFormErrorField, string>>
+  >({});
 
   const [socialMediaData, setSocialMediaData] = useState({
     platforms: [] as string[],
@@ -573,13 +587,67 @@ export default function HiringManagement() {
     };
   }, [vacancies, candidates, interviews]);
 
-  const validateVacancyForm = (): string | null => {
-    if (!vacancyFormData.title.trim()) return "Job Title is required.";
-    if (!vacancyFormData.department.trim()) return "Department is required.";
-    if (!vacancyFormData.location.trim()) return "Location is required.";
-    if (!vacancyFormData.description.trim())
-      return "Job Description is required.";
-    return null;
+  const updateVacancyField = <K extends keyof typeof vacancyFormData>(
+    field: K,
+    value: (typeof vacancyFormData)[K],
+  ) => {
+    setVacancyFormData((prev) => ({
+      ...prev,
+      [field]: value,
+    }));
+
+    if (
+      (field === "title" ||
+        field === "department" ||
+        field === "location" ||
+        field === "description" ||
+        field === "salary_range" ||
+        field === "responsibilities" ||
+        field === "requirements" ||
+        field === "nice_to_have_skills") &&
+      typeof value === "string" &&
+      value.trim()
+    ) {
+      const errorField: VacancyFormErrorField = field;
+      setVacancyFormErrors((prev) => {
+        if (!prev[errorField]) return prev;
+        const next = { ...prev };
+        delete next[errorField];
+        return next;
+      });
+    }
+  };
+
+  const validateVacancyForm = (): boolean => {
+    const errors: Partial<Record<VacancyFormErrorField, string>> = {};
+
+    if (!vacancyFormData.title.trim()) {
+      errors.title = "Job Title is required.";
+    }
+    if (!vacancyFormData.department.trim()) {
+      errors.department = "Department is required.";
+    }
+    if (!vacancyFormData.location.trim()) {
+      errors.location = "Location is required.";
+    }
+    if (!vacancyFormData.salary_range.trim()) {
+      errors.salary_range = "Salary Range is required.";
+    }
+    if (!vacancyFormData.description.trim()) {
+      errors.description = "Job Description is required.";
+    }
+    if (!vacancyFormData.responsibilities.trim()) {
+      errors.responsibilities = "Responsibilities is required.";
+    }
+    if (!vacancyFormData.requirements.trim()) {
+      errors.requirements = "Requirements is required.";
+    }
+    if (!vacancyFormData.nice_to_have_skills.trim()) {
+      errors.nice_to_have_skills = "Nice-to-Have Skills is required.";
+    }
+
+    setVacancyFormErrors(errors);
+    return Object.keys(errors).length === 0;
   };
 
   const buildSanitizedVacancyPayload = (isUpdate = false) => {
@@ -607,11 +675,10 @@ export default function HiringManagement() {
   };
 
   const handleCreateVacancy = async () => {
-    const validationError = validateVacancyForm();
-    if (validationError) {
+    if (!validateVacancyForm()) {
       toast({
         title: "Error",
-        description: validationError,
+        description: "Please fill in all required fields.",
         variant: "destructive",
       });
       return;
@@ -641,11 +708,10 @@ export default function HiringManagement() {
   const handleUpdateVacancy = async () => {
     if (!selectedVacancy) return;
 
-    const validationError = validateVacancyForm();
-    if (validationError) {
+    if (!validateVacancyForm()) {
       toast({
         title: "Error",
-        description: validationError,
+        description: "Please fill in all required fields.",
         variant: "destructive",
       });
       return;
@@ -1476,6 +1542,7 @@ export default function HiringManagement() {
       posted_on_indeed: false,
       posted_on_other: false,
     });
+    setVacancyFormErrors({});
   };
 
   const applyFormatting = (
@@ -1532,6 +1599,14 @@ export default function HiringManagement() {
       ...prev,
       [field]: newValue,
     }));
+    if (newValue.trim()) {
+      setVacancyFormErrors((prev) => {
+        if (!prev[field]) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
 
     requestAnimationFrame(() => {
       textarea.focus();
@@ -1679,6 +1754,7 @@ export default function HiringManagement() {
       posted_on_indeed: vacancy.posted_on_indeed ?? false,
       posted_on_other: vacancy.posted_on_other ?? false,
     });
+    setVacancyFormErrors({});
     setIsVacancyDialogOpen(true);
   };
 
@@ -1947,13 +2023,11 @@ export default function HiringManagement() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Departments</SelectItem>
-                        {
-                          normalizeDepartmentNames(departments).map((dept) => (
-                            <SelectItem key={dept} value={dept}>
-                              {dept}
-                            </SelectItem>
-                          ))
-                        }
+                      {normalizeDepartmentNames(departments).map((dept) => (
+                        <SelectItem key={dept} value={dept}>
+                          {dept}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 )}
@@ -2037,13 +2111,90 @@ export default function HiringManagement() {
                   <Table className="w-full min-w-[760px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="w-[22%] px-2.5 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TITLE</TableHead>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
-                        <TableHead className="w-[17%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>LOCATION</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>TYPE</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATES</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead
+                          className="w-[22%] px-2.5 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          TITLE
+                        </TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          DEPARTMENT
+                        </TableHead>
+                        <TableHead
+                          className="w-[17%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          LOCATION
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          TYPE
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          CANDIDATES
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          STATUS
+                        </TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          ACTIONS
+                        </TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -2051,19 +2202,50 @@ export default function HiringManagement() {
                         const locationText = (vacancy.location || "").trim();
                         return (
                           <TableRow key={vacancy.vacancy_id}>
-                            <TableCell className="w-[22%] px-2.5 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <TableCell
+                              className="w-[22%] px-2.5 py-3 text-center"
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
                               <div className="min-w-0 w-full flex justify-center">
-                                <p className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200" title={vacancy.title}>
+                                <p
+                                  className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200"
+                                  title={vacancy.title}
+                                >
                                   {vacancy.title}
                                 </p>
                               </div>
                             </TableCell>
-                            <TableCell className="w-[14%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]" title={vacancy.department} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <TableCell
+                              className="w-[14%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]"
+                              title={vacancy.department}
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
                               {vacancy.department || "-"}
                             </TableCell>
-                            <TableCell className="w-[17%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <TableCell
+                              className="w-[17%] px-2 py-3 text-center"
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
                               {locationText ? (
-                                <div className="inline-flex items-center justify-center gap-1 max-w-full min-w-0" title={locationText}>
+                                <div
+                                  className="inline-flex items-center justify-center gap-1 max-w-full min-w-0"
+                                  title={locationText}
+                                >
                                   <MapPin className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                   <span className="min-w-0 break-words [overflow-wrap:anywhere] line-clamp-2 text-center">
                                     {locationText}
@@ -2073,10 +2255,29 @@ export default function HiringManagement() {
                                 <span className="text-muted-foreground">-</span>
                               )}
                             </TableCell>
-                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[11%] px-2 py-3 text-center capitalize whitespace-nowrap">
-                              {(vacancy.employment_type || "").replace("-", " ") || "-"}
+                            <TableCell
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                              className="w-[11%] px-2 py-3 text-center capitalize whitespace-nowrap"
+                            >
+                              {(vacancy.employment_type || "").replace(
+                                "-",
+                                " ",
+                              ) || "-"}
                             </TableCell>
-                            <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="w-[11%] px-2 py-3 text-center whitespace-nowrap font-medium">
+                            <TableCell
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                              className="w-[11%] px-2 py-3 text-center whitespace-nowrap font-medium"
+                            >
                               {vacancy.candidates_count}
                             </TableCell>
                             <TableCell className="w-[11%] px-2 py-3 text-center whitespace-nowrap">
@@ -2254,56 +2455,238 @@ export default function HiringManagement() {
                   <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>NAME</TableHead>
-                        <TableHead className="w-[17%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>EMAIL</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>PHONE</TableHead>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>POSITION</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DEPARTMENT</TableHead>
-                        <TableHead className="w-[10%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>APPLIED DATE</TableHead>
-                        <TableHead className="w-[11%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="w-[12%] px-1.5 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          NAME
+                        </TableHead>
+                        <TableHead
+                          className="w-[17%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          EMAIL
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          PHONE
+                        </TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          POSITION
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          DEPARTMENT
+                        </TableHead>
+                        <TableHead
+                          className="w-[10%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          APPLIED DATE
+                        </TableHead>
+                        <TableHead
+                          className="w-[11%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          STATUS
+                        </TableHead>
+                        <TableHead
+                          className="w-[12%] px-1.5 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          ACTIONS
+                        </TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {paginatedCandidates.map((candidate) => (
                         <TableRow key={candidate.candidate_id}>
-                          <TableCell className="w-[14%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
+                          <TableCell
+                            className="w-[14%] px-2 py-3 text-center"
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
                             <div className="min-w-0 w-full flex justify-center">
-                              <p className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200" title={candidate.name}>
+                              <p
+                                className="w-full min-w-0 text-center line-clamp-2 break-words [overflow-wrap:anywhere] font-semibold text-slate-800 dark:text-slate-200"
+                                title={candidate.name}
+                              >
                                 {candidate.name}
                               </p>
                             </div>
                           </TableCell>
-                          <TableCell className="w-[17%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={candidate.email}>{candidate.email}</span>
+                          <TableCell
+                            className="w-[17%] px-2 py-3 text-center"
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
+                            <span
+                              className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                              title={candidate.email}
+                            >
+                              {candidate.email}
+                            </span>
                           </TableCell>
-                          <TableCell className="w-[11%] px-2 py-3 text-center whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.phone || "-"}</TableCell>
-                          <TableCell className="w-[14%] px-2 py-3 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            <span className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={candidate.vacancy_title || "-"}>{candidate.vacancy_title || "-"}</span>
+                          <TableCell
+                            className="w-[11%] px-2 py-3 text-center whitespace-nowrap"
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
+                            {candidate.phone || "-"}
                           </TableCell>
-                          <TableCell className="w-[11%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]" title={candidate.vacancy_department || "-"} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{candidate.vacancy_department || "-"}</TableCell>
-                          <TableCell className="w-[10%] px-2 py-3 text-center whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>
-                            {candidate.applied_at ? formatDateIST(candidate.applied_at, "MMM dd, yyyy") : "N/A"}
+                          <TableCell
+                            className="w-[14%] px-2 py-3 text-center"
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
+                            <span
+                              className="block w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                              title={candidate.vacancy_title || "-"}
+                            >
+                              {candidate.vacancy_title || "-"}
+                            </span>
+                          </TableCell>
+                          <TableCell
+                            className="w-[11%] px-2 py-3 text-center break-words [overflow-wrap:anywhere]"
+                            title={candidate.vacancy_department || "-"}
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
+                            {candidate.vacancy_department || "-"}
+                          </TableCell>
+                          <TableCell
+                            className="w-[10%] px-2 py-3 text-center whitespace-nowrap"
+                            style={{
+                              fontFamily:
+                                "Inter, system-ui, -apple-system, sans-serif",
+                              color: "#000000",
+                              fontSize: "13px",
+                            }}
+                          >
+                            {candidate.applied_at
+                              ? formatDateIST(
+                                  candidate.applied_at,
+                                  "MMM dd, yyyy",
+                                )
+                              : "N/A"}
                           </TableCell>
                           <TableCell className="w-[11%] px-1.5 py-3 text-center">
                             <div className="flex justify-center w-full min-w-0">
                               <Select
                                 value={candidate.status}
                                 onValueChange={(value) =>
-                                  handleUpdateCandidateStatus(candidate.candidate_id, value)
+                                  handleUpdateCandidateStatus(
+                                    candidate.candidate_id,
+                                    value,
+                                  )
                                 }
                               >
-                                <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }} className="w-full max-w-[115px] h-8 border-2 border-[#000000]">
+                                <SelectTrigger
+                                  style={{
+                                    fontFamily:
+                                      "Inter, system-ui, -apple-system, sans-serif",
+                                    color: "#000000",
+                                    fontSize: "13px",
+                                  }}
+                                  className="w-full max-w-[115px] h-8 border-2 border-[#000000]"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="applied">Applied</SelectItem>
-                                  <SelectItem value="screening">Screening</SelectItem>
-                                  <SelectItem value="interview">Interview</SelectItem>
-                                  <SelectItem value="offered">Offered</SelectItem>
-                                  <SelectItem value="rejected">Rejected</SelectItem>
+                                  <SelectItem value="applied">
+                                    Applied
+                                  </SelectItem>
+                                  <SelectItem value="screening">
+                                    Screening
+                                  </SelectItem>
+                                  <SelectItem value="interview">
+                                    Interview
+                                  </SelectItem>
+                                  <SelectItem value="offered">
+                                    Offered
+                                  </SelectItem>
+                                  <SelectItem value="rejected">
+                                    Rejected
+                                  </SelectItem>
                                   <SelectItem value="hired">Hired</SelectItem>
-                                  <SelectItem value="withdrawn">Withdrawn</SelectItem>
+                                  <SelectItem value="withdrawn">
+                                    Withdrawn
+                                  </SelectItem>
                                 </SelectContent>
                               </Select>
                             </div>
@@ -2543,56 +2926,244 @@ export default function HiringManagement() {
                   <Table className="w-full min-w-[780px] lg:min-w-0 table-fixed">
                     <TableHeader>
                       <TableRow>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>CANDIDATE</TableHead>
-                        <TableHead className="w-[15%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>VACANCY</TableHead>
-                        <TableHead className="w-[14%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>DATE & TIME</TableHead>
-                        <TableHead className="w-[15%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>MODE & LOCATION</TableHead>
-                        <TableHead className="w-[16%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>INTERVIEWER</TableHead>
-                        <TableHead className="w-[13%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>STATUS</TableHead>
-                        <TableHead className="w-[13%] px-2 py-3 text-center leading-tight" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px", fontWeight: "bold" }}>ACTIONS</TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          CANDIDATE
+                        </TableHead>
+                        <TableHead
+                          className="w-[15%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          VACANCY
+                        </TableHead>
+                        <TableHead
+                          className="w-[14%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          DATE & TIME
+                        </TableHead>
+                        <TableHead
+                          className="w-[15%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          MODE & LOCATION
+                        </TableHead>
+                        <TableHead
+                          className="w-[16%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          INTERVIEWER
+                        </TableHead>
+                        <TableHead
+                          className="w-[13%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          STATUS
+                        </TableHead>
+                        <TableHead
+                          className="w-[13%] px-2 py-3 text-center leading-tight"
+                          style={{
+                            fontFamily:
+                              "Inter, system-ui, -apple-system, sans-serif",
+                            color: "#000000",
+                            fontSize: "13px",
+                            fontWeight: "bold",
+                          }}
+                        >
+                          ACTIONS
+                        </TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {paginatedInterviews.map((interview) => (
                         <TableRow key={interview.interview_id}>
                           <TableCell className="w-[14%] px-2 py-3 text-center font-medium">
-                            <p className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.candidate_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.candidate_name}</p>
+                            <p
+                              className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                              title={interview.candidate_name}
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
+                              {interview.candidate_name}
+                            </p>
                           </TableCell>
                           <TableCell className="w-[15%] px-2 py-3 text-center">
-                            <p className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.vacancy_title} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.vacancy_title}</p>
+                            <p
+                              className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                              title={interview.vacancy_title}
+                              style={{
+                                fontFamily:
+                                  "Inter, system-ui, -apple-system, sans-serif",
+                                color: "#000000",
+                                fontSize: "14px",
+                              }}
+                            >
+                              {interview.vacancy_title}
+                            </p>
                           </TableCell>
                           <TableCell className="w-[14%] px-2 py-3 text-center whitespace-nowrap">
                             <div className="flex flex-col items-center justify-center text-center">
-                              <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.start_time ? formatDateIST(interview.start_time, "MMM dd, yyyy") : "N/A"}</span>
-                              <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.start_time ? formatDateIST(interview.start_time, "hh:mm a") : ""}{interview.end_time ? ` - ${formatDateIST(interview.end_time, "hh:mm a")}` : ""}</span>
+                              <span
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "14px",
+                                }}
+                              >
+                                {interview.start_time
+                                  ? formatDateIST(
+                                      interview.start_time,
+                                      "MMM dd, yyyy",
+                                    )
+                                  : "N/A"}
+                              </span>
+                              <span
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "12px",
+                                }}
+                              >
+                                {interview.start_time
+                                  ? formatDateIST(
+                                      interview.start_time,
+                                      "hh:mm a",
+                                    )
+                                  : ""}
+                                {interview.end_time
+                                  ? ` - ${formatDateIST(interview.end_time, "hh:mm a")}`
+                                  : ""}
+                              </span>
                             </div>
                           </TableCell>
                           <TableCell className="w-[15%] px-2 py-3 text-center">
                             <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
-                              <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="mb-0.5 capitalize">{interview.mode}</span>
-                              <span className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.location} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.location || "-"}</span>
+                              <span
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "12px",
+                                }}
+                                className="mb-0.5 capitalize"
+                              >
+                                {interview.mode}
+                              </span>
+                              <span
+                                className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                                title={interview.location}
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "14px",
+                                }}
+                              >
+                                {interview.location || "-"}
+                              </span>
                             </div>
                           </TableCell>
                           <TableCell className="w-[16%] px-2 py-3 text-center">
                             <div className="flex flex-col items-center justify-center text-center w-full min-w-0">
                               {interview.interviewer_name ? (
-                                <span className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.interviewer_name} style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{interview.interviewer_name}</span>
-                              ) : interview.panel_members && interview.panel_members.length > 0 ? (
-                                <span className="text-sm font-medium w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2" title={interview.panel_members.map(id => {
-                                  const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
-                                  return emp ? emp.name : `ID: ${id}`;
-                                }).join(', ')}>
-                                  {interview.panel_members.map(id => {
-                                    const emp = allEmployees.find(e => Number(e.id || e.user_id) === Number(id));
-                                    return emp ? emp.name : `ID: ${id}`;
-                                  }).join(', ')}
+                                <span
+                                  className="w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                                  title={interview.interviewer_name}
+                                  style={{
+                                    fontFamily:
+                                      "Inter, system-ui, -apple-system, sans-serif",
+                                    color: "#000000",
+                                    fontSize: "14px",
+                                  }}
+                                >
+                                  {interview.interviewer_name}
+                                </span>
+                              ) : interview.panel_members &&
+                                interview.panel_members.length > 0 ? (
+                                <span
+                                  className="text-sm font-medium w-full min-w-0 break-words [overflow-wrap:anywhere] text-center line-clamp-2"
+                                  title={interview.panel_members
+                                    .map((id) => {
+                                      const emp = allEmployees.find(
+                                        (e) =>
+                                          Number(e.id || e.user_id) ===
+                                          Number(id),
+                                      );
+                                      return emp ? emp.name : `ID: ${id}`;
+                                    })
+                                    .join(", ")}
+                                >
+                                  {interview.panel_members
+                                    .map((id) => {
+                                      const emp = allEmployees.find(
+                                        (e) =>
+                                          Number(e.id || e.user_id) ===
+                                          Number(id),
+                                      );
+                                      return emp ? emp.name : `ID: ${id}`;
+                                    })
+                                    .join(", ")}
                                 </span>
                               ) : (
                                 <span className="text-xs text-muted-foreground italic">
                                   Not assigned
                                 </span>
                               )}
-                              <span className="truncate max-w-full" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>{interview.round_type}</span>
+                              <span
+                                className="truncate max-w-full"
+                                style={{
+                                  fontFamily:
+                                    "Inter, system-ui, -apple-system, sans-serif",
+                                  color: "#000000",
+                                  fontSize: "12px",
+                                }}
+                              >
+                                {interview.round_type}
+                              </span>
                             </div>
                           </TableCell>
                           <TableCell className="w-[13%] px-2 py-3 text-center">
@@ -2600,26 +3171,55 @@ export default function HiringManagement() {
                               <Select
                                 value={interview.status}
                                 onValueChange={(value) =>
-                                  handleUpdateInterviewStatus(interview.interview_id, value)
+                                  handleUpdateInterviewStatus(
+                                    interview.interview_id,
+                                    value,
+                                  )
                                 }
                               >
-                                <SelectTrigger style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "13px", fontWeight: "bold" }} className={cn("w-full max-w-[120px] h-8 capitalize border-2 border-[#000000]",
-                                  interview.status === 'scheduled' && "text-blue-600 bg-blue-50 border-blue-200",
-                                  interview.status === 'completed' && "text-emerald-600 bg-emerald-50 border-emerald-200",
-                                  interview.status === 'cancelled' && "text-red-600 bg-red-50 border-red-200",
-                                  interview.status === 'rescheduled' && "text-amber-600 bg-amber-50 border-amber-200",
-                                  interview.status === 'no_show' && "text-slate-600 bg-slate-50 border-slate-200"
-                                )}>
+                                <SelectTrigger
+                                  style={{
+                                    fontFamily:
+                                      "Inter, system-ui, -apple-system, sans-serif",
+                                    fontSize: "13px",
+                                    fontWeight: "bold",
+                                  }}
+                                  className={cn(
+                                    "w-full max-w-[120px] h-8 capitalize border-2 border-[#000000]",
+                                    interview.status === "scheduled" &&
+                                      "text-blue-600 bg-blue-50 border-blue-200",
+                                    interview.status === "completed" &&
+                                      "text-emerald-600 bg-emerald-50 border-emerald-200",
+                                    interview.status === "cancelled" &&
+                                      "text-red-600 bg-red-50 border-red-200",
+                                    interview.status === "rescheduled" &&
+                                      "text-amber-600 bg-amber-50 border-amber-200",
+                                    interview.status === "no_show" &&
+                                      "text-slate-600 bg-slate-50 border-slate-200",
+                                  )}
+                                >
                                   <SelectValue>
-                                    {interview.status === 'no_show' ? 'No Show' : interview.status}
+                                    {interview.status === "no_show"
+                                      ? "No Show"
+                                      : interview.status}
                                   </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="scheduled">Scheduled</SelectItem>
-                                  <SelectItem value="completed">Completed</SelectItem>
-                                  <SelectItem value="cancelled">Cancelled</SelectItem>
-                                  <SelectItem value="rescheduled">Rescheduled</SelectItem>
-                                  <SelectItem value="no_show">No Show</SelectItem>
+                                  <SelectItem value="scheduled">
+                                    Scheduled
+                                  </SelectItem>
+                                  <SelectItem value="completed">
+                                    Completed
+                                  </SelectItem>
+                                  <SelectItem value="cancelled">
+                                    Cancelled
+                                  </SelectItem>
+                                  <SelectItem value="rescheduled">
+                                    Rescheduled
+                                  </SelectItem>
+                                  <SelectItem value="no_show">
+                                    No Show
+                                  </SelectItem>
                                 </SelectContent>
                               </Select>
                             </div>
@@ -2756,7 +3356,15 @@ export default function HiringManagement() {
       </Tabs>
 
       {/* Create/Edit Vacancy Dialog */}
-      <Dialog open={isVacancyDialogOpen} onOpenChange={setIsVacancyDialogOpen}>
+      <Dialog
+        open={isVacancyDialogOpen}
+        onOpenChange={(open) => {
+          setIsVacancyDialogOpen(open);
+          if (!open) {
+            setVacancyFormErrors({});
+          }
+        }}
+      >
         <DialogContent className="w-[95vw] max-w-4xl max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-950 shadow-2xl">
           <DialogHeader className="!border-b-2 !border-[#000000] shrink-0 p-5 sm:p-6 pr-14 min-w-0 bg-white dark:bg-slate-950">
             <div className="flex items-start justify-between gap-3 min-w-0">
@@ -2801,14 +3409,21 @@ export default function HiringManagement() {
                     id="title"
                     value={vacancyFormData.title}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        title: e.target.value,
-                      })
+                      updateVacancyField("title", e.target.value)
                     }
                     placeholder="e.g., Senior Software Engineer"
-                    className="h-10 border-2 border-[#000000] w-full"
+                    className={cn(
+                      "h-10 border-2 w-full",
+                      vacancyFormErrors.title
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.title && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.title}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-2 min-w-0">
                   <Label htmlFor="department">
@@ -2817,26 +3432,33 @@ export default function HiringManagement() {
                   <Select
                     value={vacancyFormData.department}
                     onValueChange={(value) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        department: value,
-                      })
+                      updateVacancyField("department", value)
                     }
                     disabled={false}
                   >
-                    <SelectTrigger className="h-10 border-2 border-[#000000] w-full">
+                    <SelectTrigger
+                      className={cn(
+                        "h-10 border-2 w-full",
+                        vacancyFormErrors.department
+                          ? "border-red-500"
+                          : "border-[#000000]",
+                      )}
+                    >
                       <SelectValue placeholder="Select department" />
                     </SelectTrigger>
                     <SelectContent>
-                        {
-                          normalizeDepartmentNames(departments).map((dept) => (
-                            <SelectItem key={dept} value={dept}>
-                              {dept}
-                            </SelectItem>
-                          ))
-                        }
+                      {normalizeDepartmentNames(departments).map((dept) => (
+                        <SelectItem key={dept} value={dept}>
+                          {dept}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
+                  {vacancyFormErrors.department && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.department}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2 min-w-0">
@@ -2847,14 +3469,21 @@ export default function HiringManagement() {
                     id="location"
                     value={vacancyFormData.location}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        location: e.target.value,
-                      })
+                      updateVacancyField("location", e.target.value)
                     }
                     placeholder="e.g., Mumbai, India"
-                    className="h-10 border-2 border-[#000000] w-full"
+                    className={cn(
+                      "h-10 border-2 w-full",
+                      vacancyFormErrors.location
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.location && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.location}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-2 min-w-0">
                   <Label htmlFor="employment_type">
@@ -2891,15 +3520,22 @@ export default function HiringManagement() {
                       id="salary_range"
                       value={vacancyFormData.salary_range}
                       onChange={(e) =>
-                        setVacancyFormData({
-                          ...vacancyFormData,
-                          salary_range: e.target.value,
-                        })
+                        updateVacancyField("salary_range", e.target.value)
                       }
                       placeholder="e.g., ₹5L - ₹10L"
-                      className="pl-9 h-10 border-2 border-[#000000] w-full"
+                      className={cn(
+                        "pl-9 h-10 border-2 w-full",
+                        vacancyFormErrors.salary_range
+                          ? "border-red-500"
+                          : "border-[#000000]",
+                      )}
                     />
                   </div>
+                  {vacancyFormErrors.salary_range && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.salary_range}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-2 min-w-0">
                   <Label htmlFor="status">
@@ -2951,15 +3587,22 @@ export default function HiringManagement() {
                     ref={descriptionRef}
                     value={vacancyFormData.description}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        description: e.target.value,
-                      })
+                      updateVacancyField("description", e.target.value)
                     }
                     placeholder="Describe the role, mission, and impact of this position..."
                     rows={4}
-                    className="border-2 border-[#000000] w-full break-words [overflow-wrap:anywhere]"
+                    className={cn(
+                      "border-2 w-full break-words [overflow-wrap:anywhere]",
+                      vacancyFormErrors.description
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.description && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.description}
+                    </p>
+                  )}
                   {vacancyFormData.description && (
                     <div className="mt-2 min-w-0 max-w-full overflow-hidden">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
@@ -2985,15 +3628,22 @@ export default function HiringManagement() {
                     ref={responsibilitiesRef}
                     value={vacancyFormData.responsibilities}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        responsibilities: e.target.value,
-                      })
+                      updateVacancyField("responsibilities", e.target.value)
                     }
                     placeholder="Outline the day-to-day responsibilities..."
                     rows={4}
-                    className="border-2 border-[#000000] w-full break-words [overflow-wrap:anywhere]"
+                    className={cn(
+                      "border-2 w-full break-words [overflow-wrap:anywhere]",
+                      vacancyFormErrors.responsibilities
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.responsibilities && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.responsibilities}
+                    </p>
+                  )}
                   {vacancyFormData.responsibilities && (
                     <div className="mt-2 min-w-0 max-w-full overflow-hidden">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
@@ -3018,15 +3668,22 @@ export default function HiringManagement() {
                     ref={requirementsRef}
                     value={vacancyFormData.requirements}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        requirements: e.target.value,
-                      })
+                      updateVacancyField("requirements", e.target.value)
                     }
                     placeholder="List the required skills, qualifications, and experience..."
                     rows={4}
-                    className="border-2 border-[#000000] w-full break-words [overflow-wrap:anywhere]"
+                    className={cn(
+                      "border-2 w-full break-words [overflow-wrap:anywhere]",
+                      vacancyFormErrors.requirements
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.requirements && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.requirements}
+                    </p>
+                  )}
                   {vacancyFormData.requirements && (
                     <div className="mt-2 min-w-0 max-w-full overflow-hidden">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
@@ -3052,15 +3709,22 @@ export default function HiringManagement() {
                     ref={niceToHaveRef}
                     value={vacancyFormData.nice_to_have_skills}
                     onChange={(e) =>
-                      setVacancyFormData({
-                        ...vacancyFormData,
-                        nice_to_have_skills: e.target.value,
-                      })
+                      updateVacancyField("nice_to_have_skills", e.target.value)
                     }
                     placeholder="Share any bonus skills or experience that would make candidates stand out..."
                     rows={3}
-                    className="border-2 border-[#000000] w-full break-words [overflow-wrap:anywhere]"
+                    className={cn(
+                      "border-2 w-full break-words [overflow-wrap:anywhere]",
+                      vacancyFormErrors.nice_to_have_skills
+                        ? "border-red-500"
+                        : "border-[#000000]",
+                    )}
                   />
+                  {vacancyFormErrors.nice_to_have_skills && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {vacancyFormErrors.nice_to_have_skills}
+                    </p>
+                  )}
                   {vacancyFormData.nice_to_have_skills && (
                     <div className="mt-2 min-w-0 max-w-full overflow-hidden">
                       <p className="text-[11px] uppercase tracking-wide text-muted-foreground mb-1">
@@ -3238,15 +3902,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                              "bg-blue-50 text-blue-700 border-blue-200",
+                                "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                              "bg-emerald-50 text-emerald-700 border-emerald-200",
+                                "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                              "bg-red-50 text-red-700 border-red-200",
+                                "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                              "bg-amber-50 text-amber-700 border-amber-200",
+                                "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                              "bg-slate-50 text-slate-700 border-slate-200",
+                                "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -3308,9 +3972,9 @@ export default function HiringManagement() {
                       Applied on{" "}
                       {selectedCandidate.applied_at
                         ? formatDateTimeIST(
-                          selectedCandidate.applied_at,
-                          "MMM dd, yyyy",
-                        )
+                            selectedCandidate.applied_at,
+                            "MMM dd, yyyy",
+                          )
                         : "N/A"}
                     </p>
                   </div>
@@ -3351,9 +4015,9 @@ export default function HiringManagement() {
                         <span className="font-medium">
                           {selectedCandidate.interview_date
                             ? formatDateIST(
-                              selectedCandidate.interview_date,
-                              "MMM dd, yyyy",
-                            )
+                                selectedCandidate.interview_date,
+                                "MMM dd, yyyy",
+                              )
                             : "N/A"}
                         </span>
                       </div>
@@ -3534,15 +4198,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                              "bg-blue-50 text-blue-700 border-blue-200",
+                                "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                              "bg-emerald-50 text-emerald-700 border-emerald-200",
+                                "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                              "bg-red-50 text-red-700 border-red-200",
+                                "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                              "bg-amber-50 text-amber-700 border-amber-200",
+                                "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                              "bg-slate-50 text-slate-700 border-slate-200",
+                                "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -3596,7 +4260,9 @@ export default function HiringManagement() {
           <div className="p-5 sm:p-6 space-y-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 bg-white dark:bg-slate-900">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
               <div className="space-y-2 min-w-0">
-                <Label htmlFor="c_first_name">First Name *</Label>
+                <Label htmlFor="c_first_name">
+                  First Name <span className="text-red-500">*</span>{" "}
+                </Label>
                 <Input
                   id="c_first_name"
                   value={candidateFormData.first_name}
@@ -3611,7 +4277,9 @@ export default function HiringManagement() {
                 />
               </div>
               <div className="space-y-2 min-w-0">
-                <Label htmlFor="c_last_name">Last Name *</Label>
+                <Label htmlFor="c_last_name">
+                  Last Name <span className="text-red-500">*</span>
+                </Label>
                 <Input
                   id="c_last_name"
                   value={candidateFormData.last_name}
@@ -3628,7 +4296,9 @@ export default function HiringManagement() {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
               <div className="space-y-2 min-w-0">
-                <Label htmlFor="c_email">Email *</Label>
+                <Label htmlFor="c_email">
+                  Email <span className="text-red-500">*</span>
+                </Label>
                 <Input
                   id="c_email"
                   type="email"
@@ -3647,7 +4317,9 @@ export default function HiringManagement() {
                 </p>
               </div>
               <div className="space-y-2 min-w-0">
-                <Label htmlFor="c_phone">Phone Number *</Label>
+                <Label htmlFor="c_phone">
+                  Phone Number <span className="text-red-500">*</span>
+                </Label>
                 <Input
                   id="c_phone"
                   value={candidateFormData.phone}
@@ -3665,7 +4337,9 @@ export default function HiringManagement() {
               </div>
             </div>
             <div className="space-y-2 min-w-0">
-              <Label htmlFor="c_vacancy">Vacancy *</Label>
+              <Label htmlFor="c_vacancy">
+                Vacancy <span className="text-red-500">*</span>
+              </Label>
               <Select
                 value={candidateFormData.vacancy_id}
                 onValueChange={(value) =>
@@ -3679,37 +4353,36 @@ export default function HiringManagement() {
                   <SelectValue placeholder="Select a job opening" />
                 </SelectTrigger>
                 <SelectContent>
-                      {
-                        (() => {
-                          const selectableVacancies = vacancies.filter(
-                            (v) =>
-                              v &&
-                              v.vacancy_id !== null &&
-                              v.vacancy_id !== undefined &&
-                              String(v.vacancy_id).trim() !== "" &&
-                              (v.status === "open" ||
-                                (selectedCandidate &&
-                                  Number(v.vacancy_id) ===
-                                  Number(selectedCandidate.vacancy_id))),
-                          );
-                          if (selectableVacancies.length === 0) {
-                            return (
-                                <SelectItem value="none" disabled>
-                                  No vacancies available
-                                </SelectItem>
-                                );
+                  {(() => {
+                    const selectableVacancies = vacancies.filter(
+                      (v) =>
+                        v &&
+                        v.vacancy_id !== null &&
+                        v.vacancy_id !== undefined &&
+                        String(v.vacancy_id).trim() !== "" &&
+                        (v.status === "open" ||
+                          (selectedCandidate &&
+                            Number(v.vacancy_id) ===
+                              Number(selectedCandidate.vacancy_id))),
+                    );
+                    if (selectableVacancies.length === 0) {
+                      return (
+                        <SelectItem value="none" disabled>
+                          No vacancies available
+                        </SelectItem>
+                      );
                     }
                     return selectableVacancies.map((v) => {
                       const val = String(v.vacancy_id).trim();
-                                return (
-                                <SelectItem key={val} value={val}>
-                                  {v.title} ({v.department}){" "}
-                                  {v.status !== "open" && ` - ${v.status}`}
-                                </SelectItem>
-                                );
+                      return (
+                        <SelectItem key={val} value={val}>
+                          {v.title} ({v.department}){" "}
+                          {v.status !== "open" && ` - ${v.status}`}
+                        </SelectItem>
+                      );
                     });
                   })()}
-                              </SelectContent>
+                </SelectContent>
               </Select>
             </div>
 
@@ -3717,15 +4390,28 @@ export default function HiringManagement() {
               <h4 className="text-sm font-semibold">Resume Submission</h4>
               <div className="space-y-2 min-w-0">
                 <Label htmlFor="c_resume_file">Upload Resume (PDF/DOCX)</Label>
-                <Input
-                  id="c_resume_file"
-                  type="file"
-                  accept=".pdf,.doc,.docx"
-                  onChange={(e) =>
-                    setCandidateResumeFile(e.target.files?.[0] || null)
-                  }
-                  className="border-2 border-[#000000] w-full"
-                />
+                <div className="relative flex items-center justify-Left w-full h-[42px] border-2 border-[#000000] rounded-xl px-3">
+                  <Input
+                    id="c_resume_file"
+                    type="file"
+                    accept=".pdf,.doc,.docx"
+                    onChange={(e) =>
+                      setCandidateResumeFile(e.target.files?.[0] || null)
+                    }
+                    className="hidden"
+                  />
+
+                  <label
+                    htmlFor="c_resume_file"
+                    className="cursor-pointer border border-gray-400 bg-gray-100 rounded px-3 py-1 text-sm"
+                  >
+                    Choose File
+                  </label>
+
+                  <span className="absolute right-3 text-sm text-gray-600 truncate max-w-[40%]">
+                    {candidateResumeFile?.name || "No file chosen"}
+                  </span>
+                </div>
               </div>
               <div className="relative">
                 <div className="absolute inset-0 flex items-center">
@@ -3912,22 +4598,23 @@ export default function HiringManagement() {
                             const id = Number(empId);
                             const newMembers = isSelected
                               ? shortlistFormData.panel_members.filter(
-                                (m) => m !== id,
-                              )
+                                  (m) => m !== id,
+                                )
                               : [...shortlistFormData.panel_members, id];
                             setShortlistFormData({
                               ...shortlistFormData,
                               panel_members: newMembers,
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
+                            isSelected
                               ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm"
                               : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                            }`}
+                          }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => { }} // Handled by div onClick
+                            onCheckedChange={() => {}} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -4120,7 +4807,7 @@ export default function HiringManagement() {
                         if (!isNaN(start.getTime())) {
                           const end = new Date(
                             start.getTime() +
-                            interviewFormData.duration_minutes * 60000,
+                              interviewFormData.duration_minutes * 60000,
                           );
                           // Adjust for local timezone to get proper local ISO string for datetime-local
                           const offset = end.getTimezoneOffset() * 60000;
@@ -4216,15 +4903,15 @@ export default function HiringManagement() {
                       className={cn(
                         "capitalize font-medium rounded-xl border-2 border-[#000000]",
                         interviewFormData.status === "scheduled" &&
-                        "text-blue-600 bg-blue-50 border-blue-200",
+                          "text-blue-600 bg-blue-50 border-blue-200",
                         interviewFormData.status === "completed" &&
-                        "text-emerald-600 bg-emerald-50 border-emerald-200",
+                          "text-emerald-600 bg-emerald-50 border-emerald-200",
                         interviewFormData.status === "cancelled" &&
-                        "text-red-600 bg-red-50 border-red-200",
+                          "text-red-600 bg-red-50 border-red-200",
                         interviewFormData.status === "rescheduled" &&
-                        "text-amber-600 bg-amber-50 border-amber-200",
+                          "text-amber-600 bg-amber-50 border-amber-200",
                         interviewFormData.status === "no_show" &&
-                        "text-slate-600 bg-slate-50 border-slate-200",
+                          "text-slate-600 bg-slate-50 border-slate-200",
                       )}
                     >
                       <SelectValue>
@@ -4297,8 +4984,8 @@ export default function HiringManagement() {
                           onClick={() => {
                             const newMembers = isSelected
                               ? interviewFormData.panel_members.filter(
-                                (m) => m !== empId,
-                              )
+                                  (m) => m !== empId,
+                                )
                               : [...interviewFormData.panel_members, empId];
 
                             const names = newMembers.map((id) => {
@@ -4315,14 +5002,15 @@ export default function HiringManagement() {
                               interviewer_name: names.join(", "),
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
+                            isSelected
                               ? "bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm"
                               : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                            }`}
+                          }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => { }} // Handled by div onClick
+                            onCheckedChange={() => {}} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -4464,15 +5152,15 @@ export default function HiringManagement() {
                   className={cn(
                     "capitalize px-3 py-1 font-semibold text-xs shrink-0 self-start sm:self-center border shadow-sm",
                     selectedInterview?.status === "scheduled" &&
-                    "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
+                      "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
                     selectedInterview?.status === "completed" &&
-                    "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
+                      "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
                     selectedInterview?.status === "cancelled" &&
-                    "bg-red-600 hover:bg-red-700 text-white border-red-700",
+                      "bg-red-600 hover:bg-red-700 text-white border-red-700",
                     selectedInterview?.status === "rescheduled" &&
-                    "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
+                      "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
                     selectedInterview?.status === "no_show" &&
-                    "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
+                      "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
                   )}
                 >
                   {selectedInterview?.status === "no_show"
@@ -4493,9 +5181,9 @@ export default function HiringManagement() {
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                     {selectedInterview.start_time
                       ? formatDateIST(
-                        selectedInterview.start_time,
-                        "MMM dd, yyyy",
-                      )
+                          selectedInterview.start_time,
+                          "MMM dd, yyyy",
+                        )
                       : "N/A"}{" "}
                     |{" "}
                     {selectedInterview.start_time
@@ -4529,15 +5217,15 @@ export default function HiringManagement() {
                   <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed text-slate-800 dark:text-slate-200">
                     {selectedInterview.interviewer_name ||
                       (selectedInterview.panel_members &&
-                        selectedInterview.panel_members.length > 0
+                      selectedInterview.panel_members.length > 0
                         ? selectedInterview.panel_members
-                          .map((id) => {
-                            const emp = allEmployees.find(
-                              (e) => Number(e.id || e.user_id) === Number(id),
-                            );
-                            return emp ? emp.name : `ID: ${id}`;
-                          })
-                          .join(", ")
+                            .map((id) => {
+                              const emp = allEmployees.find(
+                                (e) => Number(e.id || e.user_id) === Number(id),
+                              );
+                              return emp ? emp.name : `ID: ${id}`;
+                            })
+                            .join(", ")
                         : "Not assigned")}
                   </p>
                 </div>

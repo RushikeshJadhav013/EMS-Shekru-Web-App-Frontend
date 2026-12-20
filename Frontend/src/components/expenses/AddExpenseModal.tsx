@@ -38,6 +38,8 @@ import {
   ExpenseDocumentResponse,
   REQUIRED_EXPENSE_DOCUMENT_MESSAGE,
   validateExpenseDocumentFile,
+  validateExpenseAmount,
+  mapExpenseApiValidationError,
   isDummyExpenseDocumentName,
   filterValidExpenseDocuments,
   isForbiddenError,
@@ -405,9 +407,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
     // When Admin is editing, only amount is editable and validated
     if (isEditingAsAdmin) {
-      const numAmount = parseFloat(amount);
-      if (!amount || isNaN(numAmount) || numAmount <= 0) {
-        errors.amount = 'Requested amount must be greater than zero.';
+      const amountCheck = validateExpenseAmount(amount);
+      if (!amountCheck.valid) {
+        errors.amount = amountCheck.error || 'Requested amount must be greater than zero.';
       }
       setFormErrors(errors);
       return Object.keys(errors).length === 0;
@@ -445,9 +447,9 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       errors.description = 'Description must be at least 5 characters.';
     }
 
-    const numAmount = parseFloat(amount);
-    if (!amount || isNaN(numAmount) || numAmount <= 0) {
-      errors.amount = 'Requested amount must be greater than zero.';
+    const amountCheck = validateExpenseAmount(amount);
+    if (!amountCheck.valid) {
+      errors.amount = amountCheck.error || 'Requested amount must be greater than zero.';
     }
 
     if (billAmount && (isNaN(parseFloat(billAmount)) || parseFloat(billAmount) < 0)) {
@@ -924,9 +926,23 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         resolvedVendorId = vendorsList[0].vendor_id;
       }
 
+      if (!resolvedVendorId) {
+        const refreshedVendors = await expensesService.getVendors();
+        if (refreshedVendors.length > 0) {
+          setVendorsList(refreshedVendors);
+          resolvedVendorId = refreshedVendors[0].vendor_id;
+        }
+      }
+
+      if (!resolvedVendorId) {
+        const vendorErrMsg = 'Please enter a vendor name so a vendor record can be linked.';
+        setFormErrors((prev) => ({ ...prev, vendorName: vendorErrMsg }));
+        throw new Error(vendorErrMsg);
+      }
+
       createdApiRecord = await expensesService.createExpense({
         category: selectedCategory,
-        sub_category: selectedSubCategory.trim() || 'General',
+        sub_category: selectedSubCategory.trim(),
         expense_date: isoExpenseDate,
         amount: parsedAmount,
         vendor_id: resolvedVendorId,
@@ -971,9 +987,13 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
     } catch (apiErr: any) {
       console.error('API createExpense failed:', apiErr);
       setIsSubmitting(false);
+      const { fieldErrors, summaryMessage } = mapExpenseApiValidationError(apiErr?.message);
+      if (Object.keys(fieldErrors).length > 0) {
+        setFormErrors((prev) => ({ ...prev, ...fieldErrors }));
+      }
       toast({
         title: 'Expense Submission Failed',
-        description: apiErr?.message || 'Unable to submit expense request. Please try again.',
+        description: summaryMessage,
         variant: 'destructive',
       });
       return;
@@ -1123,8 +1143,13 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                       max={localToday}
                       disabled={isEditingAsAdmin}
                       value={expenseDate}
-                      onChange={(e) => setExpenseDate(e.target.value)}
-                      className="border border border-black dark:border-slate-700 rounded-[12px] h-[44px] font-medium disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed"
+                      onChange={(e) => {
+                        setExpenseDate(e.target.value);
+                        if (formErrors.expenseDate) {
+                          setFormErrors((prev) => ({ ...prev, expenseDate: '' }));
+                        }
+                      }}
+                      className={`border border border-black dark:border-slate-700 rounded-[12px] h-[44px] font-medium disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.expenseDate ? 'border-rose-500 focus-visible:ring-rose-500' : ''}`}
                     />
                     {formErrors.expenseDate && (
                       <p className="text-xs font-semibold text-rose-500">{formErrors.expenseDate}</p>
@@ -1264,9 +1289,17 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
                       list="vendors-datalist-modal"
                       placeholder="e.g. Uber, Amazon"
                       value={vendorName}
-                      onChange={(e) => setVendorName(e.target.value)}
-                      className="border border border-black dark:border-slate-700 rounded-[12px] h-[42px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed"
+                      onChange={(e) => {
+                        setVendorName(e.target.value);
+                        if (formErrors.vendorName) {
+                          setFormErrors((prev) => ({ ...prev, vendorName: '' }));
+                        }
+                      }}
+                      className={`border border border-black dark:border-slate-700 rounded-[12px] h-[42px] disabled:bg-gray-100 disabled:text-gray-600 dark:disabled:bg-slate-800/60 dark:disabled:text-gray-300 disabled:cursor-not-allowed ${formErrors.vendorName ? 'border-rose-500 focus-visible:ring-rose-500' : ''}`}
                     />
+                    {formErrors.vendorName && (
+                      <p className="text-xs font-semibold text-rose-500">{formErrors.vendorName}</p>
+                    )}
                     <datalist id="vendors-datalist-modal">
                       {vendorsList.map((v) => (
                         <option key={v.vendor_id} value={v.vendor_name} />

@@ -16,6 +16,8 @@ import {
   resolveBackendExpenseId,
   verifyExpenseHasSupportingDocument,
   resolveExpenseDocumentForPreview,
+  downloadExpenseDocumentFile,
+  canViewExpenseDocuments,
 } from '@/services/expensesService';
 import {
   Wallet,
@@ -923,7 +925,14 @@ export default function ExpensesPage() {
     isPdf: boolean;
     isImage: boolean;
     revokeOnClose: boolean;
+    expenseId?: number;
+    documentId?: number;
   } | null>(null);
+  const previewDocumentRef = useRef<typeof previewDocument>(null);
+
+  useEffect(() => {
+    previewDocumentRef.current = previewDocument;
+  }, [previewDocument]);
 
   const closePreviewDocument = () => {
     setPreviewDocument((prev) => {
@@ -939,6 +948,9 @@ export default function ExpensesPage() {
     isComponentMountedRef.current = true;
     return () => {
       isComponentMountedRef.current = false;
+      if (previewDocumentRef.current?.revokeOnClose && previewDocumentRef.current.url) {
+        URL.revokeObjectURL(previewDocumentRef.current.url);
+      }
     };
   }, []);
 
@@ -1025,7 +1037,7 @@ export default function ExpensesPage() {
       if (!Number.isNaN(numId) && numId > 0 && numId <= 1_000_000_000_000) {
         expensesService
           .getExpenseById(numId)
-          .then((detailed) => {
+          .then(async (detailed) => {
             if (detailed && detailed.expense_id) {
               const d = new Date(detailed.expense_date);
               const formattedDate = !isNaN(d.getTime())
@@ -1035,6 +1047,24 @@ export default function ExpensesPage() {
               const statusCapitalized: 'Approved' | 'Pending' | 'Rejected' =
                 st === 'approved' ? 'Approved' : st === 'rejected' ? 'Rejected' : 'Pending';
               const resolved = resolveRequesterDetails(detailed);
+
+              let resolvedReceiptName: string | undefined = undefined;
+              let resolvedDocuments: ExpenseDocumentResponse[] = [];
+              try {
+                const docs = await expensesService.getExpenseDocuments(detailed.expense_id);
+                if (Array.isArray(docs) && docs.length > 0) {
+                  resolvedDocuments = docs;
+                  setDocumentsByExpenseId((prev) => ({ ...prev, [detailed.expense_id]: docs }));
+                  setDocLoadStatusByExpenseId((prev) => ({ ...prev, [detailed.expense_id]: 'loaded' }));
+                  fetchedDocExpenseIdsRef.current.add(detailed.expense_id);
+                  if (docs[0]?.document_name) {
+                    resolvedReceiptName = docs[0].document_name;
+                  }
+                }
+              } catch {
+                // ignore doc lookup failure
+              }
+
               setViewExpense({
                 id: detailed.expense_id,
                 employee: resolved.name || detailed.employee_name || detailed.user_name || 'Staff Member',
@@ -1044,7 +1074,8 @@ export default function ExpensesPage() {
                 date: formattedDate,
                 status: statusCapitalized,
                 paymentMethod: detailed.payment_mode || 'UPI',
-                receiptName: detailed.invoice_number ? `invoice_${detailed.invoice_number}.pdf` : undefined,
+                receiptName: resolvedReceiptName,
+                documents: resolvedDocuments,
                 subCategory: detailed.sub_category || undefined,
                 vendorId: detailed.vendor_id || undefined,
                 vendorName: detailed.client_name || undefined,
@@ -1176,15 +1207,25 @@ export default function ExpensesPage() {
 
   // State to track opening / downloading receipt document
   const [openingDocId, setOpeningDocId] = useState<number | string | null>(null);
+  const [downloadingDocId, setDownloadingDocId] = useState<number | string | null>(null);
 
-  // Document viewing / downloading for Admin (reusing shared service verification & binary validation)
-  const handleOpenDocument = async (expenseItem: ExpenseItem | any) => {
+  // Document viewing for Admin / Authorized viewers via GET .../file?mode=view
+  const handleOpenDocument = async (expenseItem: ExpenseItem | any, targetDocumentId?: number) => {
     const expenseId = Number(expenseItem?.id || expenseItem?.expense_id);
     const cachedDocs = expenseId ? documentsByExpenseId[expenseId] : undefined;
-    setOpeningDocId(expenseId || expenseItem?.receiptName || 'doc');
+    const loadingKey =
+      expenseId && targetDocumentId
+        ? `${expenseId}-${targetDocumentId}`
+        : expenseId || expenseItem?.receiptName || 'doc';
+    setOpeningDocId(loadingKey);
 
     try {
-      const result = await resolveExpenseDocumentForPreview(expenseItem, user, cachedDocs);
+      const result = await resolveExpenseDocumentForPreview(
+        expenseItem,
+        user,
+        cachedDocs,
+        targetDocumentId
+      );
       if (expenseId && Array.isArray(result.docs)) {
         setDocumentsByExpenseId((prev) => ({ ...prev, [expenseId]: result.docs! }));
         setDocLoadStatusByExpenseId((prev) => ({ ...prev, [expenseId]: 'loaded' }));
@@ -1200,21 +1241,79 @@ export default function ExpensesPage() {
         return;
       }
 
-      if (!result.preview.isPdf && !result.preview.isImage) {
-        window.open(result.preview.url, '_blank');
-        return;
-      }
-
-      setPreviewDocument(result.preview);
+      setPreviewDocument((prev) => {
+        if (prev?.revokeOnClose && prev.url && prev.url !== result.preview?.url) {
+          URL.revokeObjectURL(prev.url);
+        }
+        return result.preview!;
+      });
     } catch (err: any) {
       console.error('Error opening document:', err);
       toast({
-        title: err?.status === 403 ? 'Access Restricted (403)' : 'Document Retrieval Error',
+        title:
+          err?.status === 403
+            ? 'Access Restricted (403)'
+            : err?.status === 404
+              ? 'Document Not Found (404)'
+              : 'Document Retrieval Error',
         description: err?.message || 'Unable to open or preview document.',
         variant: 'destructive',
       });
     } finally {
       setOpeningDocId(null);
+    }
+  };
+
+  // Document downloading via GET .../file?mode=download
+  const handleDownloadDocument = async (expenseItem: ExpenseItem | any, targetDocumentId?: number) => {
+    const expenseId = Number(expenseItem?.id || expenseItem?.expense_id);
+    const cachedDocs = expenseId ? documentsByExpenseId[expenseId] : undefined;
+    const loadingKey =
+      expenseId && targetDocumentId
+        ? `${expenseId}-${targetDocumentId}`
+        : expenseId || expenseItem?.receiptName || 'doc';
+    setDownloadingDocId(loadingKey);
+
+    try {
+      const result = await downloadExpenseDocumentFile(
+        expenseItem,
+        user,
+        cachedDocs,
+        targetDocumentId
+      );
+      if (expenseId && Array.isArray(result.docs)) {
+        setDocumentsByExpenseId((prev) => ({ ...prev, [expenseId]: result.docs! }));
+        setDocLoadStatusByExpenseId((prev) => ({ ...prev, [expenseId]: 'loaded' }));
+        fetchedDocExpenseIdsRef.current.add(expenseId);
+      }
+
+      if (result.status === 'not_found') {
+        toast({
+          title: 'No Document Uploaded',
+          description: 'No receipt or invoice is attached to this expense.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      toast({
+        title: 'Download Started',
+        description: result.filename ? `Downloading ${result.filename}` : 'Expense document download started.',
+      });
+    } catch (err: any) {
+      console.error('Error downloading document:', err);
+      toast({
+        title:
+          err?.status === 403
+            ? 'Access Restricted (403)'
+            : err?.status === 404
+              ? 'Document Not Found (404)'
+              : 'Document Download Error',
+        description: err?.message || 'Unable to download expense document.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDownloadingDocId(null);
     }
   };
 
@@ -1974,7 +2073,7 @@ export default function ExpensesPage() {
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center">Description</TableHead>
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Amount</TableHead>
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Status</TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[105px] whitespace-nowrap">Actions</TableHead>
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2041,6 +2140,28 @@ export default function ExpensesPage() {
                             >
                               <Eye className="w-4 h-4" />
                             </button>
+                            {canViewExpenseDocuments(expense, user) &&
+                              (((expense as any).documents && (expense as any).documents.length > 0) ||
+                                ((expense as any).receiptName &&
+                                  !isDummyExpenseDocumentName(
+                                    (expense as any).receiptName,
+                                    (expense as any).invoiceNumber
+                                  )) ||
+                                Boolean(resolveBackendExpenseId(expense))) && (
+                                <button
+                                  type="button"
+                                  disabled={downloadingDocId === expense.id}
+                                  onClick={() => handleDownloadDocument(expense)}
+                                  className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[#4545E9] dark:text-[#818cf8] hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors disabled:opacity-50"
+                                  title="Download Document"
+                                >
+                                  {downloadingDocId === expense.id ? (
+                                    <Loader2 className="w-4 h-4 animate-spin" />
+                                  ) : (
+                                    <Download className="w-4 h-4" />
+                                  )}
+                                </button>
+                              )}
                             {!isAdmin && expense.status && expense.status.toLowerCase() === 'pending' && (
                               <button
                                 onClick={() => setDeleteExpenseId(expense.id)}
@@ -2218,27 +2339,51 @@ export default function ExpensesPage() {
 
                               if (displayDocName) {
                                 return (
-                                  <div
-                                    onClick={() => {
-                                      if (isAdmin) {
-                                        handleOpenDocument({
-                                          ...request,
-                                          documents: validBackendDoc ? backendDocs : (request as any).documents,
-                                          receiptName: displayDocName,
-                                        });
-                                      }
-                                    }}
-                                    className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
-                                      }`}
-                                    title={isAdmin ? 'Click to preview / download document' : displayDocName}
-                                  >
-                                    {openingDocId === request.id ? (
-                                      <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
-                                    ) : (
-                                      <Receipt className="h-3 w-3 flex-shrink-0" />
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (isAdmin) {
+                                          handleOpenDocument({
+                                            ...request,
+                                            documents: validBackendDoc ? backendDocs : (request as any).documents,
+                                            receiptName: displayDocName,
+                                          });
+                                        }
+                                      }}
+                                      className={`flex items-center gap-1 text-[#4545E9] dark:text-[#818cf8] ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80' : ''
+                                        }`}
+                                      title={isAdmin ? 'View Document' : displayDocName}
+                                    >
+                                      {openingDocId === request.id ? (
+                                        <Loader2 className="h-3 w-3 flex-shrink-0 animate-spin" />
+                                      ) : (
+                                        <Receipt className="h-3 w-3 flex-shrink-0" />
+                                      )}
+                                      <span className="truncate max-w-[160px]">{displayDocName}</span>
+                                      {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
+                                    </button>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        disabled={downloadingDocId === request.id}
+                                        onClick={() =>
+                                          handleDownloadDocument({
+                                            ...request,
+                                            documents: validBackendDoc ? backendDocs : (request as any).documents,
+                                            receiptName: displayDocName,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[#4545E9] dark:text-[#818cf8] hover:bg-blue-50 dark:hover:bg-blue-950/40 text-xs font-bold disabled:opacity-50"
+                                        title="Download Document"
+                                      >
+                                        {downloadingDocId === request.id ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <Download className="h-3 w-3" />
+                                        )}
+                                      </button>
                                     )}
-                                    <span className="truncate max-w-[180px]">{displayDocName}</span>
-                                    {isAdmin && <ExternalLink className="h-2.5 w-2.5 flex-shrink-0 opacity-70" />}
                                   </div>
                                 );
                               }
@@ -2372,7 +2517,48 @@ export default function ExpensesPage() {
                           Amount: ₹{expense.amount.toLocaleString('en-IN')}
                         </div>
                       </div>
-                      <div className="shrink-0 flex sm:justify-end">
+                      <div className="shrink-0 flex flex-wrap items-center gap-2 sm:justify-end">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenViewExpense(expense)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-gray-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          title="View Details"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Details</span>
+                        </button>
+                        {isAdmin && Boolean(resolveBackendExpenseId(expense)) && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={openingDocId === expense.id}
+                              onClick={() => handleOpenDocument(expense)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-[#4545E9] dark:text-[#818cf8] hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors disabled:opacity-50"
+                              title="View Receipt Document"
+                            >
+                              {openingDocId === expense.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="w-3.5 h-3.5" />
+                              )}
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={downloadingDocId === expense.id}
+                              onClick={() => handleDownloadDocument(expense)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-[#4545E9] dark:text-[#818cf8] hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors disabled:opacity-50"
+                              title="Download Receipt Document"
+                            >
+                              {downloadingDocId === expense.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>Download</span>
+                            </button>
+                          </>
+                        )}
                         {expense.status === 'Approved' && (
                           <div className="inline-flex items-center justify-center min-w-[116px] gap-1.5 bg-[#10b981] text-white px-4 py-1.5 rounded-full font-bold text-[14px] shadow-[0_4px_14px_rgba(16,185,129,0.39)]">
                             <CheckCircle2 className="w-4 h-4 stroke-[2.5] shrink-0" />
@@ -2503,10 +2689,10 @@ export default function ExpensesPage() {
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Status</span>
                 <span
                   className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 ${viewExpense.status === 'Approved'
-                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                      : viewExpense.status === 'Rejected'
-                        ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                        : 'bg-amber-100 text-amber-800 border border-amber-300'
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                    : viewExpense.status === 'Rejected'
+                      ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                      : 'bg-amber-100 text-amber-800 border border-amber-300'
                     }`}
                 >
                   {viewExpense.status}
@@ -2514,31 +2700,100 @@ export default function ExpensesPage() {
               </div>
               <div className="flex items-start justify-between gap-4 border-b border-border/60 pb-2.5 min-w-0">
                 <span className="font-semibold text-gray-500 dark:text-gray-400 shrink-0">Document / Receipt</span>
-                {((viewExpense as any).documents && (viewExpense as any).documents.length > 0) ||
-                  ((viewExpense as any).receiptName &&
-                    !isDummyExpenseDocumentName(
-                      (viewExpense as any).receiptName,
-                      (viewExpense as any).invoiceNumber
-                    )) ? (
-                  <div
-                    onClick={() => {
-                      if (isAdmin) {
-                        handleOpenDocument(viewExpense);
-                      }
-                    }}
-                    className={`flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold ${isAdmin ? 'cursor-pointer hover:underline hover:opacity-80 p-1 rounded-md hover:bg-blue-50/50 dark:hover:bg-blue-950/30 transition-all' : ''
-                      }`}
-                    title={isAdmin ? 'Click to preview / download document' : ((viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName)}
-                  >
-                    {openingDocId === viewExpense.id ? (
-                      <Loader2 className="h-4 w-4 flex-shrink-0 animate-spin" />
-                    ) : (
+                {Array.isArray((viewExpense as any).documents) && (viewExpense as any).documents.length > 0 ? (
+                  <div className="flex flex-col items-end gap-2.5 min-w-0 flex-1">
+                    {(viewExpense as any).documents.map((doc: any, idx: number) => {
+                      const docIdNum = Number(doc?.document_id ?? doc?.id) || undefined;
+                      const docLabel = doc?.document_name || (viewExpense as any).receiptName || `Document ${idx + 1}`;
+                      const keySuffix = docIdNum ? `${viewExpense.id}-${docIdNum}` : viewExpense.id;
+                      const isViewing = openingDocId === keySuffix || openingDocId === viewExpense.id;
+                      const isDownloading = downloadingDocId === keySuffix || downloadingDocId === viewExpense.id;
+                      return (
+                        <div key={docIdNum ?? `${docLabel}-${idx}`} className="flex flex-col items-end gap-1.5 min-w-0 w-full">
+                          <div
+                            className="flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold"
+                            title={docLabel}
+                          >
+                            <Receipt className="h-4 w-4 flex-shrink-0" />
+                            <span className="truncate max-w-[200px]">{docLabel}</span>
+                          </div>
+                          {(isAdmin || canViewExpenseDocuments(viewExpense, user)) && (
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isViewing}
+                                onClick={() => handleOpenDocument(viewExpense, docIdNum)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-black dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
+                              >
+                                {isViewing ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Eye className="h-3.5 w-3.5" />
+                                )}
+                                <span>View</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isDownloading}
+                                onClick={() => handleDownloadDocument(viewExpense, docIdNum)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-black bg-[#4545E9] hover:bg-[#3737D4] text-xs font-bold text-white disabled:opacity-50"
+                              >
+                                {isDownloading ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="h-3.5 w-3.5" />
+                                )}
+                                <span>Download</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (viewExpense as any).receiptName &&
+                  !isDummyExpenseDocumentName(
+                    (viewExpense as any).receiptName,
+                    (viewExpense as any).invoiceNumber
+                  ) ? (
+                  <div className="flex flex-col items-end gap-1.5 min-w-0">
+                    <div
+                      className="flex items-center justify-end gap-1.5 min-w-0 text-[#4545E9] dark:text-[#818cf8] font-bold"
+                      title={(viewExpense as any).receiptName}
+                    >
                       <Receipt className="h-4 w-4 flex-shrink-0" />
+                      <span className="truncate max-w-[200px]">{(viewExpense as any).receiptName}</span>
+                    </div>
+                    {(isAdmin || canViewExpenseDocuments(viewExpense, user)) && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={openingDocId === viewExpense.id}
+                          onClick={() => handleOpenDocument(viewExpense)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-black dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-bold text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
+                        >
+                          {openingDocId === viewExpense.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                          <span>View</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={downloadingDocId === viewExpense.id}
+                          onClick={() => handleDownloadDocument(viewExpense)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-black bg-[#4545E9] hover:bg-[#3737D4] text-xs font-bold text-white disabled:opacity-50"
+                        >
+                          {downloadingDocId === viewExpense.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                          <span>Download</span>
+                        </button>
+                      </div>
                     )}
-                    <span className="truncate max-w-[200px]" title={(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}>
-                      {(viewExpense as any).documents?.[0]?.document_name || (viewExpense as any).receiptName}
-                    </span>
-                    {isAdmin && <ExternalLink className="h-3 w-3 flex-shrink-0 opacity-70" />}
                   </div>
                 ) : (
                   <div className="text-right min-w-0">
@@ -2585,14 +2840,44 @@ export default function ExpensesPage() {
                   <ExternalLink className="h-3.5 w-3.5" />
                   Open in Tab
                 </Button>
-                <a
-                  href={previewDocument.url}
-                  download={previewDocument.name}
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={downloadingDocId === (previewDocument.expenseId || previewDocument.name)}
+                  onClick={() => {
+                    if (previewDocument.expenseId) {
+                      handleDownloadDocument({
+                        id: previewDocument.expenseId,
+                        expense_id: previewDocument.expenseId,
+                        receiptName: previewDocument.name,
+                        documents: previewDocument.documentId
+                          ? [
+                            {
+                              document_id: previewDocument.documentId,
+                              document_name: previewDocument.name,
+                              document_type: previewDocument.mimeType,
+                            },
+                          ]
+                          : undefined,
+                      });
+                    } else {
+                      const link = document.createElement('a');
+                      link.href = previewDocument.url;
+                      link.download = previewDocument.name;
+                      document.body.appendChild(link);
+                      link.click();
+                      document.body.removeChild(link);
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#4545E9] hover:bg-[#3737D4] text-white font-bold text-xs rounded-[10px] border-2 border-black"
                 >
-                  <Download className="h-3.5 w-3.5" />
+                  {downloadingDocId === (previewDocument.expenseId || previewDocument.name) ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
                   Download
-                </a>
+                </Button>
               </div>
             </DialogHeader>
 

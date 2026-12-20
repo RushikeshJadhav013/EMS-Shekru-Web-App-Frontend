@@ -1,4 +1,125 @@
+import { format } from 'date-fns';
 import { LeaveBalance } from '@/contexts/LeaveBalanceContext';
+import { todayIST } from '@/utils/timezone';
+
+export interface LeaveTimingValidationOptions {
+  /** Assigned login/office start time in HH:MM (or HH:MM:SS) IST format */
+  officeStartTime?: string | null;
+  /** Optional override for current instant (for testing) */
+  now?: Date;
+}
+
+export const parseTimeToHoursMinutes = (
+  timeStr?: string | null
+): { hours: number; minutes: number } | null => {
+  if (!timeStr || typeof timeStr !== 'string') return null;
+  const match = timeStr.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/);
+  if (!match) return null;
+  return {
+    hours: Number(match[1]),
+    minutes: Number(match[2]),
+  };
+};
+
+export const formatTimeHHMM12h = (timeStr?: string | null): string => {
+  const parsed = parseTimeToHoursMinutes(timeStr);
+  if (!parsed) return timeStr || '';
+  const suffix = parsed.hours >= 12 ? 'PM' : 'AM';
+  const hour12 = parsed.hours % 12 || 12;
+  return `${String(hour12).padStart(2, '0')}:${String(parsed.minutes).padStart(2, '0')} ${suffix}`;
+};
+
+const buildISTDateTime = (date: Date, hours: number, minutes: number): Date => {
+  const dateStr = format(date, 'yyyy-MM-dd');
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(minutes).padStart(2, '0');
+  return new Date(`${dateStr}T${hh}:${mm}:00+05:30`);
+};
+
+/**
+ * Validate advance-notice / cutoff rules in IST:
+ * - Unpaid Leave: allowed at any time
+ * - Sick Leave: allowed up to 2 hours before assigned login/office start time
+ * - Other Leave Types: must be applied at least 24 hours in advance
+ */
+export const getLeaveTimingNotice = (
+  leaveType: string,
+  startDate: Date,
+  options?: LeaveTimingValidationOptions
+): { valid: boolean; error?: string; noticeText?: string } => {
+  if (!startDate || isNaN(startDate.getTime())) {
+    return { valid: false, error: 'Duration is required' };
+  }
+
+  const normalizedType = (leaveType || '').trim().toLowerCase();
+  const now = options?.now ?? new Date();
+  const parsedStart = parseTimeToHoursMinutes(options?.officeStartTime);
+
+  if (normalizedType === 'unpaid') {
+    return {
+      valid: true,
+      noticeText: 'Unpaid leave can be applied at any time.',
+    };
+  }
+
+  if (normalizedType === 'sick') {
+    if (parsedStart) {
+      const loginStartUtc = buildISTDateTime(startDate, parsedStart.hours, parsedStart.minutes);
+      const cutoffMs = loginStartUtc.getTime() - 2 * 60 * 60 * 1000;
+      const formattedLogin = formatTimeHHMM12h(options?.officeStartTime);
+
+      if (now.getTime() > cutoffMs) {
+        return {
+          valid: false,
+          error: `Sick Leave must be applied at least 2 hours before your login start time (${formattedLogin} IST).`,
+        };
+      }
+
+      return {
+        valid: true,
+        noticeText: `Valid sick leave request (must be applied at least 2 hours before ${formattedLogin} IST).`,
+      };
+    }
+
+    const startDateStr = format(startDate, 'yyyy-MM-dd');
+    if (startDateStr < todayIST()) {
+      return {
+        valid: false,
+        error: 'Sick Leave cannot be applied for a past date.',
+      };
+    }
+
+    return {
+      valid: true,
+      noticeText: 'Sick leave must be applied at least 2 hours before your office start time.',
+    };
+  }
+
+  // Other leave types require at least 24 hours advance notice
+  const referenceStartUtc = parsedStart
+    ? buildISTDateTime(startDate, parsedStart.hours, parsedStart.minutes)
+    : buildISTDateTime(startDate, 0, 0);
+  const hoursNotice = (referenceStartUtc.getTime() - now.getTime()) / (1000 * 60 * 60);
+
+  if (hoursNotice < 24) {
+    if (hoursNotice < 0) {
+      return {
+        valid: false,
+        error: 'Other leaves must be applied at least 24 hours in advance. Past dates are not allowed.',
+      };
+    }
+    const hoursRemaining = Math.ceil(24 - hoursNotice);
+    return {
+      valid: false,
+      error: `Other leaves must be applied at least 24 hours in advance. Please select a date at least ${hoursRemaining} hours from now.`,
+    };
+  }
+
+  return {
+    valid: true,
+    noticeText: `Valid leave request with ${Math.floor(hoursNotice)} hours advance notice.`,
+  };
+};
 
 /**
  * Calculate the number of leave days between two dates (inclusive)
@@ -92,7 +213,8 @@ export const validateLeaveRequest = (
   startDate: Date,
   endDate: Date,
   leaveBalance: LeaveBalance,
-  reason: string
+  reason: string,
+  options?: LeaveTimingValidationOptions
 ): { valid: boolean; error?: string } => {
   if (!leaveType || !leaveType.trim()) {
     return { valid: false, error: 'Leave Type is required' };
@@ -117,8 +239,18 @@ export const validateLeaveRequest = (
     return { valid: false, error: 'Leave reason cannot exceed 200 characters' };
   }
 
-  // Unpaid and Sick leaves can be applicable any time without 24h advance notice or casual balance restrictions
-  if (['sick', 'unpaid'].includes(leaveType)) {
+  // Unpaid leave can be applied at any time without advance-notice or balance restrictions
+  if (leaveType === 'unpaid') {
+    return { valid: true };
+  }
+
+  // Enforce timing rules (Sick: 2h before login/office start time; Others: 24h advance)
+  const timingCheck = getLeaveTimingNotice(leaveType, startDate, options);
+  if (!timingCheck.valid) {
+    return { valid: false, error: timingCheck.error };
+  }
+
+  if (leaveType === 'sick') {
     return { valid: true };
   }
 
@@ -128,24 +260,6 @@ export const validateLeaveRequest = (
   }
 
   const leaveDays = calculateLeaveDays(startDate, endDate);
-
-  // Advance notice requirements based on leave types (Relative to 10:00 AM office start)
-  const now = new Date();
-  const OFFICE_START_HOUR = 10;
-  const officeStart = new Date(startDate);
-  officeStart.setHours(OFFICE_START_HOUR, 0, 0, 0);
-
-  const timeDifference = officeStart.getTime() - now.getTime();
-  const hoursNotice = timeDifference / (1000 * 60 * 60);
-
-  if (['casual', 'maternity', 'paternity', 'annual'].includes(leaveType)) {
-    if (hoursNotice < 24) {
-      return {
-        valid: false,
-        error: 'Casual, Maternity, and Paternity leaves must be applied at least 24 hours before the office day starts.',
-      };
-    }
-  }
 
   // Check balance for specific leave types
   if (leaveType === 'casual') {
