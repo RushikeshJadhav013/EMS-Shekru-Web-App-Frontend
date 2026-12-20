@@ -53,13 +53,22 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   const localParticipant = call.participants.find((p) => p.isLocal) || call.participants[0];
   const remoteParticipant = call.participants.find((p) => !p.isLocal);
 
+  const remoteScreenShare = !screenShare.isScreenSharing ? call.remoteScreenShare : undefined;
+  const activeScreenStream = screenShare.isScreenSharing
+    ? screenShare.screenStream
+    : remoteScreenShare?.stream || null;
+  const isLocalPresenter = screenShare.isScreenSharing;
+  const isPresenting = screenShare.isScreenSharing || Boolean(remoteScreenShare);
+
   const statusText = call.isTransportConnected && call.status === 'connected'
     ? formattedDuration
     : call.status === 'reconnecting'
       ? 'Reconnecting...'
       : call.status === 'connecting'
         ? 'Connecting...'
-        : 'Preview ready (Signaling offline)';
+        : call.isRoomConnected
+          ? 'Waiting for participant...'
+          : 'Connecting to LiveKit room...';
 
   return (
     <div className="fixed inset-0 z-[60] bg-[#0b141a] text-white flex flex-col overflow-hidden animate-in fade-in duration-200">
@@ -83,7 +92,11 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
           }
         >
           <Radio className="h-3 w-3" />
-          {call.isTransportConnected ? 'Connected' : 'Local Stage Preview'}
+          {call.isTransportConnected
+            ? 'Connected'
+            : call.isRoomConnected
+              ? 'Room Connected'
+              : 'Connecting'}
         </Badge>
       </div>
 
@@ -106,17 +119,17 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
       ) : null}
 
       {/* Main Content Area: Presentation Mode OR WhatsApp-style Video Layout */}
-      {screenShare.isScreenSharing ? (
+      {isPresenting ? (
         <ScreenShareLayout
-          screenStream={screenShare.screenStream}
-          presenterName={screenShare.presenterName}
-          isLocalPresenter
-          displaySurface={screenShare.displaySurface}
-          screenShareInfo={screenShare.screenShareInfo}
+          screenStream={activeScreenStream}
+          presenterName={isLocalPresenter ? screenShare.presenterName : (remoteScreenShare?.presenterName || 'Participant')}
+          isLocalPresenter={isLocalPresenter}
+          displaySurface={isLocalPresenter ? screenShare.displaySurface : undefined}
+          screenShareInfo={isLocalPresenter ? screenShare.screenShareInfo : null}
           isTransportConnected={call.isTransportConnected}
           participants={call.participants}
           audioOutputDeviceId={selectedAudioOutputId}
-          onStopSharing={() => screenShare.stopScreenShare('stopped')}
+          onStopSharing={isLocalPresenter ? () => screenShare.stopScreenShare('stopped') : undefined}
         />
       ) : (
         <div className="flex-1 min-h-0 relative p-3 sm:p-5 flex items-center justify-center overflow-hidden">

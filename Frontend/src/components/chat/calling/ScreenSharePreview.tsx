@@ -71,7 +71,7 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
               {!isTransportConnected && isLocalPresenter && (
                 <>
                   <span>•</span>
-                  <span className="text-amber-300">Local presentation preview (signaling offline)</span>
+                  <span className="text-amber-300">Waiting for participant to join call</span>
                 </>
               )}
             </div>

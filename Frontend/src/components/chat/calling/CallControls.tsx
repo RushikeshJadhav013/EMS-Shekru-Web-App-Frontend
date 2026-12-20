@@ -1,14 +1,25 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Mic,
   MicOff,
   Video,
   VideoOff,
   PhoneOff,
+  LogOut,
   SwitchCamera,
   Volume2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,10 +30,11 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { ScreenShareButton } from './ScreenShareButton';
-import type { CallType, MediaDeviceOption, ScreenShareState } from '@/types/calling';
+import type { CallMode, CallType, MediaDeviceOption, ScreenShareState } from '@/types/calling';
 
 interface CallControlsProps {
   callType: CallType;
+  callMode?: CallMode;
   isMuted: boolean;
   isCameraOn: boolean;
   isScreenSharing: boolean;
@@ -38,11 +50,13 @@ interface CallControlsProps {
   onStopScreenShare: () => void;
   onSwitchCamera?: () => void;
   onSelectAudioOutput?: (deviceId: string) => void;
+  onLeaveCall?: () => void;
   onEndCall: () => void;
 }
 
 export const CallControls: React.FC<CallControlsProps> = ({
   callType,
+  callMode = 'individual',
   isMuted,
   isCameraOn,
   isScreenSharing,
@@ -58,8 +72,12 @@ export const CallControls: React.FC<CallControlsProps> = ({
   onStopScreenShare,
   onSwitchCamera,
   onSelectAudioOutput,
+  onLeaveCall,
   onEndCall,
 }) => {
+  const [confirmEndGroupOpen, setConfirmEndGroupOpen] = useState(false);
+  const isGroupWithLeave = callMode === 'group' && Boolean(onLeaveCall);
+
   return (
     <div className="flex items-center justify-center px-3 pb-4 pt-2 shrink-0">
       <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3 px-4 py-2.5 rounded-full bg-slate-900/90 backdrop-blur-md border border-slate-700/80 shadow-2xl">
@@ -182,24 +200,81 @@ export const CallControls: React.FC<CallControlsProps> = ({
           </DropdownMenu>
         )}
 
-        {/* End Call */}
+        {/* Leave Call (Group Calls) */}
+        {isGroupWithLeave && onLeaveCall && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                onClick={onLeaveCall}
+                aria-label="Leave Call"
+                className="h-11 px-4 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-semibold gap-2 shadow-lg shadow-amber-600/25"
+              >
+                <LogOut className="h-4 w-4" />
+                <span className="hidden sm:inline text-xs">Leave Call</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="z-[70]">
+              <p className="text-xs font-medium">Leave Call (others stay connected)</p>
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {/* End Call (or End for Everyone in Group Calls) */}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               type="button"
-              onClick={onEndCall}
-              aria-label="End Call"
+              onClick={() => {
+                if (isGroupWithLeave) {
+                  setConfirmEndGroupOpen(true);
+                } else {
+                  onEndCall();
+                }
+              }}
+              aria-label={isGroupWithLeave ? 'End Call for Everyone' : 'End Call'}
               className="h-11 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
             >
               <PhoneOff className="h-5 w-5" />
-              <span className="hidden sm:inline text-xs">End Call</span>
+              <span className="hidden sm:inline text-xs">
+                {isGroupWithLeave ? 'End for Everyone' : 'End Call'}
+              </span>
             </Button>
           </TooltipTrigger>
           <TooltipContent side="top" className="z-[70]">
-            <p className="text-xs font-medium">End Call</p>
+            <p className="text-xs font-medium">
+              {isGroupWithLeave ? 'End Call for Everyone' : 'End Call'}
+            </p>
           </TooltipContent>
         </Tooltip>
       </div>
+
+      {isGroupWithLeave && (
+        <AlertDialog open={confirmEndGroupOpen} onOpenChange={setConfirmEndGroupOpen}>
+          <AlertDialogContent className="z-[80] bg-slate-900 border-slate-700 text-white">
+            <AlertDialogHeader>
+              <AlertDialogTitle>End group call for everyone?</AlertDialogTitle>
+              <AlertDialogDescription className="text-slate-300">
+                All remaining participants in this group call will be disconnected. Use &ldquo;Leave Call&rdquo; if you only want to leave yourself.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel className="bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700 hover:text-white">
+                Cancel
+              </AlertDialogCancel>
+              <AlertDialogAction
+                onClick={() => {
+                  setConfirmEndGroupOpen(false);
+                  onEndCall();
+                }}
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+              >
+                End for Everyone
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   );
 };

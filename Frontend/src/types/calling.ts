@@ -27,6 +27,19 @@ export type CallHistoryOutcome =
   | 'unavailable'
   | 'failed';
 
+export interface CallStartRequest {
+  chat_id: string;
+  call_type: CallType;
+  participant_ids: number[];
+}
+
+export interface CallTokenResponse {
+  call_id: number;
+  room_name: string;
+  livekit_url: string;
+  token: string;
+}
+
 export interface CallParticipantInfo {
   userId: string;
   name: string;
@@ -37,12 +50,29 @@ export interface CallParticipantInfo {
   isCameraOn?: boolean;
   isScreenSharing?: boolean;
   isSpeaking?: boolean;
-  connectionState: 'invited' | 'ringing' | 'connecting' | 'connected' | 'reconnecting' | 'left';
+  connectionState:
+    | 'invited'
+    | 'ringing'
+    | 'connecting'
+    | 'connected'
+    | 'reconnecting'
+    | 'left'
+    | 'rejected'
+    | 'missed';
   stream?: MediaStream | null;
+}
+
+export interface RemoteScreenShareInfo {
+  presenterId: string;
+  presenterName: string;
+  stream: MediaStream;
 }
 
 export interface CallSession {
   callId: string;
+  backendCallId?: number;
+  roomName?: string;
+  livekitUrl?: string;
   chatId: string;
   chatName: string;
   callType: CallType;
@@ -56,19 +86,25 @@ export interface CallSession {
   connectedAt?: string;
   endedAt?: string;
   participants: CallParticipantInfo[];
+  remoteScreenShare?: RemoteScreenShareInfo | null;
   statusMessage?: string;
   errorMessage?: string;
   isTransportConnected: boolean;
+  isRoomConnected?: boolean;
+  isAccepted?: boolean;
 }
 
 export interface CallHistoryEntry {
   id: string;
+  backendCallId?: number;
   chatId: string;
   chatName: string;
   callType: CallType;
   callMode: CallMode;
   direction: 'incoming' | 'outgoing';
   outcome: CallHistoryOutcome;
+  callStatus?: string;
+  participantStatus?: string;
   participantCount: number;
   durationSeconds: number;
   startedAt: string;
@@ -101,13 +137,44 @@ export interface SignalingCapabilities {
   reason?: string;
 }
 
-export type SignalingPayload =
-  | { event: 'call:invite'; callId: string; chatId: string; callType: CallType; callMode: CallMode; callerId: string; callerName: string; callerAvatar?: string; targetUserIds: string[] }
-  | { event: 'call:accept'; callId: string; chatId: string; userId: string }
-  | { event: 'call:reject'; callId: string; chatId: string; userId: string; reason?: 'rejected' | 'busy' }
-  | { event: 'call:end'; callId: string; chatId: string; userId: string }
-  | { event: 'call:offer'; callId: string; fromUserId: string; toUserId: string; sdp: RTCSessionDescriptionInit }
-  | { event: 'call:answer'; callId: string; fromUserId: string; toUserId: string; sdp: RTCSessionDescriptionInit }
-  | { event: 'call:ice-candidate'; callId: string; fromUserId: string; toUserId: string; candidate: RTCIceCandidateInit }
-  | { event: 'call:screen-share'; callId: string; userId: string; active: boolean }
-  | { event: 'call:media-state'; callId: string; userId: string; isMuted: boolean; isCameraOn: boolean };
+export type CallSignalingEvent =
+  | {
+      event: 'call:incoming';
+      callId: number;
+      chatId: string;
+      initiatedBy: number;
+      callType: CallType;
+      roomName?: string;
+      status?: string;
+    }
+  | {
+      event: 'call:accepted';
+      callId: number;
+      acceptedBy?: number;
+      status?: string;
+    }
+  | {
+      event: 'call:rejected';
+      callId: number;
+      rejectedBy?: number;
+      status?: string;
+    }
+  | {
+      event: 'call:left';
+      callId: number;
+      leftBy?: number;
+      status?: string;
+    }
+  | {
+      event: 'call:ended';
+      callId: number;
+      endedBy?: number;
+      status?: string;
+    }
+  | {
+      event: 'call:missed';
+      callId: number;
+      missedBy?: number;
+      missedUserIds?: number[];
+      status?: string;
+    };

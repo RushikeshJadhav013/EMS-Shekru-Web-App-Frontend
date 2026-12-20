@@ -101,11 +101,13 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
-import { apiService } from "@/lib/api";
+import { apiService, TaskCommentOut } from "@/lib/api";
+import { TaskCommentAttachment } from "@/components/tasks/TaskCommentAttachment";
 import {
+  ALLOWED_TASK_IMAGE_ACCEPT,
   downloadTaskAttachment,
-  isSupportedTaskImageFile,
-  MAX_TASK_IMAGE_SIZE_BYTES,
+  formatFileSize,
+  getTaskImageValidationError,
   revokeTaskImages,
   TaskAttachmentItem,
   TaskDetailsImagesSection,
@@ -113,107 +115,119 @@ import {
   TaskImageUploadSection,
   TemporaryTaskImage,
   toTaskAttachmentItem,
+  validateTaskImageFiles,
 } from "@/components/tasks/TaskImageAttachments";
 
 const TASK_ATTACHMENT_MARKER = "[Task Attachment]";
 
-const isImageAttachmentRecord = (comment: Record<string, unknown> | null | undefined): boolean => {
-  if (!comment?.file_url) return false;
-  const mime = String(comment.file_type || "").toLowerCase();
-  if (mime.startsWith("image/")) return true;
-  const target = String(comment.file_name || comment.file_url || "").toLowerCase();
-  return [".jpg", ".jpeg", ".png", ".webp", ".gif"].some((ext) =>
+const isImageAttachmentRecord = (
+  comment: TaskCommentOut | Record<string, unknown> | null | undefined,
+): boolean => {
+  if (!comment) return false;
+  const rec = comment as Record<string, unknown>;
+  if (!rec.file_url && !rec.file_name) return false;
+  const mime = String(rec.file_type || "").toLowerCase();
+  if (["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(mime)) return true;
+  const target = String(rec.file_name || rec.file_url || "").toLowerCase();
+  return [".jpg", ".jpeg", ".png", ".webp"].some((ext) =>
     target.endsWith(ext),
   );
+};
+
+const areTaskCommentsEqual = (a: TaskCommentOut, b: TaskCommentOut): boolean =>
+  a.id === b.id &&
+  (a.comment ?? null) === (b.comment ?? null) &&
+  (a.file_url ?? null) === (b.file_url ?? null) &&
+  (a.file_name ?? null) === (b.file_name ?? null) &&
+  (a.file_type ?? null) === (b.file_type ?? null) &&
+  (a.file_size ?? null) === (b.file_size ?? null) &&
+  (a.updated_at ?? null) === (b.updated_at ?? null) &&
+  a.created_at === b.created_at;
+
+const mergeCreatedComments = (
+  prev: TaskCommentOut[],
+  created: TaskCommentOut[],
+): TaskCommentOut[] => {
+  if (!Array.isArray(created) || created.length === 0) return prev;
+  const existingIds = new Set(prev.map((c) => c.id));
+  const additions = created.filter((c) => !existingIds.has(c.id));
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+};
+
+const isCommentEdited = (comment: TaskCommentOut): boolean => {
+  if (!comment.updated_at || !comment.created_at) return false;
+  if (comment.updated_at === comment.created_at) return false;
+  const createdMs = new Date(comment.created_at).getTime();
+  const updatedMs = new Date(comment.updated_at).getTime();
+  if (Number.isNaN(createdMs) || Number.isNaN(updatedMs)) {
+    return comment.updated_at !== comment.created_at;
+  }
+  return Math.abs(updatedMs - createdMs) > 1000;
 };
 
 const validateTaskImageSelection = (
   incomingFiles: FileList | File[],
   existingPending: TemporaryTaskImage[],
 ): { accepted: TemporaryTaskImage[]; errors: string[] } => {
-  const filesArray = Array.from(incomingFiles);
-  const errors: string[] = [];
-  const accepted: TemporaryTaskImage[] = [];
+  const { validFiles, errors } = validateTaskImageFiles(
+    incomingFiles,
+    existingPending.map((existing) => existing.file),
+  );
 
-  filesArray.forEach((file) => {
-    if (!isSupportedTaskImageFile(file)) {
-      errors.push(
-        `"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`,
-      );
-      return;
-    }
-    if (file.size <= 0) {
-      errors.push(`"${file.name}" is empty and cannot be attached.`);
-      return;
-    }
-    if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
-      errors.push(`"${file.name}" exceeds the 5 MB limit.`);
-      return;
-    }
-    const isDuplicate =
-      existingPending.some(
-        (existing) =>
-          existing.name === file.name &&
-          existing.size === file.size &&
-          existing.file.lastModified === file.lastModified,
-      ) ||
-      accepted.some(
-        (pending) =>
-          pending.name === file.name &&
-          pending.size === file.size &&
-          pending.file.lastModified === file.lastModified,
-      );
-    if (isDuplicate) {
-      errors.push(`"${file.name}" is already selected.`);
-      return;
-    }
-
-    accepted.push({
-      id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      name: file.name,
-      size: file.size,
-    });
-  });
+  const accepted: TemporaryTaskImage[] = validFiles.map((file) => ({
+    id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    file,
+    previewUrl: URL.createObjectURL(file),
+    name: file.name,
+    size: file.size,
+  }));
 
   return { accepted, errors };
 };
 
 const buildTaskAttachmentsFromRecords = (
   task: Pick<TaskWithPassMeta, "id" | "attachments">,
-  commentRecords: Array<Record<string, unknown>>,
+  commentRecords: Array<TaskCommentOut | Record<string, unknown>>,
   currentUserId?: string | number | null,
-  currentUserRole?: string | null,
 ): TaskAttachmentItem[] => {
-  const currentRole = normalizeRole(currentUserRole);
-  const isAdminOrHr = currentRole === "admin" || currentRole === "hr";
+  const numericTaskId = Number(task.id);
+  const validTaskId = Number.isFinite(numericTaskId) && numericTaskId > 0 ? numericTaskId : undefined;
   const items: TaskAttachmentItem[] = [];
 
-  commentRecords.forEach((comment) => {
+  commentRecords.forEach((rawComment) => {
+    const comment = rawComment as Record<string, unknown>;
     if (comment.comment !== TASK_ATTACHMENT_MARKER || !isImageAttachmentRecord(comment)) {
       return;
     }
     const rawUrl = String(comment.file_url || "").trim();
     const isDeadBlob = rawUrl.startsWith("blob:");
+    const hasFileName = typeof comment.file_name === "string" && comment.file_name.trim().length > 0;
     items.push({
       id: `comment-att-${String(comment.id)}`,
+      taskId: validTaskId,
       commentId: Number(comment.id),
-      name:
-        typeof comment.file_name === "string" && comment.file_name.trim()
-          ? comment.file_name
-          : `attachment-${String(comment.id)}.png`,
+      name: hasFileName
+        ? String(comment.file_name)
+        : `attachment-${String(comment.id)}.png`,
       size: typeof comment.file_size === "number" ? comment.file_size : null,
       mimeType: typeof comment.file_type === "string" ? comment.file_type : null,
       previewUrl: rawUrl,
       source: "backend",
       uploadedBy: typeof comment.user_name === "string" ? comment.user_name : undefined,
       uploadedAt: typeof comment.created_at === "string" ? comment.created_at : undefined,
-      canDelete: String(comment.user_id) === String(currentUserId) || isAdminOrHr,
-      isUnavailable: !rawUrl || isDeadBlob,
+      cacheVersion:
+        typeof comment.updated_at === "string"
+          ? comment.updated_at
+          : typeof comment.created_at === "string"
+            ? comment.created_at
+            : undefined,
+      canDelete:
+        Boolean(currentUserId) &&
+        String(comment.user_id) === String(currentUserId),
+      isUnavailable: isDeadBlob || (!rawUrl && !hasFileName),
       unavailableReason: isDeadBlob
         ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
-        : !rawUrl
+        : !rawUrl && !hasFileName
           ? "Attachment file path is missing on the server."
           : undefined,
     });
@@ -864,10 +878,24 @@ const TaskManagement: React.FC = () => {
   const [isReassigning, setIsReassigning] = useState(false);
 
   // Task Comments State
-  const [taskComments, setTaskComments] = useState<any[]>([]);
+  const [taskComments, setTaskComments] = useState<TaskCommentOut[]>([]);
   const [newComment, setNewComment] = useState("");
   const [isLoadingComments, setIsLoadingComments] = useState(false);
   const [isPostingComment, setIsPostingComment] = useState(false);
+  const postingCommentInFlightRef = React.useRef(false);
+  const uploadingTaskImagesInFlightRef = React.useRef(false);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [editingCommentFile, setEditingCommentFile] = useState<File | null>(null);
+  const [isSavingCommentEdit, setIsSavingCommentEdit] = useState(false);
+  const editingCommentIdRef = React.useRef<number | null>(null);
+  const commentMutationSeqRef = React.useRef(0);
+  const activeTaskCommentsIdRef = React.useRef<number | null>(null);
+  const editCommentFileInputRef = React.useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    editingCommentIdRef.current = editingCommentId;
+  }, [editingCommentId]);
 
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -2768,38 +2796,33 @@ const TaskManagement: React.FC = () => {
       // Add all newly created tasks to local state
       setTasks((prev) => [...convertedTasks, ...prev]);
 
-      // Upload attached images to backend file storage via /tasks/{taskId}/comments
+      // Batch-upload attached images to backend file storage via POST /tasks/{taskId}/comments
       let attachmentUploadFailures = 0;
       let firstAttachmentError = "";
       if (createTaskImages.length > 0 && convertedTasks.length > 0) {
+        const filesToUpload = createTaskImages.map((img) => img.file);
+        const fileNamesLabel = createTaskImages.map((img) => img.name).join(", ");
         for (const createdTask of convertedTasks) {
           const taskIdNum = Number(createdTask.id);
           if (!Number.isFinite(taskIdNum) || taskIdNum <= 0) continue;
 
-          const failedNames: string[] = [];
-          for (const img of createTaskImages) {
-            try {
-              await apiService.addTaskComment(
-                taskIdNum,
-                TASK_ATTACHMENT_MARKER,
-                img.file,
-              );
-            } catch (uploadErr: unknown) {
-              attachmentUploadFailures += 1;
-              failedNames.push(img.name);
-              if (!firstAttachmentError) {
-                firstAttachmentError =
-                  uploadErr instanceof Error && uploadErr.message
-                    ? uploadErr.message
-                    : "Upload failed";
-              }
+          try {
+            await apiService.addTaskComment(
+              taskIdNum,
+              TASK_ATTACHMENT_MARKER,
+              filesToUpload,
+            );
+          } catch (uploadErr: unknown) {
+            attachmentUploadFailures += filesToUpload.length;
+            if (!firstAttachmentError) {
+              firstAttachmentError =
+                uploadErr instanceof Error && uploadErr.message
+                  ? uploadErr.message
+                  : "Upload failed";
             }
-          }
-
-          if (failedNames.length > 0) {
             setFailedTaskAttachmentErrors((prev) => ({
               ...prev,
-              [createdTask.id]: `Failed to upload ${failedNames.join(", ")} during creation. Use "Upload Images" below to retry.`,
+              [createdTask.id]: `Failed to upload ${fileNamesLabel} during creation. Use "Upload Images" below to retry.`,
             }));
           }
         }
@@ -3030,12 +3053,21 @@ const TaskManagement: React.FC = () => {
 
   // Task Comments Functions
   const loadTaskComments = useCallback(async (taskId: number) => {
+    const mutationSeqAtStart = commentMutationSeqRef.current;
+    activeTaskCommentsIdRef.current = taskId;
     setIsLoadingComments(true);
     setTaskAttachmentsError(null);
     try {
       const data = await apiService.getTaskComments(taskId);
+      if (
+        activeTaskCommentsIdRef.current !== taskId ||
+        mutationSeqAtStart !== commentMutationSeqRef.current
+      ) {
+        return;
+      }
       setTaskComments(Array.isArray(data) ? data : []);
     } catch (error: unknown) {
+      if (activeTaskCommentsIdRef.current !== taskId) return;
       console.error("Failed to load comments:", error);
       const errMsg = error instanceof Error ? error.message : "";
       if (/403|unauthorized|forbidden|access/i.test(errMsg)) {
@@ -3045,28 +3077,57 @@ const TaskManagement: React.FC = () => {
       }
       setTaskComments([]);
     } finally {
-      setIsLoadingComments(false);
+      if (activeTaskCommentsIdRef.current === taskId) {
+        setIsLoadingComments(false);
+      }
     }
   }, []);
 
-  // Optimized function to sync comments without blinking - handles additions and deletions
+  // Sync comments without blinking — handles creations, edits, deletions, and replaced attachments
   const syncTaskComments = useCallback(async (taskId: number) => {
+    const mutationSeqAtStart = commentMutationSeqRef.current;
     try {
       const data = await apiService.getTaskComments(taskId);
       if (!Array.isArray(data)) return;
+      if (
+        activeTaskCommentsIdRef.current !== taskId ||
+        mutationSeqAtStart !== commentMutationSeqRef.current
+      ) {
+        return;
+      }
 
       setTaskAttachmentsError(null);
       setTaskComments((prevComments) => {
-        const typedData = data as Array<{ id?: number | string }>;
-        const serverIds = new Set(typedData.map((c) => c.id));
-        const remaining = prevComments.filter((c) => serverIds.has(c.id));
-        const existingIds = new Set(remaining.map((c) => c.id));
-        const newComments = typedData.filter((c) => !existingIds.has(c.id));
+        const prevById = new Map(prevComments.map((c) => [c.id, c]));
+        const seenIds = new Set<number>();
+        const activeEditId = editingCommentIdRef.current;
+        const nextComments: TaskCommentOut[] = [];
 
-        if (newComments.length === 0 && remaining.length === prevComments.length) {
+        data.forEach((serverComment) => {
+          if (seenIds.has(serverComment.id)) return;
+          seenIds.add(serverComment.id);
+
+          const prevComment = prevById.get(serverComment.id);
+          if (activeEditId !== null && serverComment.id === activeEditId && prevComment) {
+            // Protect in-progress inline edit from being overwritten by background polling
+            nextComments.push(prevComment);
+            return;
+          }
+
+          if (prevComment && areTaskCommentsEqual(prevComment, serverComment)) {
+            nextComments.push(prevComment);
+          } else {
+            nextComments.push(serverComment);
+          }
+        });
+
+        if (
+          nextComments.length === prevComments.length &&
+          nextComments.every((item, idx) => item === prevComments[idx])
+        ) {
           return prevComments;
         }
-        return [...remaining, ...newComments];
+        return nextComments;
       });
     } catch (error) {
       console.error("Failed to sync comments:", error);
@@ -3082,11 +3143,10 @@ const TaskManagement: React.FC = () => {
     if (!selectedTask) return [];
     return buildTaskAttachmentsFromRecords(
       selectedTask,
-      taskComments as Array<Record<string, unknown>>,
+      taskComments,
       user?.id,
-      user?.role,
     );
-  }, [selectedTask, taskComments, user?.id, user?.role]);
+  }, [selectedTask, taskComments, user?.id]);
 
   const canUploadSelectedTaskImages = useMemo(() => {
     if (!selectedTask || !user?.id) return false;
@@ -3100,27 +3160,7 @@ const TaskManagement: React.FC = () => {
   const handleUploadSelectedTaskImages = useCallback(
     async (incomingFiles: FileList | File[]) => {
       if (!selectedTask) return;
-      const filesArray = Array.from(incomingFiles);
-      if (filesArray.length === 0) return;
-
-      const validFiles: File[] = [];
-      const validationErrors: string[] = [];
-
-      filesArray.forEach((file) => {
-        if (!isSupportedTaskImageFile(file)) {
-          validationErrors.push(`"${file.name}" must be JPG, JPEG, PNG, or WEBP.`);
-          return;
-        }
-        if (file.size <= 0) {
-          validationErrors.push(`"${file.name}" is empty.`);
-          return;
-        }
-        if (file.size > MAX_TASK_IMAGE_SIZE_BYTES) {
-          validationErrors.push(`"${file.name}" exceeds the 5 MB limit.`);
-          return;
-        }
-        validFiles.push(file);
-      });
+      const { validFiles, errors: validationErrors } = validateTaskImageFiles(incomingFiles);
 
       if (validationErrors.length > 0) {
         toast({
@@ -3131,51 +3171,47 @@ const TaskManagement: React.FC = () => {
       }
 
       if (validFiles.length === 0) return;
+      if (uploadingTaskImagesInFlightRef.current) return;
 
+      uploadingTaskImagesInFlightRef.current = true;
       setIsUploadingTaskImages(true);
-      let uploadedCount = 0;
-      const uploadErrors: string[] = [];
+      const taskIdNum = Number(selectedTask.id);
+      commentMutationSeqRef.current += 1;
 
       try {
-        for (const file of validFiles) {
-          try {
-            await apiService.addTaskComment(
-              Number(selectedTask.id),
-              TASK_ATTACHMENT_MARKER,
-              file,
-            );
-            uploadedCount += 1;
-          } catch (err: unknown) {
-            const msg = err instanceof Error && err.message ? err.message : "Upload failed";
-            uploadErrors.push(`${file.name}: ${msg}`);
-          }
-        }
+        const created = await apiService.addTaskComment(
+          taskIdNum,
+          TASK_ATTACHMENT_MARKER,
+          validFiles,
+        );
+        commentMutationSeqRef.current += 1;
+        const uploadedCount = created.length > 0 ? created.length : validFiles.length;
+        setTaskComments((prev) => mergeCreatedComments(prev, created));
+        await syncTaskComments(taskIdNum);
 
-        await syncTaskComments(Number(selectedTask.id));
-
-        if (uploadErrors.length > 0) {
-          setFailedTaskAttachmentErrors((prev) => ({
-            ...prev,
-            [selectedTask.id]: uploadErrors.join("; "),
-          }));
-          toast({
-            title: "Partial Upload Failure",
-            description: `${uploadedCount} uploaded, ${uploadErrors.length} failed: ${uploadErrors[0]}`,
-            variant: "destructive",
-          });
-        } else {
-          setFailedTaskAttachmentErrors((prev) => {
-            if (!prev[selectedTask.id]) return prev;
-            const next = { ...prev };
-            delete next[selectedTask.id];
-            return next;
-          });
-          toast({
-            title: "Attachments Uploaded",
-            description: `Uploaded ${uploadedCount} image${uploadedCount === 1 ? "" : "s"} successfully.`,
-          });
-        }
+        setFailedTaskAttachmentErrors((prev) => {
+          if (!prev[selectedTask.id]) return prev;
+          const next = { ...prev };
+          delete next[selectedTask.id];
+          return next;
+        });
+        toast({
+          title: "Attachments Uploaded",
+          description: `Uploaded ${uploadedCount} image${uploadedCount === 1 ? "" : "s"} successfully.`,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error && err.message ? err.message : "Upload failed";
+        setFailedTaskAttachmentErrors((prev) => ({
+          ...prev,
+          [selectedTask.id]: msg,
+        }));
+        toast({
+          title: "Upload Failed",
+          description: msg,
+          variant: "destructive",
+        });
       } finally {
+        uploadingTaskImagesInFlightRef.current = false;
         setIsUploadingTaskImages(false);
       }
     },
@@ -3207,8 +3243,10 @@ const TaskManagement: React.FC = () => {
     async (image: TaskAttachmentItem) => {
       if (!selectedTask || !image.commentId) return;
       setDeletingAttachmentId(image.id);
+      commentMutationSeqRef.current += 1;
       try {
         await apiService.deleteTaskComment(Number(selectedTask.id), image.commentId);
+        commentMutationSeqRef.current += 1;
         setTaskComments((prev) => prev.filter((c) => c.id !== image.commentId));
         setPreviewTaskImage((prev) => (prev?.id === image.id ? null : prev));
         toast({
@@ -3216,12 +3254,18 @@ const TaskManagement: React.FC = () => {
           description: `"${image.name}" was deleted.`,
         });
       } catch (err: unknown) {
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Delete Failed",
+          title: status === 403 ? "Permission Denied" : "Delete Failed",
           description:
-            err instanceof Error && err.message
-              ? err.message
-              : "You do not have permission to delete this attachment.",
+            status === 403
+              ? "Only the original author can delete this attachment."
+              : err instanceof Error && err.message
+                ? err.message
+                : "You do not have permission to delete this attachment.",
           variant: "destructive",
         });
       } finally {
@@ -3232,65 +3276,244 @@ const TaskManagement: React.FC = () => {
   );
 
   const handlePostComment = useCallback(async () => {
-    if ((!newComment.trim() && attachedFiles.length === 0) || !selectedTask)
+    if (
+      (!newComment.trim() && attachedFiles.length === 0) ||
+      !selectedTask ||
+      postingCommentInFlightRef.current
+    ) {
       return;
+    }
 
+    postingCommentInFlightRef.current = true;
     setIsPostingComment(true);
-    try {
-      // If there are files, send them one by one with the comment
-      if (attachedFiles.length > 0) {
-        for (let i = 0; i < attachedFiles.length; i++) {
-          const file = attachedFiles[i];
-          const commentText = i === 0 ? newComment.trim() : undefined; // Only send text with first file
-          await apiService.addTaskComment(
-            Number(selectedTask.id),
-            commentText,
-            file,
-          );
-        }
-      } else {
-        // Just text comment
-        await apiService.addTaskComment(
-          Number(selectedTask.id),
-          newComment.trim(),
-        );
-      }
+    const taskIdNum = Number(selectedTask.id);
+    const trimmedText = newComment.trim();
+    const filesToSend = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
+    commentMutationSeqRef.current += 1;
 
+    try {
+      const created = await apiService.addTaskComment(
+        taskIdNum,
+        trimmedText || undefined,
+        filesToSend,
+      );
+
+      commentMutationSeqRef.current += 1;
+      setTaskComments((prev) => mergeCreatedComments(prev, created));
       setNewComment("");
       setAttachedFiles([]);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
 
-      // Sync comments immediately after posting (only adds new comments, no blinking)
-      await syncTaskComments(Number(selectedTask.id));
+      // Sync with server cleanly after updating local list
+      await syncTaskComments(taskIdNum);
 
       toast({
         title: "Success",
         description: "Comment posted successfully",
       });
-      // Scroll to bottom after posting
       setTimeout(() => {
         commentsEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 100);
-    } catch (error) {
+    } catch (error: unknown) {
       console.error("Failed to post comment:", error);
       toast({
         title: "Error",
-        description: "Failed to post comment",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to post comment",
         variant: "destructive",
       });
     } finally {
+      postingCommentInFlightRef.current = false;
       setIsPostingComment(false);
     }
   }, [newComment, attachedFiles, selectedTask, toast, syncTaskComments]);
 
+  const handleStartEditComment = useCallback((comment: TaskCommentOut) => {
+    setEditingCommentId(comment.id);
+    setEditingCommentText(comment.comment || "");
+    setEditingCommentFile(null);
+    if (editCommentFileInputRef.current) {
+      editCommentFileInputRef.current.value = "";
+    }
+  }, []);
+
+  const handleCancelEditComment = useCallback(() => {
+    setEditingCommentId(null);
+    setEditingCommentText("");
+    setEditingCommentFile(null);
+    if (editCommentFileInputRef.current) {
+      editCommentFileInputRef.current.value = "";
+    }
+  }, []);
+
+  const handleSaveEditComment = useCallback(
+    async (originalComment: TaskCommentOut) => {
+      if (
+        !selectedTask ||
+        editingCommentId !== originalComment.id ||
+        isSavingCommentEdit
+      ) {
+        return;
+      }
+
+      const trimmedText = editingCommentText.trim();
+      const originalText = (originalComment.comment || "").trim();
+      const hasExistingAttachment = Boolean(
+        originalComment.file_url || originalComment.file_name,
+      );
+
+      if (!trimmedText && !editingCommentFile && !hasExistingAttachment) {
+        toast({
+          title: "Comment Required",
+          description: "Please enter a comment or attach a replacement image.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (editingCommentFile) {
+        const fileValidationError = getTaskImageValidationError(editingCommentFile);
+        if (fileValidationError) {
+          toast({
+            title: "Invalid Replacement Image",
+            description: fileValidationError,
+            variant: "destructive",
+          });
+          return;
+        }
+      }
+
+      if (trimmedText === originalText && !editingCommentFile) {
+        handleCancelEditComment();
+        return;
+      }
+
+      setIsSavingCommentEdit(true);
+      commentMutationSeqRef.current += 1;
+      try {
+        const updated = await apiService.updateTaskComment(
+          Number(selectedTask.id),
+          originalComment.id,
+          trimmedText || undefined,
+          editingCommentFile,
+        );
+
+        const nextUpdated: TaskCommentOut = editingCommentFile
+          ? {
+              ...updated,
+              updated_at:
+                updated.updated_at &&
+                updated.updated_at !== (originalComment.updated_at || originalComment.created_at)
+                  ? updated.updated_at
+                  : new Date().toISOString(),
+            }
+          : {
+              ...originalComment,
+              ...updated,
+              file_url: updated.file_url ?? originalComment.file_url,
+              file_name: updated.file_name ?? originalComment.file_name,
+              file_type: updated.file_type ?? originalComment.file_type,
+              file_size: updated.file_size ?? originalComment.file_size,
+            };
+
+        commentMutationSeqRef.current += 1;
+        setTaskComments((prev) =>
+          prev.map((c) => (c.id === nextUpdated.id ? nextUpdated : c)),
+        );
+        setPreviewTaskImage((prev) => {
+          if (!prev || prev.commentId !== nextUpdated.id) return prev;
+          return {
+            ...prev,
+            name: nextUpdated.file_name?.trim() || prev.name,
+            size: nextUpdated.file_size ?? prev.size,
+            mimeType: nextUpdated.file_type ?? prev.mimeType,
+            previewUrl: (nextUpdated.file_url || prev.previewUrl || '').trim(),
+            cacheVersion: nextUpdated.updated_at || nextUpdated.created_at,
+          };
+        });
+        handleCancelEditComment();
+        toast({
+          title: "Success",
+          description: "Comment updated successfully",
+        });
+      } catch (error: unknown) {
+        console.error("Failed to update comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        toast({
+          title: status === 403 ? "Permission Denied" : "Update Failed",
+          description:
+            status === 403
+              ? "Only the original comment author can edit this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to update comment",
+          variant: "destructive",
+        });
+      } finally {
+        setIsSavingCommentEdit(false);
+      }
+    },
+    [
+      editingCommentFile,
+      editingCommentId,
+      editingCommentText,
+      handleCancelEditComment,
+      isSavingCommentEdit,
+      selectedTask,
+      toast,
+    ],
+  );
+
+  const addValidatedDiscussionFiles = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const { validFiles, errors } = validateTaskImageFiles(incomingFiles, attachedFiles);
+      if (errors.length > 0) {
+        toast({
+          title: "Unsupported Attachment",
+          description: errors.join(" "),
+          variant: "destructive",
+        });
+      }
+      if (validFiles.length > 0) {
+        setAttachedFiles((prev) => [...prev, ...validFiles]);
+      }
+    },
+    [attachedFiles, toast],
+  );
+
+  const handleSelectEditCommentFile = useCallback(
+    (incomingFile: File | null) => {
+      if (!incomingFile) return;
+      const err = getTaskImageValidationError(incomingFile);
+      if (err) {
+        toast({
+          title: "Unsupported Attachment",
+          description: err,
+          variant: "destructive",
+        });
+        return;
+      }
+      setEditingCommentFile(incomingFile);
+    },
+    [toast],
+  );
+
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
-      if (files) {
-        const newFiles = Array.from(files);
-        setAttachedFiles((prev) => [...prev, ...newFiles]);
+      if (files && files.length > 0) {
+        addValidatedDiscussionFiles(files);
       }
+      e.target.value = "";
     },
-    [],
+    [addValidatedDiscussionFiles],
   );
 
   const removeAttachedFile = useCallback((index: number) => {
@@ -3300,44 +3523,66 @@ const TaskManagement: React.FC = () => {
   const handleDeleteComment = useCallback(
     async (commentId: number) => {
       if (!selectedTask) return;
+      commentMutationSeqRef.current += 1;
 
       try {
         await apiService.deleteTaskComment(Number(selectedTask.id), commentId);
+        commentMutationSeqRef.current += 1;
         setTaskComments((prev) => prev.filter((c) => c.id !== commentId));
+        if (editingCommentIdRef.current === commentId) {
+          handleCancelEditComment();
+        }
         toast({
           title: "Success",
           description: "Comment deleted successfully",
         });
-      } catch (error) {
+      } catch (error: unknown) {
         console.error("Failed to delete comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Error",
-          description: "Failed to delete comment",
+          title: status === 403 ? "Permission Denied" : "Error",
+          description:
+            status === 403
+              ? "Only the original comment author can delete this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to delete comment",
           variant: "destructive",
         });
       }
     },
-    [selectedTask, toast],
+    [handleCancelEditComment, selectedTask, toast],
   );
 
   // Load comments when task is selected
   useEffect(() => {
     if (selectedTask) {
-      loadTaskComments(Number(selectedTask.id));
+      const taskIdNum = Number(selectedTask.id);
+      activeTaskCommentsIdRef.current = taskIdNum;
+      loadTaskComments(taskIdNum);
 
-      // Set up polling to sync new comments every 1 second for instant real-time updates
-      // Uses syncTaskComments instead of loadTaskComments to avoid blinking
+      // Set up polling to sync new/edited/deleted comments every 1 second
+      // Uses syncTaskComments to avoid blinking and preserve in-progress edits
       const commentPollInterval = setInterval(() => {
-        syncTaskComments(Number(selectedTask.id));
+        syncTaskComments(taskIdNum);
       }, 1000);
 
-      return () => clearInterval(commentPollInterval);
+      return () => {
+        clearInterval(commentPollInterval);
+        activeTaskCommentsIdRef.current = null;
+      };
     } else {
+      activeTaskCommentsIdRef.current = null;
       setTaskComments([]);
       setTaskAttachmentsError(null);
       setNewComment("");
+      setAttachedFiles([]);
+      handleCancelEditComment();
     }
-  }, [selectedTask, loadTaskComments, syncTaskComments]);
+  }, [selectedTask, loadTaskComments, syncTaskComments, handleCancelEditComment]);
 
   // Auto-scroll to bottom when discussion comments change
   useEffect(() => {
@@ -3390,11 +3635,9 @@ const TaskManagement: React.FC = () => {
       try {
         const data = await apiService.getTaskComments(Number(task.id));
         if (editAttachmentRequestRef.current !== reqId) return;
-        const records = Array.isArray(data)
-          ? (data as Array<Record<string, unknown>>)
-          : [];
+        const records: TaskCommentOut[] = Array.isArray(data) ? data : [];
         setEditExistingAttachments(
-          buildTaskAttachmentsFromRecords(task, records, user?.id, user?.role),
+          buildTaskAttachmentsFromRecords(task, records, user?.id),
         );
       } catch (err: unknown) {
         if (editAttachmentRequestRef.current !== reqId) return;
@@ -3411,7 +3654,7 @@ const TaskManagement: React.FC = () => {
         }
       }
     },
-    [user?.id, user?.role],
+    [user?.id],
   );
 
   const handleEditClick = useCallback(
@@ -3811,21 +4054,25 @@ const TaskManagement: React.FC = () => {
               : 'Removing deleted attachments...',
         });
 
-        for (const img of pendingUploads) {
+        if (pendingUploads.length > 0) {
           try {
-            await apiService.addTaskComment(
+            const uploaded = await apiService.addTaskComment(
               Number(converted.id),
               TASK_ATTACHMENT_MARKER,
-              img.file,
+              pendingUploads.map((img) => img.file),
             );
-            uploadedCount += 1;
-            // Remove immediately on success so retrying never duplicates uploaded files
-            if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
-            setEditNewImages((prev) => prev.filter((item) => item.id !== img.id));
+            uploadedCount += uploaded.length > 0 ? uploaded.length : pendingUploads.length;
+            const uploadedIds = new Set(pendingUploads.map((img) => img.id));
+            pendingUploads.forEach((img) => {
+              if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+            });
+            setEditNewImages((prev) => prev.filter((item) => !uploadedIds.has(item.id)));
           } catch {
-            failedUploadNames.push(img.name);
+            pendingUploads.forEach((img) => {
+              failedUploadNames.push(img.name);
+            });
           } finally {
-            completedOps += 1;
+            completedOps += pendingUploads.length;
             setEditUploadProgress({
               completed: completedOps,
               total: totalOps,
@@ -7809,7 +8056,9 @@ const TaskManagement: React.FC = () => {
                     ) : (
                       <>
                         {discussionComments.map((comment, index) => {
-                          const isOwnComment = comment.user_id === user?.id;
+                          const isOwnComment = String(comment.user_id) === String(user?.id);
+                          const isEditingThisComment = editingCommentId === comment.id;
+                          const commentEdited = isCommentEdited(comment);
                           const commentUser = employeesById.get(
                             String(comment.user_id),
                           );
@@ -7909,120 +8158,154 @@ const TaskManagement: React.FC = () => {
                                     )}
 
                                     {/* File Attachment */}
-                                    {comment.file_url && (
-                                      <a
-                                        href={apiService.resolveFileUrl(comment.file_url)}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        download={comment.file_name}
-                                        className={`flex items-center gap-2 p-2 rounded-lg mb-2 transition-colors max-w-full min-w-0 ${isOwnComment
-                                          ? "bg-white/10 hover:bg-white/20"
-                                          : "bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600"
-                                          }`}
-                                      >
-                                        {comment.file_type?.startsWith(
-                                          "image/",
-                                        ) ? (
-                                          <div className="flex flex-col gap-1 max-w-full min-w-0">
-                                            <img
-                                              src={apiService.resolveFileUrl(comment.file_url)}
-                                              alt={
-                                                comment.file_name || "Attachment"
-                                              }
-                                              className="max-w-[200px] max-h-[200px] rounded-lg object-cover"
-                                            />
-                                            <span
-                                              className={`text-xs truncate max-w-full ${isOwnComment ? "text-white/80" : "text-slate-600 dark:text-slate-400"}`}
-                                            >
-                                              {comment.file_name}
-                                            </span>
-                                          </div>
-                                        ) : (
-                                          <>
-                                            {comment.file_type?.includes(
-                                              "pdf",
-                                            ) ? (
-                                              <FileText
-                                                className={`h-5 w-5 shrink-0 ${isOwnComment ? "text-white" : "text-red-500"}`}
-                                              />
-                                            ) : comment.file_type?.includes(
-                                              "spreadsheet",
-                                            ) ||
-                                              comment.file_type?.includes(
-                                                "excel",
-                                              ) ||
-                                              comment.file_name?.endsWith(
-                                                ".csv",
-                                              ) ? (
-                                              <FileSpreadsheet
-                                                className={`h-5 w-5 shrink-0 ${isOwnComment ? "text-white" : "text-green-500"}`}
-                                              />
-                                            ) : comment.file_type?.includes(
-                                              "word",
-                                            ) ||
-                                              comment.file_name?.endsWith(
-                                                ".doc",
-                                              ) ||
-                                              comment.file_name?.endsWith(
-                                                ".docx",
-                                              ) ? (
-                                              <FileText
-                                                className={`h-5 w-5 shrink-0 ${isOwnComment ? "text-white" : "text-blue-500"}`}
-                                              />
-                                            ) : (
-                                              <FileIcon
-                                                className={`h-5 w-5 shrink-0 ${isOwnComment ? "text-white" : "text-slate-500"}`}
-                                              />
-                                            )}
-                                            <div className="flex-1 min-w-0">
-                                              <p
-                                                className={`text-sm font-medium truncate ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
-                                              >
-                                                {comment.file_name}
-                                              </p>
-                                              {comment.file_size && (
-                                                <p
-                                                  className={`text-xs ${isOwnComment ? "text-white/70" : "text-slate-500 dark:text-slate-400"}`}
-                                                >
-                                                  {(
-                                                    comment.file_size / 1024
-                                                  ).toFixed(1)}{" "}
-                                                  KB
-                                                </p>
-                                              )}
-                                            </div>
-                                            <Download
-                                              className={`h-4 w-4 shrink-0 ${isOwnComment ? "text-white/70" : "text-slate-400"}`}
-                                            />
-                                          </>
-                                        )}
-                                      </a>
+                                    {(comment.file_url || comment.file_name) && (
+                                      <TaskCommentAttachment
+                                        taskId={Number(selectedTask.id)}
+                                        comment={comment}
+                                        isOwnComment={isOwnComment}
+                                        onPreviewImage={setPreviewTaskImage}
+                                      />
                                     )}
 
-                                    {/* Text Comment */}
-                                    {comment.comment && (
-                                      <p
-                                        className={`text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
-                                        style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
-                                      >
-                                        {comment.comment}
-                                      </p>
+                                    {/* Inline Comment Editor or Text Comment */}
+                                    {isEditingThisComment ? (
+                                      <div className="space-y-2 mt-1 min-w-0 max-w-full">
+                                        <Textarea
+                                          value={editingCommentText}
+                                          onChange={(e) =>
+                                            setEditingCommentText(
+                                              e.target.value.replace(
+                                                /[^\p{L}\p{N}\p{P}\p{Z}\p{M}\n]/gu,
+                                                "",
+                                              ),
+                                            )
+                                          }
+                                          onPaste={(e) => {
+                                            if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                                              e.preventDefault();
+                                              handleSelectEditCommentFile(e.clipboardData.files[0]);
+                                            }
+                                          }}
+                                          rows={2}
+                                          placeholder="Edit your comment..."
+                                          disabled={isSavingCommentEdit}
+                                          className="w-full min-w-[200px] text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600 focus-visible:ring-violet-400"
+                                        />
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <input
+                                              ref={editCommentFileInputRef}
+                                              type="file"
+                                              className="hidden"
+                                              accept={ALLOWED_TASK_IMAGE_ACCEPT}
+                                              onChange={(e) => {
+                                                const nextFile = e.target.files?.[0] || null;
+                                                handleSelectEditCommentFile(nextFile);
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={() => editCommentFileInputRef.current?.click()}
+                                              className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border transition-colors ${
+                                                isOwnComment
+                                                  ? "border-white/30 bg-white/10 hover:bg-white/20 text-white"
+                                                  : "border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700"
+                                              }`}
+                                              title="Attach or replace image (JPG, JPEG, PNG, WEBP, max 5 MB)"
+                                            >
+                                              <Paperclip className="h-3 w-3 shrink-0" />
+                                              <span>{editingCommentFile ? "Change Image" : "Replace Image"}</span>
+                                            </button>
+                                            {editingCommentFile && (
+                                              <span
+                                                className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded max-w-[140px] ${
+                                                  isOwnComment ? "bg-white/15 text-white" : "bg-slate-200 dark:bg-slate-700"
+                                                }`}
+                                              >
+                                                <span className="truncate">{editingCommentFile.name}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setEditingCommentFile(null)}
+                                                  className="shrink-0 hover:opacity-75"
+                                                  title="Remove selected file"
+                                                >
+                                                  <X className="h-3 w-3" />
+                                                </button>
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={handleCancelEditComment}
+                                              className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded transition-colors ${
+                                                isOwnComment
+                                                  ? "bg-white/15 hover:bg-white/25 text-white"
+                                                  : "bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600"
+                                              }`}
+                                            >
+                                              <X className="h-3 w-3" />
+                                              Cancel
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={() => handleSaveEditComment(comment)}
+                                              className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-white transition-colors disabled:opacity-60"
+                                            >
+                                              {isSavingCommentEdit ? (
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                              ) : (
+                                                <Check className="h-3 w-3" />
+                                              )}
+                                              {isSavingCommentEdit ? "Saving..." : "Save"}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      comment.comment && (
+                                        <p
+                                          className={`text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
+                                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                        >
+                                          {comment.comment}
+                                        </p>
+                                      )
                                     )}
                                     <div className="flex items-center justify-end gap-2 mt-1">
                                       <span
                                         className={`text-xs shrink-0 ${isOwnComment ? "text-white/80" : "text-slate-500 dark:text-slate-400"}`}
                                       >
                                         {formattedTime}
+                                        {commentEdited && (
+                                          <span className="ml-1 italic opacity-80">(edited)</span>
+                                        )}
                                       </span>
-                                      {isOwnComment && (
-                                        <button
-                                          onClick={() =>
-                                            handleDeleteComment(comment.id)
-                                          }
-                                          className="opacity-0 group-hover:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all shrink-0"
-                                        >
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
+                                      {isOwnComment && !isEditingThisComment && (
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditComment(comment)}
+                                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all shrink-0"
+                                            title="Edit comment"
+                                          >
+                                            <Pencil className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleDeleteComment(comment.id)
+                                            }
+                                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all shrink-0"
+                                            title="Delete comment"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
                                       )}
                                     </div>
                                   </div>
@@ -8037,20 +8320,37 @@ const TaskManagement: React.FC = () => {
                   </div>
 
                   {/* WhatsApp-style Comment Input */}
-                  <div className="p-2 bg-slate-50 dark:bg-slate-900 flex-shrink-0 min-w-0 w-full rounded-b-lg">
+                  <div
+                    className="p-2 bg-slate-50 dark:bg-slate-900 flex-shrink-0 min-w-0 w-full rounded-b-lg"
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                        addValidatedDiscussionFiles(e.dataTransfer.files);
+                      }
+                    }}
+                  >
                     {/* Attached Files Preview */}
                     {attachedFiles.length > 0 && (
                       <div className="mb-2 flex flex-wrap gap-2 px-2 max-w-full min-w-0">
                         {attachedFiles.map((file, index) => (
                           <div
-                            key={index}
+                            key={`${file.name}-${file.size}-${index}`}
                             className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2 py-1 rounded-lg border text-xs shadow-sm max-w-full min-w-0"
                           >
-                            <Paperclip className="h-3 w-3 text-violet-600 shrink-0" />
-                            <span className="font-medium truncate max-w-[120px]">
+                            <ImageIcon className="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                            <span className="font-medium truncate max-w-[120px]" title={file.name}>
                               {file.name}
                             </span>
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              {formatFileSize(file.size)}
+                            </span>
                             <button
+                              type="button"
                               onClick={() => removeAttachedFile(index)}
                               className="hover:bg-red-100 dark:hover:bg-red-900 rounded-full p-0.5 shrink-0"
                             >
@@ -8068,7 +8368,7 @@ const TaskManagement: React.FC = () => {
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         className="p-2 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full transition-colors shrink-0"
-                        title="Attach file"
+                        title="Attach images (JPG, JPEG, PNG, WEBP, max 5 MB)"
                       >
                         <Paperclip className="h-5 w-5 text-slate-600 dark:text-slate-400" />
                       </button>
@@ -8078,7 +8378,7 @@ const TaskManagement: React.FC = () => {
                         multiple
                         onChange={handleFileSelect}
                         className="hidden"
-                        accept="image/*,.pdf,.doc,.docx,.txt,.csv,.xlsx,.xls,.ppt,.pptx,.zip,.rar"
+                        accept={ALLOWED_TASK_IMAGE_ACCEPT}
                       />
 
                       {/* Input Field */}
@@ -8095,6 +8395,12 @@ const TaskManagement: React.FC = () => {
                               ),
                             )
                           }
+                          onPaste={(e) => {
+                            if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                              e.preventDefault();
+                              addValidatedDiscussionFiles(e.clipboardData.files);
+                            }
+                          }}
                           onKeyPress={(e) => {
                             if (e.key === "Enter" && !e.shiftKey) {
                               e.preventDefault();

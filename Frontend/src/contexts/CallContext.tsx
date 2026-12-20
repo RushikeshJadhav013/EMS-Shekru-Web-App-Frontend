@@ -1,40 +1,62 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { ConnectionState, DisconnectReason } from 'livekit-client';
 import { Chat } from '@/types';
 import { useAuth } from './AuthContext';
 import { useChatSafe } from './ChatContext';
 import { useToast } from '@/hooks/use-toast';
-import { useCallMedia } from '@/hooks/calling/useCallMedia';
-import { useScreenShare } from '@/hooks/calling/useScreenShare';
 import { useCallTimer } from '@/hooks/calling/useCallTimer';
-import { PeerMediaManager } from '@/services/calling/callMediaService';
+import {
+  isAudioOutputSelectionSupported,
+  listAvailableMediaDevices,
+} from '@/services/calling/callMediaService';
+import { isScreenShareApiSupported } from '@/services/calling/screenShareService';
+import { livekitService, type LiveKitRoomSnapshot } from '@/services/calling/livekitService';
 import { callSignalingService } from '@/services/calling/callSignalingService';
 import { callApiService } from '@/services/calling/callApi';
+import {
+  applyCallAcceptedEvent,
+  applyCallLeftEvent,
+  applyCallMissedEvent,
+  applyCallRejectedEvent,
+  reconcileRingingWithHistory,
+} from '@/services/calling/callEventReducer';
+import { callRingtoneService } from '@/services/calling/callRingtoneService';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { showNativeDesktopNotification } from '@/utils/desktopNotifications';
-import { callRingtoneService } from '@/services/calling/callRingtoneService';
 import type {
   CallHistoryEntry,
-  CallHistoryOutcome,
   CallParticipantInfo,
   CallSession,
+  CallSignalingEvent,
   CallType,
+  MediaDeviceOption,
+  ScreenShareState,
   SignalingCapabilities,
-  SignalingPayload,
 } from '@/types/calling';
 
 interface CallContextValue {
   activeCall: CallSession | null;
   incomingCall: CallSession | null;
   callHistory: CallHistoryEntry[];
+  isLoadingHistory: boolean;
+  historyError: string | null;
   isPersistentHistorySupported: boolean;
   signalingStatus: SignalingCapabilities;
   localStream: MediaStream | null;
   isMuted: boolean;
   isCameraOn: boolean;
   mediaErrorMessage: string | null;
-  videoInputs: ReturnType<typeof useCallMedia>['videoInputs'];
-  audioOutputs: ReturnType<typeof useCallMedia>['audioOutputs'];
+  videoInputs: MediaDeviceOption[];
+  audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   setSelectedAudioOutputId: (deviceId: string) => void;
   isAudioOutputSupported: boolean;
@@ -44,7 +66,7 @@ interface CallContextValue {
     startScreenShare: () => Promise<boolean>;
     stopScreenShare: (nextState?: 'stopped' | 'idle') => void;
     screenStream: MediaStream | null;
-    screenShareState: ReturnType<typeof useScreenShare>['screenShareState'];
+    screenShareState: ScreenShareState;
     isScreenSharing: boolean;
     isScreenShareSupported: boolean;
     hasSystemAudio: boolean;
@@ -55,12 +77,15 @@ interface CallContextValue {
   };
   startCall: (chat: Chat, callType: CallType) => Promise<void>;
   acceptIncomingCall: () => Promise<void>;
-  rejectIncomingCall: (reason?: 'rejected' | 'busy') => void;
-  endCall: () => void;
-  toggleMute: () => void;
+  retryJoinCall: () => Promise<void>;
+  rejectIncomingCall: () => Promise<void>;
+  leaveCall: () => Promise<void>;
+  endCall: () => Promise<void>;
+  markCallMissed: (callId: number) => Promise<void>;
+  refreshCallHistory: () => Promise<void>;
+  toggleMute: () => Promise<void>;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
-  clearCallHistory: () => void;
 }
 
 const CallContext = createContext<CallContextValue | undefined>(undefined);
@@ -70,7 +95,7 @@ function buildCallParticipants(
   currentUser: { id: string; name: string; profilePhoto?: string; role?: string },
   availableUsers: Array<{ id?: string | number; name?: string; profilePhoto?: string; role?: string }>,
   direction: 'outgoing' | 'incoming',
-  callType: CallType
+  callType: CallType,
 ): CallParticipantInfo[] {
   const currentId = String(currentUser.id);
   const participants: CallParticipantInfo[] = [
@@ -113,16 +138,40 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [callHistory, setCallHistory] = useState<CallHistoryEntry[]>([]);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [signalingStatus, setSignalingStatus] = useState<SignalingCapabilities>(() =>
-    callSignalingService.getCapabilities()
+    callSignalingService.getCapabilities(),
   );
+
+  // LiveKit-synchronized media & device states
+  const [roomSnapshot, setRoomSnapshot] = useState<LiveKitRoomSnapshot>(() =>
+    livekitService.getSnapshot(),
+  );
+  const [mediaErrorMessage, setMediaErrorMessage] = useState<string | null>(null);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceOption[]>([]);
+  const [audioOutputs, setAudioOutputs] = useState<MediaDeviceOption[]>([]);
+  const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>('');
+  const [selectedAudioOutputId, setSelectedAudioOutputId] = useState<string>('');
+  const [screenShareState, setScreenShareState] = useState<ScreenShareState>('idle');
+  const [screenShareInfo, setScreenShareInfo] = useState<string | null>(null);
+  const [screenShareError, setScreenShareError] = useState<string | null>(null);
 
   const activeCallRef = useRef<CallSession | null>(null);
   const incomingCallRef = useRef<CallSession | null>(null);
-  const peerManagerRef = useRef<PeerMediaManager | null>(null);
   const userRef = useRef(user);
   const chatsRef = useRef(chatContext?.chats || []);
   const availableUsersRef = useRef(chatContext?.availableUsers || []);
+  const startCallInFlightRef = useRef(false);
+  const acceptInFlightRef = useRef(false);
+  const acceptedCallIdsRef = useRef<Set<number>>(new Set());
+  const endInFlightRef = useRef(false);
+  const screenShareInFlightRef = useRef(false);
+  const terminalTimeoutRef = useRef<number | null>(null);
+  const busyDeclineIdsRef = useRef<Set<number>>(new Set());
+
+  const isAudioOutputSupported = useMemo(() => isAudioOutputSelectionSupported(), []);
+  const isScreenShareSupported = useMemo(() => isScreenShareApiSupported(), []);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -138,12 +187,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [incomingCall]);
 
   useEffect(() => {
-    return () => {
-      callRingtoneService.stop();
-    };
-  }, []);
-
-  useEffect(() => {
     userRef.current = user;
   }, [user]);
 
@@ -155,240 +198,204 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     availableUsersRef.current = chatContext?.availableUsers || [];
   }, [chatContext?.availableUsers]);
 
-  const {
-    localStream,
-    isMuted,
-    isCameraOn,
-    mediaError,
-    videoInputs,
-    audioOutputs,
-    selectedAudioOutputId,
-    setSelectedAudioOutputId,
-    isAudioOutputSupported,
-    startMedia,
-    stopAllMedia,
-    toggleMute: toggleMediaMute,
-    toggleCamera: toggleMediaCamera,
-    switchCamera: switchMediaCamera,
-  } = useCallMedia();
-
-  const localStreamRef = useRef<MediaStream | null>(localStream);
-  const isCameraOnRef = useRef<boolean>(isCameraOn);
-
   useEffect(() => {
-    localStreamRef.current = localStream;
-  }, [localStream]);
+    return () => {
+      callRingtoneService.stop();
+      livekitService.disconnect().catch(() => {});
+    };
+  }, []);
 
-  useEffect(() => {
-    isCameraOnRef.current = isCameraOn;
-  }, [isCameraOn]);
+  const refreshDevices = useCallback(async () => {
+    const devices = await listAvailableMediaDevices();
+    setVideoInputs(devices.videoInputs);
+    setAudioOutputs(devices.audioOutputs);
+  }, []);
 
   const isActuallyConnected = Boolean(
-    activeCall && activeCall.status === 'connected' && activeCall.isTransportConnected
+    activeCall && activeCall.status === 'connected' && activeCall.isTransportConnected,
   );
   const { elapsedSeconds, formattedDuration, resetTimer } = useCallTimer(isActuallyConnected);
-  const elapsedSecondsRef = useRef<number>(elapsedSeconds);
 
-  useEffect(() => {
-    elapsedSecondsRef.current = elapsedSeconds;
-  }, [elapsedSeconds]);
+  const currentAuthUserId = user?.id ? String(user.id) : null;
 
-  const handleScreenShareStarted = useCallback(async (stream: MediaStream) => {
-    const videoTrack = stream.getVideoTracks()[0] || null;
-    await peerManagerRef.current?.replaceVideoTrack(videoTrack);
-
-    const currentCall = activeCallRef.current;
-    const currentUser = userRef.current;
-    if (currentCall && currentUser) {
-      callSignalingService.send({
-        event: 'call:screen-share',
-        callId: currentCall.callId,
-        userId: String(currentUser.id),
-        active: true,
+  const fetchAndSyncCallHistory = useCallback(async (): Promise<CallHistoryEntry[]> => {
+    if (!userRef.current) return [];
+    setIsLoadingHistory(true);
+    setHistoryError(null);
+    try {
+      const { entries } = await callApiService.getHistory(String(userRef.current.id));
+      const enriched = entries.map((entry) => {
+        const matchedChat = chatsRef.current.find(
+          (c) => String(c.id) === String(entry.chatId),
+        );
+        return matchedChat?.name
+          ? { ...entry, chatName: matchedChat.name }
+          : entry;
       });
-      setActiveCall((prev) =>
-        prev
-          ? {
-              ...prev,
-              participants: prev.participants.map((p) =>
-                p.isLocal ? { ...p, isScreenSharing: true } : p
-              ),
-            }
-          : null
-      );
+      setCallHistory(enriched);
+      return enriched;
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to fetch call history from server.';
+      setHistoryError(message);
+      return [];
+    } finally {
+      setIsLoadingHistory(false);
     }
   }, []);
 
-  const handleScreenShareStopped = useCallback(async () => {
-    const currentStream = localStreamRef.current;
-    const cameraTrack =
-      isCameraOnRef.current && currentStream
-        ? currentStream.getVideoTracks()[0] || null
-        : null;
-    await peerManagerRef.current?.replaceVideoTrack(cameraTrack);
+  const refreshCallHistory = useCallback(async (): Promise<void> => {
+    await fetchAndSyncCallHistory();
+  }, [fetchAndSyncCallHistory]);
 
-    const currentCall = activeCallRef.current;
-    const currentUser = userRef.current;
-    if (currentCall && currentUser) {
-      callSignalingService.send({
-        event: 'call:screen-share',
-        callId: currentCall.callId,
-        userId: String(currentUser.id),
-        active: false,
-      });
-      setActiveCall((prev) =>
-        prev
-          ? {
-              ...prev,
-              participants: prev.participants.map((p) =>
-                p.isLocal ? { ...p, isScreenSharing: false } : p
-              ),
-            }
-          : null
-      );
+  const resetCallResources = useCallback(async () => {
+    if (terminalTimeoutRef.current !== null) {
+      window.clearTimeout(terminalTimeoutRef.current);
+      terminalTimeoutRef.current = null;
     }
-  }, []);
-
-  const {
-    startScreenShare,
-    stopScreenShare,
-    screenStream,
-    screenShareState,
-    isScreenSharing,
-    isScreenShareSupported,
-    hasSystemAudio,
-    displaySurface,
-    screenShareInfo,
-    screenShareError,
-    presenterName,
-  } = useScreenShare({
-    presenterName: user?.name ? `${user.name} (You)` : 'You',
-    onScreenShareStarted: handleScreenShareStarted,
-    onScreenShareStopped: handleScreenShareStopped,
-  });
-
-  const appendHistory = useCallback((call: CallSession, outcome: CallHistoryOutcome, duration: number) => {
-    const peer = call.participants.find((p) => !p.isLocal);
-    const entry: CallHistoryEntry = {
-      id: `${call.callId}-${Date.now()}`,
-      chatId: call.chatId,
-      chatName: call.chatName,
-      callType: call.callType,
-      callMode: call.callMode,
-      direction: call.direction,
-      outcome,
-      participantCount: call.participants.length,
-      durationSeconds: duration,
-      startedAt: call.startedAt,
-      endedAt: new Date().toISOString(),
-      peerUserId: peer?.userId,
-      peerAvatar: peer?.avatar,
-      note: call.statusMessage || call.errorMessage,
-    };
-    setCallHistory((prev) => [entry, ...prev].slice(0, 100));
-  }, []);
-
-  const cleanupMediaAndPeers = useCallback(() => {
     callRingtoneService.stop();
-    stopScreenShare('idle');
-    stopAllMedia();
-    peerManagerRef.current?.closeAll();
-    peerManagerRef.current = null;
+    setScreenShareState('idle');
+    setScreenShareInfo(null);
+    setScreenShareError(null);
+    setMediaErrorMessage(null);
     resetTimer();
-  }, [resetTimer, stopAllMedia, stopScreenShare]);
+    await livekitService.disconnect();
+  }, [resetTimer]);
 
-  const initPeerManager = useCallback((callId: string, currentUserId: string) => {
-    peerManagerRef.current?.closeAll();
-    peerManagerRef.current = new PeerMediaManager({
-      onIceCandidate: (peerUserId, candidate) => {
-        callSignalingService.send({
-          event: 'call:ice-candidate',
-          callId,
-          fromUserId: currentUserId,
-          toUserId: peerUserId,
-          candidate,
-        });
-      },
-      onRemoteTrack: (peerUserId, stream) => {
-        setActiveCall((prev) => {
-          if (!prev || prev.callId !== callId) return prev;
-          return {
-            ...prev,
-            participants: prev.participants.map((p) =>
-              p.userId === peerUserId
-                ? { ...p, stream, isCameraOn: stream.getVideoTracks().some((t) => t.enabled) }
-                : p
-            ),
-          };
-        });
-      },
-      onConnectionStateChange: (peerUserId, state) => {
-        setActiveCall((prev) => {
-          if (!prev || prev.callId !== callId) return prev;
-          const mappedState: CallParticipantInfo['connectionState'] =
-            state === 'connected'
-              ? 'connected'
-              : state === 'connecting' || state === 'new'
-                ? 'connecting'
-                : state === 'disconnected'
-                  ? 'reconnecting'
-                  : 'left';
-
-          const participants = prev.participants.map((p) =>
-            p.userId === peerUserId ? { ...p, connectionState: mappedState } : p
-          );
-          const anyConnected = participants.some((p) => !p.isLocal && p.connectionState === 'connected');
-          const anyReconnecting = participants.some((p) => !p.isLocal && p.connectionState === 'reconnecting');
-
-          return {
-            ...prev,
-            participants,
-            isTransportConnected: anyConnected,
-            status: anyConnected
-              ? 'connected'
-              : anyReconnecting
-                ? 'reconnecting'
-                : prev.status,
-            connectedAt: anyConnected && !prev.connectedAt ? new Date().toISOString() : prev.connectedAt,
-          };
-        });
-      },
-    });
-    return peerManagerRef.current;
-  }, []);
-
-  // Keep local stream + mute/camera flags reflected on the local participant card
+  // Subscribe to LiveKit room snapshots once on mount
   useEffect(() => {
-    setActiveCall((prev) => {
-      if (!prev) return prev;
-      const localParticipant = prev.participants.find((p) => p.isLocal);
-      if (
-        localParticipant &&
-        localParticipant.stream === localStream &&
-        localParticipant.isMuted === isMuted &&
-        localParticipant.isCameraOn === isCameraOn &&
-        localParticipant.isScreenSharing === isScreenSharing
-      ) {
-        return prev;
-      }
-      return {
-        ...prev,
-        participants: prev.participants.map((p) =>
-          p.isLocal
-            ? {
-                ...p,
-                stream: localStream,
-                isMuted,
-                isCameraOn,
-                isScreenSharing,
-              }
-            : p
-        ),
-      };
-    });
-  }, [localStream, isMuted, isCameraOn, isScreenSharing]);
+    const unsubSnapshot = livekitService.subscribe((next) => {
+      setRoomSnapshot(next);
 
-  // Subscribe to signaling transport capabilities once on mount
+      const currentCall = activeCallRef.current;
+      if (!currentCall) return;
+
+      // Clean up if LiveKit room was deleted or participant removed server-side
+      if (
+        next.connectionState === ConnectionState.Disconnected &&
+        (next.disconnectReason === DisconnectReason.ROOM_DELETED ||
+          next.disconnectReason === DisconnectReason.PARTICIPANT_REMOVED)
+      ) {
+        callRingtoneService.stop();
+        setActiveCall(null);
+        resetTimer();
+        setScreenShareState('idle');
+        setScreenShareInfo(null);
+        setScreenShareError(null);
+        refreshCallHistory().catch(() => {});
+        return;
+      }
+
+      setActiveCall((prev) => {
+        if (!prev) return prev;
+
+        const remoteById = new Map(next.remoteParticipants.map((rp) => [rp.identity, rp]));
+        const knownIds = new Set(prev.participants.map((p) => p.userId));
+
+        const updatedParticipants: CallParticipantInfo[] = prev.participants.map((p) => {
+          if (p.isLocal) {
+            return {
+              ...p,
+              stream: next.localStream,
+              isMuted: next.isMuted,
+              isCameraOn: next.isCameraOn,
+              isScreenSharing: next.isScreenSharing,
+              connectionState: next.isRoomConnected
+                ? 'connected'
+                : next.connectionState === ConnectionState.Reconnecting
+                  ? 'reconnecting'
+                  : 'connecting',
+            };
+          }
+
+          const remoteMatch = remoteById.get(p.userId);
+          if (remoteMatch) {
+            return {
+              ...p,
+              name: remoteMatch.name || p.name,
+              stream: remoteMatch.stream,
+              isMuted: remoteMatch.isMuted,
+              isCameraOn: remoteMatch.isCameraOn,
+              isScreenSharing: remoteMatch.isScreenSharing,
+              isSpeaking: remoteMatch.isSpeaking,
+              connectionState: 'connected',
+            };
+          }
+
+          if (p.connectionState === 'connected') {
+            return {
+              ...p,
+              stream: null,
+              isCameraOn: false,
+              isScreenSharing: false,
+              isSpeaking: false,
+              connectionState: 'left',
+            };
+          }
+
+          return p;
+        });
+
+        // Include any dynamic remote participant in the LiveKit room not yet in local list
+        next.remoteParticipants.forEach((remoteMatch) => {
+          if (!knownIds.has(remoteMatch.identity)) {
+            const matchedUser = availableUsersRef.current.find(
+              (u) => String(u.id) === remoteMatch.identity,
+            );
+            updatedParticipants.push({
+              userId: remoteMatch.identity,
+              name: matchedUser?.name || remoteMatch.name || `User ${remoteMatch.identity}`,
+              avatar: matchedUser?.profilePhoto,
+              role: matchedUser?.role,
+              isLocal: false,
+              stream: remoteMatch.stream,
+              isMuted: remoteMatch.isMuted,
+              isCameraOn: remoteMatch.isCameraOn,
+              isScreenSharing: remoteMatch.isScreenSharing,
+              isSpeaking: remoteMatch.isSpeaking,
+              connectionState: 'connected',
+            });
+          }
+        });
+
+        // Strictly never mark connected until at least one remote participant is also connected
+        const isPeerConnected = next.isRoomConnected && next.hasRemoteParticipants;
+        const nextStatus = isPeerConnected
+          ? 'connected'
+          : next.connectionState === ConnectionState.Reconnecting
+            ? 'reconnecting'
+            : prev.status === 'requesting_media' || prev.status === 'ringing' || prev.status === 'connecting'
+              ? prev.status
+              : 'connecting';
+
+        return {
+          ...prev,
+          participants: updatedParticipants,
+          remoteScreenShare: next.remoteScreenShare,
+          isRoomConnected: next.isRoomConnected,
+          isTransportConnected: isPeerConnected,
+          status: nextStatus,
+          statusMessage: isPeerConnected ? undefined : prev.statusMessage,
+          connectedAt:
+            isPeerConnected && !prev.connectedAt ? new Date().toISOString() : prev.connectedAt,
+        };
+      });
+    });
+
+    const unsubScreenEnded = livekitService.subscribeScreenShareEnded(() => {
+      setScreenShareState('stopped');
+      setScreenShareInfo(null);
+    });
+
+    return () => {
+      unsubSnapshot();
+      unsubScreenEnded();
+    };
+  }, [refreshCallHistory, resetTimer]);
+
+  // Subscribe to signaling transport status once on mount
   useEffect(() => {
     return callSignalingService.subscribeStatus((next) => {
       setSignalingStatus((prev) =>
@@ -396,55 +403,154 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         prev.connected === next.connected &&
         prev.reason === next.reason
           ? prev
-          : next
+          : next,
       );
     });
   }, []);
 
-  const currentAuthUserId = user?.id ? String(user.id) : null;
-
-  // Connect signaling adapter when logged in & clean up on logout
+  // Connect Socket.IO signaling & load call history on auth; disconnect cleanly on logout;
+  // handle token refresh, company switch, reconnect reconciliation, and exact backend call events
   useEffect(() => {
     if (!currentAuthUserId) {
-      cleanupMediaAndPeers();
+      acceptedCallIdsRef.current.clear();
+      busyDeclineIdsRef.current.clear();
+      resetCallResources().catch(() => {});
       setActiveCall((prev) => (prev === null ? prev : null));
       setIncomingCall((prev) => (prev === null ? prev : null));
+      setCallHistory([]);
+      setHistoryError(null);
       callSignalingService.disconnect();
       return;
     }
 
-    callSignalingService.connect(currentAuthUserId);
+    const connectSignalingWithLatestSession = () => {
+      callSignalingService.connect({
+        userId: currentAuthUserId,
+        token: localStorage.getItem('token'),
+        companySlug: localStorage.getItem('company_slug'),
+      });
+    };
 
-    const unsubEvents = callSignalingService.subscribe(async (payload: SignalingPayload) => {
+    refreshCallHistory().catch(() => {});
+    connectSignalingWithLatestSession();
+
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key === 'token' || event.key === 'company_slug' || event.key === 'user') {
+        const updatedToken = localStorage.getItem('token');
+        if (!updatedToken) {
+          callSignalingService.disconnect();
+        } else {
+          connectSignalingWithLatestSession();
+          refreshCallHistory().catch(() => {});
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorageChange);
+
+    const scheduleAutoCloseForCall = (callIdNum: number) => {
+      if (terminalTimeoutRef.current !== null) {
+        window.clearTimeout(terminalTimeoutRef.current);
+      }
+      terminalTimeoutRef.current = window.setTimeout(() => {
+        terminalTimeoutRef.current = null;
+        if (activeCallRef.current?.backendCallId === callIdNum) {
+          acceptedCallIdsRef.current.delete(callIdNum);
+          resetCallResources().catch(() => {});
+          setActiveCall(null);
+          refreshCallHistory().catch(() => {});
+        }
+      }, 1800);
+    };
+
+    const unsubReconnect = callSignalingService.subscribeReconnect(() => {
+      fetchAndSyncCallHistory()
+        .then((entries) => {
+          const { clearIncoming, clearActiveRinging } = reconcileRingingWithHistory(
+            incomingCallRef.current,
+            activeCallRef.current,
+            entries,
+          );
+          if (clearIncoming) {
+            callRingtoneService.stop();
+            setIncomingCall(null);
+          }
+          if (clearActiveRinging) {
+            resetCallResources().catch(() => {});
+            setActiveCall(null);
+          }
+        })
+        .catch(() => {});
+    });
+
+    const unsubEvents = callSignalingService.subscribe((payload: CallSignalingEvent) => {
       const activeUser = userRef.current;
       const currentUserId = activeUser?.id ? String(activeUser.id) : currentAuthUserId;
 
-      if (payload.event === 'call:invite') {
-        if (payload.callerId === currentUserId || !activeUser) return;
+      if (payload.event === 'call:incoming') {
+        if (String(payload.initiatedBy) === currentUserId || !activeUser) return;
 
-        // Deduplicate repeated invite events for the exact same callId
+        const callIdStr = String(payload.callId);
         if (
-          incomingCallRef.current?.callId === payload.callId ||
-          activeCallRef.current?.callId === payload.callId
+          incomingCallRef.current?.backendCallId === payload.callId ||
+          activeCallRef.current?.backendCallId === payload.callId
         ) {
           return;
         }
 
-        // If already in another call, automatically report busy
+        const matchedChat = chatsRef.current.find(
+          (c) => String(c.id) === String(payload.chatId),
+        );
+        const callerIdStr = String(payload.initiatedBy);
+        const matchedUser = availableUsersRef.current.find(
+          (u) => String(u.id) === callerIdStr,
+        );
+        const matchedParticipant = matchedChat?.participants?.find(
+          (p) => String(p.userId) === callerIdStr,
+        );
+        const callerName =
+          matchedUser?.name ||
+          matchedParticipant?.userName ||
+          (matchedChat?.type === 'individual' ? matchedChat.name : undefined) ||
+          `User ${callerIdStr}`;
+        const callerAvatar = matchedUser?.profilePhoto || undefined;
+
+        // If already on another active/incoming call, keep it intact & let user decline new invite
         if (activeCallRef.current || incomingCallRef.current) {
-          callSignalingService.send({
-            event: 'call:reject',
-            callId: payload.callId,
-            chatId: payload.chatId,
-            userId: currentUserId,
-            reason: 'busy',
-          });
+          if (!busyDeclineIdsRef.current.has(payload.callId)) {
+            busyDeclineIdsRef.current.add(payload.callId);
+            toast({
+              title: `Incoming ${payload.callType === 'video' ? 'Video' : 'Audio'} Call`,
+              description: `${callerName} is calling while you are on another call.`,
+              action: (
+                <button
+                  type="button"
+                  onClick={() => {
+                    callApiService.rejectCall(payload.callId).catch(() => {});
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700"
+                >
+                  Decline
+                </button>
+              ),
+            });
+          }
           return;
         }
 
-        const matchedChat = chatsRef.current.find((c) => String(c.id) === String(payload.chatId));
+        const callMode =
+          matchedChat?.type === 'group' ||
+          (matchedChat?.participants?.length ?? 0) > 2
+            ? 'group'
+            : 'individual';
+
         const participants: CallParticipantInfo[] = matchedChat
-          ? buildCallParticipants(matchedChat, activeUser, availableUsersRef.current, 'incoming', payload.callType)
+          ? buildCallParticipants(
+              matchedChat,
+              activeUser,
+              availableUsersRef.current,
+              'incoming',
+              payload.callType,
+            )
           : [
               {
                 userId: currentUserId,
@@ -454,38 +560,45 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 connectionState: 'ringing',
               },
               {
-                userId: payload.callerId,
-                name: payload.callerName,
-                avatar: payload.callerAvatar,
+                userId: callerIdStr,
+                name: callerName,
+                avatar: callerAvatar,
                 isLocal: false,
                 connectionState: 'ringing',
               },
             ];
 
         const incoming: CallSession = {
-          callId: payload.callId,
+          callId: callIdStr,
+          backendCallId: payload.callId,
+          roomName: payload.roomName,
           chatId: payload.chatId,
-          chatName: matchedChat?.name || payload.callerName,
+          chatName: matchedChat?.name || callerName,
           callType: payload.callType,
-          callMode: payload.callMode,
+          callMode,
           direction: 'incoming',
           status: 'ringing',
-          callerId: payload.callerId,
-          callerName: payload.callerName,
-          callerAvatar: payload.callerAvatar,
+          callerId: callerIdStr,
+          callerName,
+          callerAvatar,
           startedAt: new Date().toISOString(),
           participants,
           isTransportConnected: false,
+          isRoomConnected: false,
         };
 
         setIncomingCall(incoming);
         callRingtoneService.start(incoming.callId);
 
-        const { url, state } = getChatNavigationUrl(activeUser.role, payload.chatId, payload.callerId);
+        const { url, state } = getChatNavigationUrl(
+          activeUser.role,
+          payload.chatId,
+          callerIdStr,
+        );
         showNativeDesktopNotification({
           title: `Incoming ${payload.callType === 'video' ? 'Video' : 'Audio'} Call`,
-          body: `${payload.callerName} is calling${payload.callMode === 'group' ? ' (Group Call)' : ''}...`,
-          tag: `staffly-call-${payload.callId}`,
+          body: `${callerName} is calling${callMode === 'group' ? ' (Group Call)' : ''}...`,
+          tag: `staffly-call-${callIdStr}`,
           url,
           state,
           type: 'chat',
@@ -493,124 +606,88 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const currentCall = activeCallRef.current;
-      if (!currentCall || currentCall.callId !== payload.callId) {
-        if (
-          (payload.event === 'call:end' || payload.event === 'call:reject') &&
-          incomingCallRef.current?.callId === payload.callId
-        ) {
-          const missed = incomingCallRef.current;
-          callRingtoneService.stop(payload.callId);
+      if (payload.event === 'call:accepted') {
+        if (activeCallRef.current?.backendCallId !== payload.callId) return;
+        setActiveCall((prev) => applyCallAcceptedEvent(prev, payload));
+        return;
+      }
+
+      if (payload.event === 'call:rejected') {
+        const result = applyCallRejectedEvent(
+          incomingCallRef.current,
+          activeCallRef.current,
+          currentUserId,
+          payload,
+        );
+        if (result.dismissIncoming) {
+          callRingtoneService.stop(String(payload.callId));
           setIncomingCall(null);
-          appendHistory(missed, 'missed', 0);
+          refreshCallHistory().catch(() => {});
+        }
+        if (activeCallRef.current?.backendCallId === payload.callId) {
+          setActiveCall(result.updateActiveCall);
+          if (result.scheduleAutoClose) {
+            scheduleAutoCloseForCall(payload.callId);
+          }
         }
         return;
       }
 
-      const latestLocalStream = localStreamRef.current;
+      if (payload.event === 'call:left') {
+        if (activeCallRef.current?.backendCallId !== payload.callId) return;
+        setActiveCall((prev) => applyCallLeftEvent(prev, payload));
+        return;
+      }
 
-      if (payload.event === 'call:accept') {
-        const pc = peerManagerRef.current?.getOrCreatePeer(payload.userId, latestLocalStream);
-        if (pc) {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          callSignalingService.send({
-            event: 'call:offer',
-            callId: currentCall.callId,
-            fromUserId: currentUserId,
-            toUserId: payload.userId,
-            sdp: offer,
-          });
-        }
-        setActiveCall((prev) => (prev ? { ...prev, status: 'connecting' } : null));
-      } else if (payload.event === 'call:offer' && payload.toUserId === currentUserId) {
-        const pc = peerManagerRef.current?.getOrCreatePeer(payload.fromUserId, latestLocalStream);
-        if (pc) {
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          callSignalingService.send({
-            event: 'call:answer',
-            callId: currentCall.callId,
-            fromUserId: currentUserId,
-            toUserId: payload.fromUserId,
-            sdp: answer,
-          });
-        }
-      } else if (payload.event === 'call:answer' && payload.toUserId === currentUserId) {
-        const pc = peerManagerRef.current?.getOrCreatePeer(payload.fromUserId, latestLocalStream);
-        if (pc) {
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-        }
-      } else if (payload.event === 'call:ice-candidate' && payload.toUserId === currentUserId) {
-        const pc = peerManagerRef.current?.getOrCreatePeer(payload.fromUserId, latestLocalStream);
-        if (pc) {
-          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-        }
-      } else if (payload.event === 'call:reject') {
-        const isBusy = payload.reason === 'busy';
-        setActiveCall((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: isBusy ? 'busy' : 'rejected',
-                statusMessage: isBusy ? 'User is currently on another call.' : 'Call was declined.',
-                isTransportConnected: false,
-              }
-            : null
+      if (payload.event === 'call:missed') {
+        const result = applyCallMissedEvent(
+          incomingCallRef.current,
+          activeCallRef.current,
+          currentUserId,
+          payload,
         );
-        appendHistory(currentCall, isBusy ? 'busy' : 'rejected', 0);
-        window.setTimeout(() => {
-          if (activeCallRef.current?.callId === currentCall.callId) {
-            cleanupMediaAndPeers();
-            setActiveCall(null);
+        if (result.dismissIncoming) {
+          callRingtoneService.stop(String(payload.callId));
+          setIncomingCall(null);
+          refreshCallHistory().catch(() => {});
+        }
+        if (activeCallRef.current?.backendCallId === payload.callId) {
+          setActiveCall(result.updateActiveCall);
+          if (result.scheduleAutoClose) {
+            scheduleAutoCloseForCall(payload.callId);
           }
-        }, 1800);
-      } else if (payload.event === 'call:end') {
-        appendHistory(
-          currentCall,
-          currentCall.isTransportConnected ? 'completed' : 'cancelled',
-          elapsedSecondsRef.current
-        );
-        cleanupMediaAndPeers();
-        setActiveCall(null);
-      } else if (payload.event === 'call:screen-share') {
-        setActiveCall((prev) =>
-          prev
-            ? {
-                ...prev,
-                participants: prev.participants.map((p) =>
-                  p.userId === payload.userId ? { ...p, isScreenSharing: payload.active } : p
-                ),
-              }
-            : null
-        );
-      } else if (payload.event === 'call:media-state') {
-        setActiveCall((prev) =>
-          prev
-            ? {
-                ...prev,
-                participants: prev.participants.map((p) =>
-                  p.userId === payload.userId
-                    ? { ...p, isMuted: payload.isMuted, isCameraOn: payload.isCameraOn }
-                    : p
-                ),
-              }
-            : null
-        );
+        }
+        return;
+      }
+
+      if (payload.event === 'call:ended') {
+        if (incomingCallRef.current?.backendCallId === payload.callId) {
+          callRingtoneService.stop(String(payload.callId));
+          setIncomingCall(null);
+          acceptedCallIdsRef.current.delete(payload.callId);
+          refreshCallHistory().catch(() => {});
+        }
+        if (activeCallRef.current?.backendCallId === payload.callId) {
+          acceptedCallIdsRef.current.delete(payload.callId);
+          resetCallResources().catch(() => {});
+          setActiveCall(null);
+          refreshCallHistory().catch(() => {});
+        }
       }
     });
 
     return () => {
+      window.removeEventListener('storage', handleStorageChange);
+      unsubReconnect();
       unsubEvents();
       callSignalingService.disconnect();
     };
-  }, [appendHistory, cleanupMediaAndPeers, currentAuthUserId]);
+  }, [currentAuthUserId, fetchAndSyncCallHistory, refreshCallHistory, resetCallResources, toast, user]);
 
   const startCall = useCallback(
     async (chat: Chat, callType: CallType) => {
       if (!user) return;
-      if (activeCallRef.current) {
+      if (activeCallRef.current || startCallInFlightRef.current) {
         toast({
           title: 'Call Already Active',
           description: 'Please end your current call before starting a new one.',
@@ -619,255 +696,516 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      const callId = `call-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const currentUserId = String(user.id);
       const participants = buildCallParticipants(
         chat,
         user,
         availableUsersRef.current,
         'outgoing',
-        callType
+        callType,
       );
-      const targetUserIds = participants.filter((p) => !p.isLocal).map((p) => p.userId);
+
+      const participantIds = participants
+        .filter((p) => !p.isLocal)
+        .map((p) => Number(p.userId))
+        .filter((id) => Number.isFinite(id) && id > 0);
+
+      if (participantIds.length === 0) {
+        toast({
+          title: 'Cannot Start Call',
+          description: 'No valid numeric participant IDs were found for this conversation.',
+          variant: 'destructive',
+        });
+        return;
+      }
+
+      startCallInFlightRef.current = true;
+      setMediaErrorMessage(null);
+
       const chatDisplayName =
         chat.type === 'group'
           ? chat.name || 'Group Call'
           : participants.find((p) => !p.isLocal)?.name || chat.name || 'Team Member';
 
+      const pendingCallId = `pending-${Date.now()}`;
       const initialSession: CallSession = {
-        callId,
+        callId: pendingCallId,
         chatId: String(chat.id),
         chatName: chatDisplayName,
         callType,
         callMode: chat.type,
         direction: 'outgoing',
         status: 'requesting_media',
+        statusMessage: 'Starting call and requesting LiveKit room...',
         callerId: currentUserId,
         callerName: user.name || 'You',
         callerAvatar: user.profilePhoto,
         startedAt: new Date().toISOString(),
         participants,
         isTransportConnected: false,
+        isRoomConnected: false,
       };
       setActiveCall(initialSession);
 
-      const { stream, error } = await startMedia(callType);
-      if (!stream || error) {
-        const errored: CallSession = {
-          ...initialSession,
-          status: 'error',
-          errorMessage: error?.message || 'Unable to access microphone or camera.',
-        };
-        setActiveCall(errored);
-        appendHistory(errored, 'failed', 0);
+      let startedCallId: number | undefined;
+      try {
+        const tokenResp = await callApiService.startCall({
+          chat_id: String(chat.id),
+          call_type: callType,
+          participant_ids: participantIds,
+        });
+        startedCallId = tokenResp.call_id;
+
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                callId: String(tokenResp.call_id),
+                backendCallId: tokenResp.call_id,
+                roomName: tokenResp.room_name,
+                livekitUrl: tokenResp.livekit_url,
+                statusMessage: 'Connecting to LiveKit media room...',
+              }
+            : null,
+        );
+
+        await livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
+          callType,
+          videoDeviceId: selectedVideoDeviceId || undefined,
+        });
+        await refreshDevices();
+
+        const snap = livekitService.getSnapshot();
+        const isPeerConnected = snap.isRoomConnected && snap.hasRemoteParticipants;
+
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                callId: String(tokenResp.call_id),
+                backendCallId: tokenResp.call_id,
+                roomName: tokenResp.room_name,
+                livekitUrl: tokenResp.livekit_url,
+                isRoomConnected: snap.isRoomConnected,
+                isTransportConnected: isPeerConnected,
+                status: isPeerConnected ? 'connected' : 'ringing',
+                statusMessage: isPeerConnected
+                  ? undefined
+                  : callSignalingService.getCapabilities().connected
+                    ? 'Ringing...'
+                    : 'Waiting for participant to join...',
+              }
+            : null,
+        );
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to start the call.';
+        setMediaErrorMessage(msg);
+
+        if (startedCallId !== undefined) {
+          callApiService.endCall(startedCallId).catch(() => {});
+        }
+        await livekitService.disconnect();
+
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'error',
+                errorMessage: msg,
+                isTransportConnected: false,
+                isRoomConnected: false,
+              }
+            : null,
+        );
         toast({
-          title: 'Media Permission Required',
-          description: errored.errorMessage,
+          title: 'Call Failed',
+          description: msg,
           variant: 'destructive',
         });
-        return;
-      }
-
-      initPeerManager(callId, currentUserId);
-      const inviteResult = callSignalingService.send({
-        event: 'call:invite',
-        callId,
-        chatId: String(chat.id),
-        callType,
-        callMode: chat.type,
-        callerId: currentUserId,
-        callerName: user.name || 'Staffly User',
-        callerAvatar: user.profilePhoto,
-        targetUserIds,
-      });
-
-      if (inviteResult.sent) {
-        setActiveCall((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: 'ringing',
-                statusMessage: 'Ringing...',
-                participants: prev.participants.map((p) =>
-                  p.isLocal ? { ...p, stream } : { ...p, connectionState: 'ringing' }
-                ),
-              }
-            : null
-        );
-      } else {
-        // Honest fallback when backend WebRTC signaling is not connected:
-        // Never report 'connected'; open local media/presentation stage clearly labeled unavailable for remote peer.
-        setActiveCall((prev) =>
-          prev
-            ? {
-                ...prev,
-                status: 'initiating',
-                statusMessage:
-                  inviteResult.reason ||
-                  'Backend signaling service is not connected. Local preview and screen sharing are ready; remote participant audio/video requires backend WebRTC signaling.',
-                isTransportConnected: false,
-                participants: prev.participants.map((p) => (p.isLocal ? { ...p, stream } : p)),
-              }
-            : null
-        );
+        refreshCallHistory().catch(() => {});
+      } finally {
+        startCallInFlightRef.current = false;
       }
     },
-    [appendHistory, initPeerManager, startMedia, toast, user]
+    [refreshCallHistory, refreshDevices, selectedVideoDeviceId, toast, user],
+  );
+
+  const joinAndConnectLiveKit = useCallback(
+    async (callIdNum: number, callType: CallType, alreadyAccepted: boolean) => {
+      const tokenResp = alreadyAccepted
+        ? await callApiService.joinCall(callIdNum)
+        : await (async () => {
+            await callApiService.acceptCall(callIdNum);
+            acceptedCallIdsRef.current.add(callIdNum);
+            setActiveCall((prev) =>
+              prev && prev.backendCallId === callIdNum
+                ? { ...prev, isAccepted: true }
+                : prev,
+            );
+            return callApiService.joinCall(callIdNum);
+          })();
+
+      await livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
+        callType,
+        videoDeviceId: selectedVideoDeviceId || undefined,
+      });
+      await refreshDevices();
+
+      const snap = livekitService.getSnapshot();
+      const isPeerConnected = snap.isRoomConnected && snap.hasRemoteParticipants;
+
+      setActiveCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              callId: String(tokenResp.call_id),
+              backendCallId: tokenResp.call_id,
+              roomName: tokenResp.room_name,
+              livekitUrl: tokenResp.livekit_url,
+              isAccepted: true,
+              isRoomConnected: snap.isRoomConnected,
+              isTransportConnected: isPeerConnected,
+              status: isPeerConnected ? 'connected' : 'connecting',
+              statusMessage: isPeerConnected ? undefined : 'Waiting for participant media...',
+              errorMessage: undefined,
+            }
+          : null,
+      );
+    },
+    [refreshDevices, selectedVideoDeviceId],
   );
 
   const acceptIncomingCall = useCallback(async () => {
     const incoming = incomingCallRef.current;
-    if (!incoming || !user) return;
+    if (!incoming || !user || acceptInFlightRef.current) return;
 
-    // Stop incoming ringtone immediately when the user clicks Accept
-    callRingtoneService.stop(incoming.callId);
-
-    const { stream, error } = await startMedia(incoming.callType);
-    if (!stream || error) {
+    const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
+    if (!Number.isFinite(callIdNum) || callIdNum <= 0) {
       toast({
         title: 'Cannot Join Call',
-        description: error?.message || 'Microphone/camera access was denied.',
+        description: 'Invalid backend call ID for this incoming call.',
         variant: 'destructive',
       });
       return;
     }
 
-    const currentUserId = String(user.id);
-    initPeerManager(incoming.callId, currentUserId);
+    acceptInFlightRef.current = true;
+    callRingtoneService.stop(incoming.callId);
+    setMediaErrorMessage(null);
     setIncomingCall(null);
+    const wasAccepted = acceptedCallIdsRef.current.has(callIdNum);
     setActiveCall({
       ...incoming,
+      backendCallId: callIdNum,
       status: 'connecting',
-      statusMessage: 'Establishing media connection...',
-      participants: incoming.participants.map((p) => (p.isLocal ? { ...p, stream } : p)),
+      statusMessage: wasAccepted
+        ? 'Rejoining LiveKit call room...'
+        : 'Accepting call and joining LiveKit room...',
+      isAccepted: wasAccepted,
+      isTransportConnected: false,
+      isRoomConnected: false,
     });
 
-    callSignalingService.send({
-      event: 'call:accept',
-      callId: incoming.callId,
-      chatId: incoming.chatId,
-      userId: currentUserId,
-    });
-  }, [initPeerManager, startMedia, toast, user]);
+    try {
+      await joinAndConnectLiveKit(callIdNum, incoming.callType, wasAccepted);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to join the call room.';
+      setMediaErrorMessage(msg);
+      await livekitService.disconnect().catch(() => {});
 
-  const rejectIncomingCall = useCallback(
-    (reason: 'rejected' | 'busy' = 'rejected') => {
-      const incoming = incomingCallRef.current;
-      if (!incoming || !user) return;
+      const acceptSucceeded = acceptedCallIdsRef.current.has(callIdNum);
+      if (acceptSucceeded) {
+        // Keep recovery UI open so the user can retry /join without repeating /accept
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'error',
+                isAccepted: true,
+                errorMessage: msg,
+                statusMessage: 'Call accepted, but joining the media room failed. You can retry joining.',
+                isTransportConnected: false,
+                isRoomConnected: false,
+              }
+            : null,
+        );
+      } else {
+        await resetCallResources();
+        setActiveCall(null);
+        refreshCallHistory().catch(() => {});
+      }
 
-      callRingtoneService.stop(incoming.callId);
-
-      callSignalingService.send({
-        event: 'call:reject',
-        callId: incoming.callId,
-        chatId: incoming.chatId,
-        userId: String(user.id),
-        reason,
+      toast({
+        title: acceptSucceeded ? 'Join Failed' : 'Cannot Accept Call',
+        description: msg,
+        variant: 'destructive',
       });
-      appendHistory(incoming, reason === 'busy' ? 'busy' : 'rejected', 0);
-      setIncomingCall(null);
-    },
-    [appendHistory, user]
-  );
+    } finally {
+      acceptInFlightRef.current = false;
+    }
+  }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, toast, user]);
 
-  const endCall = useCallback(() => {
+  const retryJoinCall = useCallback(async () => {
+    const currentCall = activeCallRef.current;
+    if (!currentCall || !user || acceptInFlightRef.current) return;
+
+    const callIdNum = currentCall.backendCallId ?? Number(currentCall.callId);
+    if (!Number.isFinite(callIdNum) || callIdNum <= 0) return;
+
+    const alreadyAccepted =
+      Boolean(currentCall.isAccepted) || acceptedCallIdsRef.current.has(callIdNum);
+
+    acceptInFlightRef.current = true;
+    setMediaErrorMessage(null);
+    setActiveCall((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: 'connecting',
+            statusMessage: 'Retrying LiveKit room join...',
+            errorMessage: undefined,
+          }
+        : null,
+    );
+
+    try {
+      await joinAndConnectLiveKit(callIdNum, currentCall.callType, alreadyAccepted);
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to join the call room.';
+      setMediaErrorMessage(msg);
+      await livekitService.disconnect().catch(() => {});
+      setActiveCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: 'error',
+              errorMessage: msg,
+              statusMessage: 'Unable to connect to the media room.',
+              isTransportConnected: false,
+              isRoomConnected: false,
+            }
+          : null,
+      );
+      toast({
+        title: 'Retry Failed',
+        description: msg,
+        variant: 'destructive',
+      });
+    } finally {
+      acceptInFlightRef.current = false;
+    }
+  }, [joinAndConnectLiveKit, toast, user]);
+
+  const rejectIncomingCall = useCallback(async () => {
+    const incoming = incomingCallRef.current;
+    if (!incoming || !user) return;
+
+    callRingtoneService.stop(incoming.callId);
+    setIncomingCall(null);
+
+    const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
+    if (Number.isFinite(callIdNum) && callIdNum > 0) {
+      try {
+        await callApiService.rejectCall(callIdNum);
+      } catch (err: unknown) {
+        console.error('Failed to reject call via API:', err);
+      }
+      refreshCallHistory().catch(() => {});
+    }
+  }, [refreshCallHistory, user]);
+
+  const leaveCall = useCallback(async () => {
     const currentCall = activeCallRef.current;
     if (!currentCall) {
-      cleanupMediaAndPeers();
+      await resetCallResources();
       return;
     }
+    if (endInFlightRef.current) return;
+    endInFlightRef.current = true;
 
-    if (user && callSignalingService.getCapabilities().connected) {
-      callSignalingService.send({
-        event: 'call:end',
-        callId: currentCall.callId,
-        chatId: currentCall.chatId,
-        userId: String(user.id),
-      });
+    const callIdNum = currentCall.backendCallId ?? Number(currentCall.callId);
+    try {
+      await resetCallResources();
+      setActiveCall(null);
+
+      if (Number.isFinite(callIdNum) && callIdNum > 0) {
+        acceptedCallIdsRef.current.delete(callIdNum);
+        await callApiService.leaveCall(callIdNum);
+        await refreshCallHistory();
+      }
+    } catch (err: unknown) {
+      console.error('Failed to leave call via API:', err);
+    } finally {
+      endInFlightRef.current = false;
     }
+  }, [refreshCallHistory, resetCallResources]);
 
-    const outcome: CallHistoryOutcome =
-      currentCall.status === 'error'
-        ? 'failed'
-        : currentCall.isTransportConnected
-          ? 'completed'
-          : !signalingStatus.connected
-            ? 'unavailable'
-            : 'cancelled';
-
-    appendHistory(currentCall, outcome, elapsedSeconds);
-    cleanupMediaAndPeers();
-    setActiveCall(null);
-  }, [appendHistory, cleanupMediaAndPeers, elapsedSeconds, signalingStatus.connected, user]);
-
-  const handleToggleMute = useCallback(() => {
-    const nextMuted = toggleMediaMute();
-    if (activeCallRef.current && user) {
-      callSignalingService.send({
-        event: 'call:media-state',
-        callId: activeCallRef.current.callId,
-        userId: String(user.id),
-        isMuted: nextMuted,
-        isCameraOn,
-      });
+  const endCall = useCallback(async () => {
+    const currentCall = activeCallRef.current;
+    if (!currentCall) {
+      await resetCallResources();
+      return;
     }
-  }, [isCameraOn, toggleMediaMute, user]);
+    if (endInFlightRef.current) return;
+    endInFlightRef.current = true;
+
+    const callIdNum = currentCall.backendCallId ?? Number(currentCall.callId);
+    try {
+      await resetCallResources();
+      setActiveCall(null);
+
+      if (Number.isFinite(callIdNum) && callIdNum > 0) {
+        acceptedCallIdsRef.current.delete(callIdNum);
+        if (currentCall.status === 'error' && currentCall.isAccepted) {
+          await callApiService.leaveCall(callIdNum);
+        } else if (currentCall.status !== 'error') {
+          await callApiService.endCall(callIdNum);
+        }
+        await refreshCallHistory();
+      }
+    } catch (err: unknown) {
+      console.error('Failed to end call via API:', err);
+    } finally {
+      endInFlightRef.current = false;
+    }
+  }, [refreshCallHistory, resetCallResources]);
+
+  const markCallMissed = useCallback(
+    async (callId: number) => {
+      if (!Number.isFinite(callId) || callId <= 0) return;
+      await callApiService.markMissed(callId);
+      await refreshCallHistory();
+    },
+    [refreshCallHistory],
+  );
+
+  const handleToggleMute = useCallback(async () => {
+    try {
+      await livekitService.setMicrophoneEnabled(roomSnapshot.isMuted);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to toggle microphone.';
+      toast({ title: 'Microphone Error', description: msg, variant: 'destructive' });
+    }
+  }, [roomSnapshot.isMuted, toast]);
 
   const handleToggleCamera = useCallback(async () => {
-    const nextCamOn = await toggleMediaCamera();
-    if (!isScreenSharing) {
-      const camTrack = nextCamOn && localStream ? localStream.getVideoTracks()[0] || null : null;
-      await peerManagerRef.current?.replaceVideoTrack(camTrack);
+    try {
+      await livekitService.setCameraEnabled(!roomSnapshot.isCameraOn);
+      await refreshDevices();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to toggle camera.';
+      setMediaErrorMessage(msg);
+      toast({ title: 'Camera Error', description: msg, variant: 'destructive' });
     }
-    if (activeCallRef.current && user) {
-      callSignalingService.send({
-        event: 'call:media-state',
-        callId: activeCallRef.current.callId,
-        userId: String(user.id),
-        isMuted,
-        isCameraOn: nextCamOn,
-      });
-    }
-  }, [isMuted, isScreenSharing, localStream, toggleMediaCamera, user]);
+  }, [refreshDevices, roomSnapshot.isCameraOn, toast]);
 
   const handleSwitchCamera = useCallback(async () => {
-    const newTrack = await switchMediaCamera();
-    if (newTrack && !isScreenSharing) {
-      await peerManagerRef.current?.replaceVideoTrack(newTrack);
-    }
-  }, [isScreenSharing, switchMediaCamera]);
+    if (videoInputs.length < 2) return;
+    const currentIdx = videoInputs.findIndex((d) => d.deviceId === selectedVideoDeviceId);
+    const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
+    if (!nextDevice) return;
 
-  const clearCallHistory = useCallback(() => {
-    setCallHistory([]);
+    try {
+      await livekitService.switchVideoInputDevice(nextDevice.deviceId);
+      setSelectedVideoDeviceId(nextDevice.deviceId);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to switch camera.';
+      toast({ title: 'Camera Switch Failed', description: msg, variant: 'destructive' });
+    }
+  }, [selectedVideoDeviceId, toast, videoInputs]);
+
+  const handleSelectAudioOutputId = useCallback((deviceId: string) => {
+    setSelectedAudioOutputId(deviceId);
+    livekitService.switchAudioOutputDevice(deviceId).catch(() => {});
   }, []);
+
+  const startScreenShare = useCallback(async (): Promise<boolean> => {
+    if (screenShareInFlightRef.current || roomSnapshot.isScreenSharing) {
+      return roomSnapshot.isScreenSharing;
+    }
+    if (!isScreenShareSupported) {
+      setScreenShareState('failed');
+      setScreenShareError('Screen sharing is not supported on this browser or device.');
+      return false;
+    }
+
+    screenShareInFlightRef.current = true;
+    setScreenShareState('requesting');
+    setScreenShareError(null);
+    setScreenShareInfo(null);
+
+    try {
+      const result = await livekitService.setScreenShareEnabled(true);
+      if (!result.active) {
+        setScreenShareState('idle');
+        return false;
+      }
+      setScreenShareState('active');
+      if (!result.hasAudio) {
+        setScreenShareInfo(
+          'Screen video is active. System/tab audio was not captured.',
+        );
+      }
+      return true;
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message ? err.message : 'Screen sharing failed.';
+      setScreenShareState('failed');
+      setScreenShareError(msg);
+      return false;
+    } finally {
+      screenShareInFlightRef.current = false;
+    }
+  }, [isScreenShareSupported, roomSnapshot.isScreenSharing]);
+
+  const stopScreenShare = useCallback((nextState: 'stopped' | 'idle' = 'stopped') => {
+    livekitService
+      .setScreenShareEnabled(false)
+      .catch(() => {})
+      .finally(() => {
+        setScreenShareState(nextState);
+        setScreenShareInfo(null);
+      });
+  }, []);
+
+  const presenterName = user?.name ? `${user.name} (You)` : 'You';
 
   const screenShareContextValue = useMemo(
     () => ({
       startScreenShare,
       stopScreenShare,
-      screenStream,
+      screenStream: roomSnapshot.screenStream,
       screenShareState,
-      isScreenSharing,
+      isScreenSharing: roomSnapshot.isScreenSharing,
       isScreenShareSupported,
-      hasSystemAudio,
-      displaySurface,
+      hasSystemAudio: roomSnapshot.hasScreenSystemAudio,
+      displaySurface: roomSnapshot.screenDisplaySurface,
       screenShareInfo,
       screenShareError,
       presenterName,
     }),
     [
-      displaySurface,
-      hasSystemAudio,
       isScreenShareSupported,
-      isScreenSharing,
       presenterName,
+      roomSnapshot.hasScreenSystemAudio,
+      roomSnapshot.isScreenSharing,
+      roomSnapshot.screenDisplaySurface,
+      roomSnapshot.screenStream,
       screenShareError,
       screenShareInfo,
       screenShareState,
-      screenStream,
       startScreenShare,
       stopScreenShare,
-    ]
+    ],
   );
 
   const contextValue = useMemo<CallContextValue>(
@@ -875,55 +1213,65 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeCall,
       incomingCall,
       callHistory,
+      isLoadingHistory,
+      historyError,
       isPersistentHistorySupported: callApiService.isPersistentHistorySupported,
       signalingStatus,
-      localStream,
-      isMuted,
-      isCameraOn,
-      mediaErrorMessage: mediaError?.message || null,
+      localStream: roomSnapshot.localStream,
+      isMuted: roomSnapshot.isMuted,
+      isCameraOn: roomSnapshot.isCameraOn,
+      mediaErrorMessage,
       videoInputs,
       audioOutputs,
       selectedAudioOutputId,
-      setSelectedAudioOutputId,
+      setSelectedAudioOutputId: handleSelectAudioOutputId,
       isAudioOutputSupported,
       formattedDuration,
       elapsedSeconds,
       screenShare: screenShareContextValue,
       startCall,
       acceptIncomingCall,
+      retryJoinCall,
       rejectIncomingCall,
+      leaveCall,
       endCall,
+      markCallMissed,
+      refreshCallHistory,
       toggleMute: handleToggleMute,
       toggleCamera: handleToggleCamera,
       switchCamera: handleSwitchCamera,
-      clearCallHistory,
     }),
     [
-      activeCall,
-      incomingCall,
-      callHistory,
-      signalingStatus,
-      localStream,
-      isMuted,
-      isCameraOn,
-      mediaError?.message,
-      videoInputs,
-      audioOutputs,
-      selectedAudioOutputId,
-      setSelectedAudioOutputId,
-      isAudioOutputSupported,
-      formattedDuration,
-      elapsedSeconds,
-      screenShareContextValue,
-      startCall,
       acceptIncomingCall,
-      rejectIncomingCall,
+      retryJoinCall,
+      activeCall,
+      audioOutputs,
+      callHistory,
+      elapsedSeconds,
       endCall,
-      handleToggleMute,
-      handleToggleCamera,
+      formattedDuration,
+      handleSelectAudioOutputId,
       handleSwitchCamera,
-      clearCallHistory,
-    ]
+      handleToggleCamera,
+      handleToggleMute,
+      historyError,
+      incomingCall,
+      isAudioOutputSupported,
+      isLoadingHistory,
+      leaveCall,
+      markCallMissed,
+      mediaErrorMessage,
+      refreshCallHistory,
+      rejectIncomingCall,
+      roomSnapshot.isCameraOn,
+      roomSnapshot.isMuted,
+      roomSnapshot.localStream,
+      screenShareContextValue,
+      selectedAudioOutputId,
+      signalingStatus,
+      startCall,
+      videoInputs,
+    ],
   );
 
   return <CallContext.Provider value={contextValue}>{children}</CallContext.Provider>;

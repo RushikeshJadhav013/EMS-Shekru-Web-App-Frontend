@@ -8,7 +8,9 @@ import {
   Users,
   Clock,
   Info,
-  Trash2,
+  RefreshCw,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -16,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { useCall } from '@/contexts/CallContext';
 import { useChat } from '@/contexts/ChatContext';
 import { formatCallDuration } from '@/hooks/calling/useCallTimer';
-import { formatChatTimestampIST } from '@/utils/timezone';
+import { formatChatTimestampIST, parseToIST } from '@/utils/timezone';
 import { cn } from '@/lib/utils';
 import type { CallHistoryEntry } from '@/types/calling';
 
@@ -45,13 +47,20 @@ function getOutcomeBadge(outcome: CallHistoryEntry['outcome']) {
 }
 
 export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSelectChat }) => {
-  const { callHistory, isPersistentHistorySupported, startCall, clearCallHistory } = useCall();
+  const {
+    callHistory,
+    isLoadingHistory,
+    historyError,
+    isPersistentHistorySupported,
+    startCall,
+    refreshCallHistory,
+  } = useCall();
   const { chats } = useChat();
 
   const handleCallback = (entry: CallHistoryEntry) => {
     const targetChat = chats.find((c) => String(c.id) === String(entry.chatId));
     if (targetChat) {
-      startCall(targetChat, entry.callType);
+      void startCall(targetChat, entry.callType);
       onSelectChat?.(String(targetChat.id));
     }
   };
@@ -75,31 +84,57 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
         </div>
       )}
 
-      {callHistory.length > 0 && (
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Recent Session Calls ({callHistory.length})
-          </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={clearCallHistory}
-            className="h-7 px-2 text-[11px] text-slate-400 hover:text-rose-500 gap-1"
-          >
-            <Trash2 className="h-3 w-3" />
-            Clear
-          </Button>
+      <div className="flex items-center justify-between px-1">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          Recent Calls ({callHistory.length})
+        </span>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={isLoadingHistory}
+          onClick={() => {
+            void refreshCallHistory();
+          }}
+          className="h-7 px-2 text-[11px] text-slate-400 hover:text-emerald-500 gap-1"
+        >
+          {isLoadingHistory ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3 w-3" />
+          )}
+          Refresh
+        </Button>
+      </div>
+
+      {historyError && (
+        <div
+          className={cn(
+            'rounded-xl border px-3 py-2.5 text-[11px] flex items-start gap-2',
+            isDark
+              ? 'bg-rose-950/30 border-rose-800/50 text-rose-300'
+              : 'bg-rose-50 border-rose-200 text-rose-700'
+          )}
+        >
+          <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+          <span>{historyError}</span>
         </div>
       )}
 
-      {callHistory.length === 0 ? (
+      {isLoadingHistory && callHistory.length === 0 ? (
+        <div className="flex flex-col items-center justify-center h-56 text-center px-4">
+          <Loader2 className="h-7 w-7 text-emerald-500 animate-spin mb-3" />
+          <p className={cn('text-sm font-semibold mb-1', isDark ? 'text-slate-100' : 'text-slate-900')}>
+            Loading call history...
+          </p>
+        </div>
+      ) : callHistory.length === 0 ? (
         <div className="flex flex-col items-center justify-center h-56 text-center px-4">
           <div className="p-4 rounded-2xl bg-slate-100 dark:bg-slate-800/60 mb-3">
             <Phone className="h-8 w-8 text-slate-400" />
           </div>
           <p className={cn('text-sm font-semibold mb-1', isDark ? 'text-slate-100' : 'text-slate-900')}>
-            No calls in this session
+            No calls yet
           </p>
           <p className={cn('text-xs leading-relaxed', isDark ? 'text-slate-400' : 'text-slate-500')}>
             Start an audio or video call from any conversation header to see call records here.
@@ -140,7 +175,10 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
                       {entry.chatName}
                     </p>
                     <span className="text-[10px] text-slate-400 shrink-0">
-                      {formatChatTimestampIST(entry.startedAt)}
+                      {(() => {
+                        const parsed = entry.startedAt ? parseToIST(entry.startedAt) : null;
+                        return parsed ? formatChatTimestampIST(parsed) : '—';
+                      })()}
                     </span>
                   </div>
 
