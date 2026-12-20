@@ -5,6 +5,10 @@ import {
   isISTWeekend,
   WEEKEND_RESTRICTION_MESSAGE,
 } from "@/utils/attendanceDateRestriction";
+import {
+  getEmployeeLookupScopeKey,
+  normalizeValidEmployeeId,
+} from "@/utils/employeeLookup";
 import type { CallStartRequest, CallTokenResponse } from "@/types/calling";
 
 export type ExpenseDocumentFileMode = "view" | "download";
@@ -221,9 +225,17 @@ export interface TaskCommentOut {
 
 class ApiService {
   private baseURL: string;
+  private employeeLookupCache = new Map<string, unknown>();
+  private employeeLookupInFlight = new Map<string, Promise<unknown>>();
+  private employeeLookupFailed = new Map<string, { status: number; message: string }>();
 
   constructor(baseURL: string) {
     this.baseURL = baseURL;
+  }
+
+  public clearEmployeeLookupCache(): void {
+    this.employeeLookupCache.clear();
+    this.employeeLookupFailed.clear();
   }
 
   public getBaseURL(): string {
@@ -533,9 +545,18 @@ class ApiService {
         throw networkError;
       }
 
-      // Log other errors normally — suppress expected 401/403/409 to keep console clean
+      // Log unexpected errors only — suppress expected 401/403/404/409 and AbortError noise
+      const errStatus =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined;
       if (
         import.meta.env.DEV &&
+        error?.name !== "AbortError" &&
+        errStatus !== 401 &&
+        errStatus !== 403 &&
+        errStatus !== 404 &&
+        errStatus !== 409 &&
         error.message !== "Access denied" &&
         !error.message.includes("403") &&
         !error.message.includes("409") &&
@@ -819,9 +840,74 @@ class ApiService {
     return this.getEmployees(branch);
   }
 
-  // Get employee by ID
-  async getEmployeeById(userId: string | number) {
-    return this.request(`/employees/${userId}`);
+  // Get employee by ID with strict numeric validation, company/user cache isolation, and in-flight deduplication
+  async getEmployeeById(
+    userId: string | number,
+    options?: { forceRefresh?: boolean; signal?: AbortSignal },
+  ) {
+    const normalizedId = normalizeValidEmployeeId(userId);
+    if (!normalizedId) {
+      const validationError = new Error(
+        `Invalid employee identifier "${String(userId)}". Expected a positive numeric user ID.`,
+      ) as Error & { status?: number };
+      validationError.status = 422;
+      throw validationError;
+    }
+
+    const scopeKey = getEmployeeLookupScopeKey(
+      this.getValidCompanySlug(),
+      localStorage.getItem("userId"),
+    );
+    const cacheKey = `${scopeKey}:${normalizedId}`;
+
+    if (!options?.forceRefresh) {
+      if (this.employeeLookupCache.has(cacheKey)) {
+        return this.employeeLookupCache.get(cacheKey);
+      }
+      const prevFailure = this.employeeLookupFailed.get(cacheKey);
+      if (prevFailure) {
+        const cachedErr = new Error(prevFailure.message) as Error & {
+          status?: number;
+        };
+        cachedErr.status = prevFailure.status;
+        throw cachedErr;
+      }
+      const existingInFlight = this.employeeLookupInFlight.get(cacheKey);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+    }
+
+    const lookupPromise = this.request(`/employees/${normalizedId}`, {
+      signal: options?.signal,
+    })
+      .then((result) => {
+        this.employeeLookupFailed.delete(cacheKey);
+        this.employeeLookupCache.set(cacheKey, result);
+        return result;
+      })
+      .catch((err: unknown) => {
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
+        if (status === 403 || status === 404 || status === 422) {
+          this.employeeLookupFailed.set(cacheKey, {
+            status,
+            message:
+              err instanceof Error && err.message
+                ? err.message
+                : `Employee lookup failed (${status})`,
+          });
+        }
+        throw err;
+      })
+      .finally(() => {
+        this.employeeLookupInFlight.delete(cacheKey);
+      });
+
+    this.employeeLookupInFlight.set(cacheKey, lookupPromise);
+    return lookupPromise;
   }
 
   // Get employee with PAN details (enhanced version)
@@ -2120,9 +2206,14 @@ class ApiService {
   }
 
   // Task Comments
-  async getTaskComments(taskId: number): Promise<TaskCommentOut[]> {
+  async getTaskComments(taskId: number, signal?: AbortSignal): Promise<TaskCommentOut[]> {
     this.requireCompanySlug();
-    const response = await this.request(`/tasks/${taskId}/comments`);
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return [];
+    }
+    const response = await this.request(`/tasks/${taskId}/comments`, {
+      signal,
+    });
     if (Array.isArray(response)) {
       return response as TaskCommentOut[];
     }
@@ -3681,59 +3772,59 @@ class ApiService {
     return this.request("/auth/me");
   }
 
-  async getTaskNotifications(slug?: string) {
+  async getTaskNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/tasks/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getLeaveNotifications(slug?: string) {
+  async getLeaveNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/leave/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getShiftNotifications(slug?: string) {
+  async getShiftNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/shift/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getWFHNotifications(slug?: string) {
+  async getWFHNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/wfh/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getMeetingNotifications(slug?: string) {
+  async getMeetingNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/meetings/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getSalaryNotifications(slug?: string) {
+  async getSalaryNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/salary/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getProjectNotifications(slug?: string) {
+  async getProjectNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/projects/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getChatNotifications(slug?: string) {
+  async getChatNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/chats/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getAttendanceNotifications(slug?: string) {
+  async getAttendanceNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/attendance/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getHiringNotifications(slug?: string) {
+  async getHiringNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/hiring/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getExpenseNotifications(slug?: string) {
+  async getExpenseNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/expenses/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
   async markNotificationAsRead(type: string, notificationId: number) {

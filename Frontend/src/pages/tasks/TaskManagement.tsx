@@ -104,6 +104,11 @@ import {
 import { apiService, TaskCommentOut } from "@/lib/api";
 import { TaskCommentAttachment } from "@/components/tasks/TaskCommentAttachment";
 import {
+  getEmployeeLookupScopeKey,
+  isValidNumericEmployeeId,
+  shouldResolveHistoryUserField,
+} from "@/utils/employeeLookup";
+import {
   ALLOWED_TASK_IMAGE_ACCEPT,
   downloadTaskAttachment,
   formatFileSize,
@@ -891,6 +896,12 @@ const TaskManagement: React.FC = () => {
   const editingCommentIdRef = React.useRef<number | null>(null);
   const commentMutationSeqRef = React.useRef(0);
   const activeTaskCommentsIdRef = React.useRef<number | null>(null);
+  const commentSyncInFlightRef = React.useRef(false);
+  const commentPollAbortRef = React.useRef<AbortController | null>(null);
+  const commentPollTimerRef = React.useRef<number | null>(null);
+  const commentBlockedScopesRef = React.useRef<Map<string, 403 | 404>>(new Map());
+  const commentConsecutiveFailuresRef = React.useRef(0);
+  const editAttachmentAbortRef = React.useRef<AbortController | null>(null);
   const editCommentFileInputRef = React.useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -1013,14 +1024,14 @@ const TaskManagement: React.FC = () => {
   }, []);
 
   const clearCreateTaskImages = useCallback(() => {
-    setCreateTaskImages((prev) => {
-      revokeTaskImages(prev);
-      return [];
-    });
+    const toRevoke = createTaskImagesRef.current;
+    createTaskImagesRef.current = [];
+    setCreateTaskImages([]);
+    revokeTaskImages(toRevoke);
     setCreateTaskImageError(null);
     setPreviewTaskImage((prevPreview) => {
       if (!prevPreview) return null;
-      const isCreatePreview = createTaskImagesRef.current.some(
+      const isCreatePreview = toRevoke.some(
         (img) => img.id === prevPreview.id,
       );
       return isCreatePreview ? null : prevPreview;
@@ -1090,13 +1101,11 @@ const TaskManagement: React.FC = () => {
   );
 
   const handleRemoveEditTaskNewImage = useCallback((imageId: string) => {
-    setEditNewImages((prev) => {
-      const target = prev.find((img) => img.id === imageId);
-      if (target?.previewUrl) {
-        URL.revokeObjectURL(target.previewUrl);
-      }
-      return prev.filter((img) => img.id !== imageId);
-    });
+    const target = editNewImagesRef.current.find((img) => img.id === imageId);
+    setEditNewImages((prev) => prev.filter((img) => img.id !== imageId));
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+    }
     setPreviewTaskImage((prevPreview) =>
       prevPreview?.id === imageId ? null : prevPreview,
     );
@@ -1104,13 +1113,11 @@ const TaskManagement: React.FC = () => {
   }, []);
 
   const handleRemoveCreateTaskImage = useCallback((imageId: string) => {
-    setCreateTaskImages((prev) => {
-      const target = prev.find((img) => img.id === imageId);
-      if (target?.previewUrl) {
-        URL.revokeObjectURL(target.previewUrl);
-      }
-      return prev.filter((img) => img.id !== imageId);
-    });
+    const target = createTaskImagesRef.current.find((img) => img.id === imageId);
+    setCreateTaskImages((prev) => prev.filter((img) => img.id !== imageId));
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+    }
     setPreviewTaskImage((prevPreview) =>
       prevPreview?.id === imageId ? null : prevPreview,
     );
@@ -1211,15 +1218,35 @@ const TaskManagement: React.FC = () => {
             const d = entry.details;
             if (!d) return;
 
-            const candidates = [
-              { id: entry.user_id, name: d.actor_name || d.user_name },
-              { id: d.from, name: d.from_name },
-              { id: d.to, name: d.to_name }
+            const candidates: Array<{
+              id: unknown;
+              name: unknown;
+              role: unknown;
+              allowed: boolean;
+            }> = [
+              {
+                id: entry.user_id,
+                name: d.actor_name || d.user_name,
+                role: d.actor_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "actor", entry.user_id),
+              },
+              {
+                id: d.from,
+                name: d.from_name,
+                role: d.from_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "from", d.from),
+              },
+              {
+                id: d.to,
+                name: d.to_name,
+                role: d.to_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "to", d.to),
+              },
             ];
 
-            candidates.forEach(({ id, name }) => {
-              if (id && name && isNaN(Number(name))) {
-                const sid = String(id);
+            candidates.forEach(({ id, name, role, allowed }) => {
+              if (allowed && id && name && isNaN(Number(name))) {
+                const sid = String(id).trim();
                 const existing = next.get(sid);
                 if (!existing || (existing.name !== name && (existing.name.includes('#') || existing.name === sid))) {
                   next.set(sid, {
@@ -1227,7 +1254,10 @@ const TaskManagement: React.FC = () => {
                     employeeId: existing?.employeeId || "",
                     name: String(name),
                     email: existing?.email || "",
-                    role: (d.actor_role || d.from_role || d.to_role) ? normalizeRole(d.actor_role || d.from_role || d.to_role) : (existing?.role || "employee")
+                    role:
+                      typeof role === "string" && role.trim().length > 0
+                        ? normalizeRole(role)
+                        : (existing?.role || "employee")
                   });
                   changed = true;
                 }
@@ -1237,12 +1267,22 @@ const TaskManagement: React.FC = () => {
           return changed ? next : prev;
         });
 
-        // Also fetch details for any still-unresolved IDs that appear in history
+        // Also fetch details only for genuinely unresolved numeric employee IDs in history
         const unresolvedIds = new Set<string>();
         data.forEach((entry: any) => {
-          [entry.user_id, entry.details?.from, entry.details?.to].forEach(id => {
-            if (id && !userCacheRef.current.has(String(id))) {
-              unresolvedIds.add(String(id));
+          const checkFields: Array<{ field: 'actor' | 'from' | 'to'; val: unknown }> = [
+            { field: 'actor', val: entry.user_id },
+            { field: 'from', val: entry.details?.from },
+            { field: 'to', val: entry.details?.to },
+          ];
+          checkFields.forEach(({ field, val }) => {
+            if (!shouldResolveHistoryUserField(entry.action, field, val)) {
+              return;
+            }
+            const sid = String(val).trim();
+            const knownInEmployees = employeesRef.current.some((e) => e.userId === sid);
+            if (!knownInEmployees && !userCacheRef.current.has(sid)) {
+              unresolvedIds.add(sid);
             }
           });
         });
@@ -1264,8 +1304,8 @@ const TaskManagement: React.FC = () => {
                   return next;
                 });
               }
-            } catch (err) {
-              console.warn(`Could not resolve user name for ID ${id}`);
+            } catch {
+              // Permanently unavailable or unauthorized IDs are cached in apiService to prevent retry loops
             }
           });
         }
@@ -2106,8 +2146,9 @@ const TaskManagement: React.FC = () => {
     const unresolvedIds = new Set<string>();
     projects.forEach((p) => {
       (p.members || []).forEach((m: any) => {
-        const id = String(m.user_id || m.userId || m.id || "");
-        if (!id || id === "undefined") return;
+        const rawMemberId = m.user_id ?? m.userId ?? m.id;
+        if (!isValidNumericEmployeeId(rawMemberId)) return;
+        const id = String(rawMemberId).trim();
         const fromEmp = employeesRef.current.find((e) => e.userId === id);
         const fromCache = userCacheRef.current.get(id);
         // Only fetch if we have no name or have a placeholder fallback name
@@ -3051,88 +3092,194 @@ const TaskManagement: React.FC = () => {
     addNotification,
   ]);
 
+  const getTaskCommentScopeKey = useCallback(
+    (task: Pick<TaskWithPassMeta, "id" | "updatedAt" | "assignedBy" | "assignedTo"> | number) => {
+      const slug = localStorage.getItem("company_slug");
+      const baseScope = getEmployeeLookupScopeKey(slug, user?.id);
+      if (typeof task === "number") {
+        return `${baseScope}:task:${task}`;
+      }
+      return `${baseScope}:task:${task.id}:${task.assignedBy || ""}:${(task.assignedTo || []).join(",")}:${task.updatedAt || ""}`;
+    },
+    [user?.id],
+  );
+
   // Task Comments Functions
-  const loadTaskComments = useCallback(async (taskId: number) => {
-    const mutationSeqAtStart = commentMutationSeqRef.current;
-    activeTaskCommentsIdRef.current = taskId;
-    setIsLoadingComments(true);
-    setTaskAttachmentsError(null);
-    try {
-      const data = await apiService.getTaskComments(taskId);
-      if (
-        activeTaskCommentsIdRef.current !== taskId ||
-        mutationSeqAtStart !== commentMutationSeqRef.current
-      ) {
-        return;
+  const loadTaskComments = useCallback(
+    async (
+      taskId: number,
+      options?: { scopeKey?: string; forceRetry?: boolean; signal?: AbortSignal },
+    ): Promise<'ok' | 'blocked' | 'aborted' | 'error'> => {
+      const scopeKey = options?.scopeKey || getTaskCommentScopeKey(taskId);
+      if (options?.forceRetry) {
+        commentBlockedScopesRef.current.delete(scopeKey);
+        commentConsecutiveFailuresRef.current = 0;
       }
-      setTaskComments(Array.isArray(data) ? data : []);
-    } catch (error: unknown) {
-      if (activeTaskCommentsIdRef.current !== taskId) return;
-      console.error("Failed to load comments:", error);
-      const errMsg = error instanceof Error ? error.message : "";
-      if (/403|unauthorized|forbidden|access/i.test(errMsg)) {
-        setTaskAttachmentsError("You do not have permission to view attachments for this task.");
-      } else {
-        setTaskAttachmentsError("Unable to load task attachments from the server.");
-      }
-      setTaskComments([]);
-    } finally {
-      if (activeTaskCommentsIdRef.current === taskId) {
+
+      const blockedStatus = commentBlockedScopesRef.current.get(scopeKey);
+      if (blockedStatus === 403 || blockedStatus === 404) {
+        activeTaskCommentsIdRef.current = taskId;
+        setTaskComments([]);
         setIsLoadingComments(false);
+        setTaskAttachmentsError(
+          blockedStatus === 403
+            ? "You do not have permission to view attachments or comments for this task."
+            : "This task's comments are unavailable on the server.",
+        );
+        return "blocked";
       }
-    }
-  }, []);
+
+      const mutationSeqAtStart = commentMutationSeqRef.current;
+      activeTaskCommentsIdRef.current = taskId;
+      setIsLoadingComments(true);
+      setTaskAttachmentsError(null);
+      try {
+        const data = await apiService.getTaskComments(taskId, options?.signal);
+        if (
+          options?.signal?.aborted ||
+          activeTaskCommentsIdRef.current !== taskId ||
+          mutationSeqAtStart !== commentMutationSeqRef.current
+        ) {
+          return "aborted";
+        }
+        commentConsecutiveFailuresRef.current = 0;
+        setTaskComments(Array.isArray(data) ? data : []);
+        return "ok";
+      } catch (error: unknown) {
+        if (
+          options?.signal?.aborted ||
+          (error instanceof Error && error.name === "AbortError") ||
+          activeTaskCommentsIdRef.current !== taskId
+        ) {
+          return "aborted";
+        }
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        const errMsg = error instanceof Error ? error.message : "";
+        const isForbidden =
+          status === 403 || /403|unauthorized|forbidden|access/i.test(errMsg);
+        const isNotFound = status === 404;
+
+        if (isForbidden || isNotFound) {
+          commentBlockedScopesRef.current.set(scopeKey, isForbidden ? 403 : 404);
+          setTaskAttachmentsError(
+            isForbidden
+              ? "You do not have permission to view attachments or comments for this task."
+              : "Task comments could not be found on the server.",
+          );
+          setTaskComments([]);
+          return "blocked";
+        }
+
+        commentConsecutiveFailuresRef.current += 1;
+        setTaskAttachmentsError("Unable to load task attachments from the server.");
+        setTaskComments([]);
+        return "error";
+      } finally {
+        if (activeTaskCommentsIdRef.current === taskId) {
+          setIsLoadingComments(false);
+        }
+      }
+    },
+    [getTaskCommentScopeKey],
+  );
 
   // Sync comments without blinking — handles creations, edits, deletions, and replaced attachments
-  const syncTaskComments = useCallback(async (taskId: number) => {
-    const mutationSeqAtStart = commentMutationSeqRef.current;
-    try {
-      const data = await apiService.getTaskComments(taskId);
-      if (!Array.isArray(data)) return;
-      if (
-        activeTaskCommentsIdRef.current !== taskId ||
-        mutationSeqAtStart !== commentMutationSeqRef.current
-      ) {
-        return;
+  const syncTaskComments = useCallback(
+    async (
+      taskId: number,
+      options?: { scopeKey?: string; signal?: AbortSignal },
+    ): Promise<'ok' | 'blocked' | 'aborted' | 'error'> => {
+      const scopeKey = options?.scopeKey || getTaskCommentScopeKey(taskId);
+      const blockedStatus = commentBlockedScopesRef.current.get(scopeKey);
+      if (blockedStatus === 403 || blockedStatus === 404) {
+        return "blocked";
+      }
+      if (commentSyncInFlightRef.current) {
+        return "aborted";
       }
 
-      setTaskAttachmentsError(null);
-      setTaskComments((prevComments) => {
-        const prevById = new Map(prevComments.map((c) => [c.id, c]));
-        const seenIds = new Set<number>();
-        const activeEditId = editingCommentIdRef.current;
-        const nextComments: TaskCommentOut[] = [];
-
-        data.forEach((serverComment) => {
-          if (seenIds.has(serverComment.id)) return;
-          seenIds.add(serverComment.id);
-
-          const prevComment = prevById.get(serverComment.id);
-          if (activeEditId !== null && serverComment.id === activeEditId && prevComment) {
-            // Protect in-progress inline edit from being overwritten by background polling
-            nextComments.push(prevComment);
-            return;
-          }
-
-          if (prevComment && areTaskCommentsEqual(prevComment, serverComment)) {
-            nextComments.push(prevComment);
-          } else {
-            nextComments.push(serverComment);
-          }
-        });
-
+      commentSyncInFlightRef.current = true;
+      const mutationSeqAtStart = commentMutationSeqRef.current;
+      try {
+        const data = await apiService.getTaskComments(taskId, options?.signal);
+        if (!Array.isArray(data)) return "ok";
         if (
-          nextComments.length === prevComments.length &&
-          nextComments.every((item, idx) => item === prevComments[idx])
+          options?.signal?.aborted ||
+          activeTaskCommentsIdRef.current !== taskId ||
+          mutationSeqAtStart !== commentMutationSeqRef.current
         ) {
-          return prevComments;
+          return "aborted";
         }
-        return nextComments;
-      });
-    } catch (error) {
-      console.error("Failed to sync comments:", error);
-    }
-  }, []);
+
+        commentConsecutiveFailuresRef.current = 0;
+        setTaskAttachmentsError(null);
+        setTaskComments((prevComments) => {
+          const prevById = new Map(prevComments.map((c) => [c.id, c]));
+          const seenIds = new Set<number>();
+          const activeEditId = editingCommentIdRef.current;
+          const nextComments: TaskCommentOut[] = [];
+
+          data.forEach((serverComment) => {
+            if (seenIds.has(serverComment.id)) return;
+            seenIds.add(serverComment.id);
+
+            const prevComment = prevById.get(serverComment.id);
+            if (activeEditId !== null && serverComment.id === activeEditId && prevComment) {
+              // Protect in-progress inline edit from being overwritten by background polling
+              nextComments.push(prevComment);
+              return;
+            }
+
+            if (prevComment && areTaskCommentsEqual(prevComment, serverComment)) {
+              nextComments.push(prevComment);
+            } else {
+              nextComments.push(serverComment);
+            }
+          });
+
+          if (
+            nextComments.length === prevComments.length &&
+            nextComments.every((item, idx) => item === prevComments[idx])
+          ) {
+            return prevComments;
+          }
+          return nextComments;
+        });
+        return "ok";
+      } catch (error: unknown) {
+        if (
+          options?.signal?.aborted ||
+          (error instanceof Error && error.name === "AbortError")
+        ) {
+          return "aborted";
+        }
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        const errMsg = error instanceof Error ? error.message : "";
+        const isForbidden =
+          status === 403 || /403|unauthorized|forbidden|access/i.test(errMsg);
+        if (isForbidden || status === 404) {
+          commentBlockedScopesRef.current.set(scopeKey, isForbidden ? 403 : 404);
+          setTaskAttachmentsError(
+            isForbidden
+              ? "You do not have permission to view attachments or comments for this task."
+              : "Task comments could not be found on the server.",
+          );
+          return "blocked";
+        }
+        commentConsecutiveFailuresRef.current += 1;
+        return "error";
+      } finally {
+        commentSyncInFlightRef.current = false;
+      }
+    },
+    [getTaskCommentScopeKey],
+  );
 
   const discussionComments = useMemo(
     () => taskComments.filter((c) => c.comment !== TASK_ATTACHMENT_MARKER),
@@ -3557,32 +3704,93 @@ const TaskManagement: React.FC = () => {
     [handleCancelEditComment, selectedTask, toast],
   );
 
-  // Load comments when task is selected
+  // Load & poll comments safely while Task Details is active (stop on 403/404, backoff on transient errors, abort on close/switch)
   useEffect(() => {
-    if (selectedTask) {
-      const taskIdNum = Number(selectedTask.id);
-      activeTaskCommentsIdRef.current = taskIdNum;
-      loadTaskComments(taskIdNum);
-
-      // Set up polling to sync new/edited/deleted comments every 1 second
-      // Uses syncTaskComments to avoid blinking and preserve in-progress edits
-      const commentPollInterval = setInterval(() => {
-        syncTaskComments(taskIdNum);
-      }, 1000);
-
-      return () => {
-        clearInterval(commentPollInterval);
-        activeTaskCommentsIdRef.current = null;
-      };
-    } else {
-      activeTaskCommentsIdRef.current = null;
-      setTaskComments([]);
-      setTaskAttachmentsError(null);
-      setNewComment("");
-      setAttachedFiles([]);
-      handleCancelEditComment();
+    if (commentPollTimerRef.current !== null) {
+      window.clearTimeout(commentPollTimerRef.current);
+      commentPollTimerRef.current = null;
     }
-  }, [selectedTask, loadTaskComments, syncTaskComments, handleCancelEditComment]);
+    if (commentPollAbortRef.current) {
+      commentPollAbortRef.current.abort();
+      commentPollAbortRef.current = null;
+    }
+
+    if (!selectedTask || isEditDialogOpen) {
+      if (!selectedTask) {
+        activeTaskCommentsIdRef.current = null;
+        setTaskComments([]);
+        setTaskAttachmentsError(null);
+        setNewComment("");
+        setAttachedFiles([]);
+        handleCancelEditComment();
+      }
+      return;
+    }
+
+    const taskIdNum = Number(selectedTask.id);
+    if (!Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+    const scopeKey = getTaskCommentScopeKey(selectedTask);
+    const controller = new AbortController();
+    commentPollAbortRef.current = controller;
+    activeTaskCommentsIdRef.current = taskIdNum;
+    commentConsecutiveFailuresRef.current = 0;
+
+    let cancelled = false;
+
+    const scheduleNextSync = () => {
+      if (cancelled || controller.signal.aborted) return;
+      const blocked = commentBlockedScopesRef.current.get(scopeKey);
+      if (blocked === 403 || blocked === 404) return;
+
+      const failCount = commentConsecutiveFailuresRef.current;
+      const delayMs =
+        failCount > 0
+          ? Math.min(30_000, 3_000 * Math.pow(2, Math.min(failCount - 1, 3)))
+          : 2_500;
+
+      commentPollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled || controller.signal.aborted) return;
+        const result = await syncTaskComments(taskIdNum, {
+          scopeKey,
+          signal: controller.signal,
+        });
+        if (!cancelled && result !== "blocked") {
+          scheduleNextSync();
+        }
+      }, delayMs);
+    };
+
+    void (async () => {
+      const initialResult = await loadTaskComments(taskIdNum, {
+        scopeKey,
+        signal: controller.signal,
+      });
+      if (!cancelled && initialResult !== "blocked") {
+        scheduleNextSync();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (commentPollTimerRef.current !== null) {
+        window.clearTimeout(commentPollTimerRef.current);
+        commentPollTimerRef.current = null;
+      }
+      if (commentPollAbortRef.current === controller) {
+        commentPollAbortRef.current = null;
+      }
+      activeTaskCommentsIdRef.current = null;
+    };
+  }, [
+    selectedTask,
+    isEditDialogOpen,
+    getTaskCommentScopeKey,
+    loadTaskComments,
+    syncTaskComments,
+    handleCancelEditComment,
+  ]);
 
   // Auto-scroll to bottom when discussion comments change
   useEffect(() => {
@@ -3595,6 +3803,12 @@ const TaskManagement: React.FC = () => {
 
   const resetEditState = useCallback(() => {
     editAttachmentRequestRef.current += 1;
+    if (editAttachmentAbortRef.current) {
+      editAttachmentAbortRef.current.abort();
+      editAttachmentAbortRef.current = null;
+    }
+    const toRevoke = editNewImagesRef.current;
+    editNewImagesRef.current = [];
     setIsEditDialogOpen(false);
     setEditingTask(null);
     setEditTaskForm({
@@ -3606,10 +3820,8 @@ const TaskManagement: React.FC = () => {
       priority: "medium",
       projectId: "",
     });
-    setEditNewImages((prev) => {
-      revokeTaskImages(prev);
-      return [];
-    });
+    setEditNewImages([]);
+    revokeTaskImages(toRevoke);
     setEditExistingAttachments([]);
     setEditPendingDeleteIds([]);
     setEditAttachmentError(null);
@@ -3618,7 +3830,7 @@ const TaskManagement: React.FC = () => {
     setConfirmDeleteEditAttachment(null);
     setPreviewTaskImage((prevPreview) => {
       if (!prevPreview) return null;
-      const isEditPreview = editNewImagesRef.current.some(
+      const isEditPreview = toRevoke.some(
         (img) => img.id === prevPreview.id,
       );
       return isEditPreview ? null : prevPreview;
@@ -3630,19 +3842,35 @@ const TaskManagement: React.FC = () => {
   const loadEditTaskAttachments = useCallback(
     async (task: TaskWithPassMeta) => {
       const reqId = ++editAttachmentRequestRef.current;
+      if (editAttachmentAbortRef.current) {
+        editAttachmentAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      editAttachmentAbortRef.current = controller;
+
       setIsLoadingEditAttachments(true);
       setEditAttachmentError(null);
       try {
-        const data = await apiService.getTaskComments(Number(task.id));
-        if (editAttachmentRequestRef.current !== reqId) return;
+        const data = await apiService.getTaskComments(Number(task.id), controller.signal);
+        if (controller.signal.aborted || editAttachmentRequestRef.current !== reqId) return;
         const records: TaskCommentOut[] = Array.isArray(data) ? data : [];
         setEditExistingAttachments(
           buildTaskAttachmentsFromRecords(task, records, user?.id),
         );
       } catch (err: unknown) {
-        if (editAttachmentRequestRef.current !== reqId) return;
+        if (
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === "AbortError") ||
+          editAttachmentRequestRef.current !== reqId
+        ) {
+          return;
+        }
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
         const errMsg = err instanceof Error ? err.message : "";
-        if (/403|unauthorized|forbidden|access/i.test(errMsg)) {
+        if (status === 403 || /403|unauthorized|forbidden|access/i.test(errMsg)) {
           setEditAttachmentError("You do not have permission to load attachments for this task.");
         } else {
           setEditAttachmentError("Unable to load existing attachments for this task.");
@@ -3659,6 +3887,11 @@ const TaskManagement: React.FC = () => {
 
   const handleEditClick = useCallback(
     (task: TaskWithPassMeta) => {
+      const toRevoke = editNewImagesRef.current;
+      editNewImagesRef.current = [];
+      setEditNewImages([]);
+      revokeTaskImages(toRevoke);
+
       setEditingTask(task);
       setEditTaskForm({
         title: task.title,
@@ -3668,10 +3901,6 @@ const TaskManagement: React.FC = () => {
         deadline: formatDateForInput(task.deadline),
         priority: task.priority || "medium",
         projectId: task.projectId ? String(task.projectId) : "",
-      });
-      setEditNewImages((prev) => {
-        revokeTaskImages(prev);
-        return [];
       });
       setEditExistingAttachments([]);
       setEditPendingDeleteIds([]);
@@ -8014,14 +8243,35 @@ const TaskManagement: React.FC = () => {
                   className="mt-4 flex flex-col h-[calc(100vh-280px)] min-h-[500px] min-w-0 w-full overflow-hidden"
                 >
                   {/* Comments Header */}
-                  <div className="p-3 rounded-lg border-2 border-[#000000] bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 flex-shrink-0">
-                    <h3 className="font-semibold text-base flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-violet-600" />
-                      Task Discussion
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Chat with team members about this task
-                    </p>
+                  <div className="p-3 rounded-lg border-2 border-[#000000] bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 flex-shrink-0 flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-semibold text-base flex items-center gap-2">
+                        <MessageSquare className="h-4 w-4 text-violet-600" />
+                        Task Discussion
+                      </h3>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Chat with team members about this task
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isLoadingComments}
+                      onClick={() => {
+                        if (selectedTask) {
+                          void loadTaskComments(Number(selectedTask.id), {
+                            scopeKey: getTaskCommentScopeKey(selectedTask),
+                            forceRetry: true,
+                          });
+                        }
+                      }}
+                      className="h-7 px-2 text-xs gap-1 shrink-0"
+                      title="Refresh comments"
+                    >
+                      <RefreshCcw className={`h-3.5 w-3.5 ${isLoadingComments ? "animate-spin" : ""}`} />
+                      Refresh
+                    </Button>
                   </div>
 
                   {/* Comments List with Scrolling - WhatsApp Style */}

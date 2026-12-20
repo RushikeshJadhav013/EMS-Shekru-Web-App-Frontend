@@ -601,12 +601,16 @@ const ChatBox: React.FC = () => {
         />
       )}
 
-      {/* Dynamic Background Patterns (WhatsApp Style) */}
+      {/* Dynamic Background Patterns (WhatsApp Style - Pure CSS CSP-safe pattern) */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        <div className={cn(
-          "absolute inset-0 opacity-[0.06] dark:opacity-[0.03] transition-opacity duration-700",
-          "bg-[url('https://w0.peakpx.com/wallpaper/580/650/HD-wallpaper-whatsapp-bg-doodles-pattern-whatsapp.jpg')] bg-repeat bg-center mix-blend-multiply dark:mix-blend-overlay"
-        )} style={{ backgroundSize: '400px' }} />
+        <div
+          className="absolute inset-0 opacity-[0.06] dark:opacity-[0.04] transition-opacity duration-700"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 1px 1px, currentColor 1px, transparent 0)',
+            backgroundSize: '20px 20px',
+          }}
+        />
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-black/5 dark:to-white/5" />
       </div>
 

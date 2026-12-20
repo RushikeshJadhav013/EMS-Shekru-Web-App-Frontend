@@ -464,6 +464,12 @@ const getAuthHeader = (): Record<string, string> | null => {
   return headers;
 };
 
+interface EndpointPollHealth {
+  blockedStatus?: 403 | 404;
+  consecutiveErrors: number;
+  nextRetryAt: number;
+}
+
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -474,6 +480,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const abortControllerRef = useRef<AbortController | null>(null);
   const retryTimeoutRef = useRef<number | null>(null);
   const lastFetchRef = useRef<number>(0);
+  const endpointPollHealthRef = useRef<Map<string, EndpointPollHealth>>(new Map());
+  const endpointHealthScopeRef = useRef<string>('');
   // -1 means "baseline not yet established" — avoids sound on initial load
   const previousUnreadCountRef = useRef<number>(-1);
   const isFetchingRef = useRef<boolean>(false);
@@ -914,13 +922,13 @@ useEffect(() => {
           }
         }, []);
 
-        const fetchBackendNotifications = useCallback(async (isManualRefresh = false) => {
+        const fetchBackendNotifications = useCallback(async (isManualRefresh = false, bypassThrottle = false) => {
           if (!user) return;
           if (!areNotificationsEnabled()) return;
 
           if (isFetchingRef.current) return;
           const now = Date.now();
-          if (!isManualRefresh && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
+          if (!isManualRefresh && !bypassThrottle && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
 
           const fetchStartMutationSeq = readMutationCounterRef.current;
           isFetchingRef.current = true;
@@ -968,30 +976,88 @@ useEffect(() => {
               const userRole = (user.role || '').toLowerCase();
               const normUserRole = normalizeWfhRole(userRole);
               const isAdminUser = normUserRole === 'admin';
+              const activeCompanySlug = (localStorage.getItem('company_slug') || '').trim() || 'default';
+              const healthScope = `${activeCompanySlug}:${currentUserId}:${userRole || 'unknown'}`;
+
+              if (endpointHealthScopeRef.current !== healthScope) {
+                endpointHealthScopeRef.current = healthScope;
+                endpointPollHealthRef.current.clear();
+              }
+
+              const pollSignal = abortControllerRef.current?.signal;
+              const runEndpointFetch = async (
+                endpointKey: string,
+                fetcher: () => Promise<unknown>,
+              ): Promise<unknown> => {
+                const stateKey = `${healthScope}:${endpointKey}`;
+                const existing = endpointPollHealthRef.current.get(stateKey);
+                const attemptNow = Date.now();
+
+                if (existing?.blockedStatus === 403 || existing?.blockedStatus === 404) {
+                  // Confirmed 403 Forbidden or 404 Not Found for this user/company/role:
+                  // do not hammer this endpoint on automatic polls or visibility refreshes.
+                  if (!isManualRefresh || existing.blockedStatus === 404) {
+                    return [];
+                  }
+                }
+
+                if (!isManualRefresh && existing && existing.nextRetryAt > attemptNow) {
+                  return [];
+                }
+
+                try {
+                  const res = await fetcher();
+                  endpointPollHealthRef.current.delete(stateKey);
+                  return res;
+                } catch (err: unknown) {
+                  if (err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError') {
+                    throw err;
+                  }
+                  const status =
+                    err && typeof err === 'object' && 'status' in err
+                      ? Number((err as { status?: unknown }).status)
+                      : undefined;
+                  if (status === 403 || status === 404) {
+                    endpointPollHealthRef.current.set(stateKey, {
+                      blockedStatus: status,
+                      consecutiveErrors: (existing?.consecutiveErrors ?? 0) + 1,
+                      nextRetryAt: Number.MAX_SAFE_INTEGER,
+                    });
+                  } else if (status !== 401) {
+                    const nextErrors = (existing?.consecutiveErrors ?? 0) + 1;
+                    const backoffMs = Math.min(
+                      120_000,
+                      10_000 * Math.pow(2, Math.min(nextErrors - 1, 4)),
+                    );
+                    endpointPollHealthRef.current.set(stateKey, {
+                      consecutiveErrors: nextErrors,
+                      nextRetryAt: Date.now() + backoffMs,
+                    });
+                  }
+                  throw err;
+                }
+              };
 
               // ✅ FIX: Do NOT pass slug to apiService methods.
               // apiService.request() already auto-injects company_slug from localStorage.
-              // Passing slug explicitly caused DOUBLE-SLUG in URL:
-              //   e.g. baseURL/pvg-pvt-ltd/pvg-pvt-ltd/tasks/notifications → 404 / empty
-              // We call with no arguments so the API client injects the slug exactly once.
               const basePromises: Promise<unknown>[] = [
-                apiService.getTaskNotifications(),
-                apiService.getLeaveNotifications(),
-                apiService.getShiftNotifications(),
-                apiService.getWFHNotifications(),
-                apiService.getMeetingNotifications(),
-                apiService.getSalaryNotifications(),
-                apiService.getProjectNotifications(),
-                apiService.getChatNotifications(),
-                apiService.getAttendanceNotifications(),
-                apiService.getHiringNotifications(),
-                apiService.getExpenseNotifications(),
-                expensesService.getExpenses({ limit: 100 }),
+                runEndpointFetch('tasks', () => apiService.getTaskNotifications(undefined, pollSignal)),
+                runEndpointFetch('leave', () => apiService.getLeaveNotifications(undefined, pollSignal)),
+                runEndpointFetch('shift', () => apiService.getShiftNotifications(undefined, pollSignal)),
+                runEndpointFetch('wfh', () => apiService.getWFHNotifications(undefined, pollSignal)),
+                runEndpointFetch('meetings', () => apiService.getMeetingNotifications(undefined, pollSignal)),
+                runEndpointFetch('salary', () => apiService.getSalaryNotifications(undefined, pollSignal)),
+                runEndpointFetch('projects', () => apiService.getProjectNotifications(undefined, pollSignal)),
+                runEndpointFetch('chats', () => apiService.getChatNotifications(undefined, pollSignal)),
+                runEndpointFetch('attendance', () => apiService.getAttendanceNotifications(undefined, pollSignal)),
+                runEndpointFetch('hiring', () => apiService.getHiringNotifications(undefined, pollSignal)),
+                runEndpointFetch('expenses', () => apiService.getExpenseNotifications(undefined, pollSignal)),
+                runEndpointFetch('expenses-list', () => expensesService.getExpenses({ limit: 100 })),
               ];
 
               if (isAdminUser) {
-                basePromises.push(apiService.getAllWFHRequests());
-                basePromises.push(apiService.getEmployees());
+                basePromises.push(runEndpointFetch('admin-wfh', () => apiService.getAllWFHRequests()));
+                basePromises.push(runEndpointFetch('admin-employees', () => apiService.getEmployees()));
               }
 
               const results = await Promise.allSettled(basePromises);
@@ -1406,18 +1472,21 @@ useEffect(() => {
         stopPolling();
         initialFetchDoneRef.current = false;
         isFetchingRef.current = false;
-        // Reset sound-gate state so next login doesn't re-play for old notifications
+        // Reset sound-gate & endpoint health state on logout
         previousUnreadCountRef.current = -1;
         seenNotificationIdsRef.current = new Set();
         readMutationCounterRef.current = 0;
         inFlightReadIdsRef.current.clear();
         confirmedReadMutationSeqRef.current.clear();
+        endpointPollHealthRef.current.clear();
+        endpointHealthScopeRef.current = '';
+        apiService.clearEmployeeLookupCache();
         return;
       }
 
       if (!initialFetchDoneRef.current) {
         initialFetchDoneRef.current = true;
-        fetchBackendNotifications(true);
+        fetchBackendNotifications(false, true);
       }
 
       // Keep background polling active so desktop notifications fire when minimized or in another app
@@ -1435,10 +1504,10 @@ useEffect(() => {
       };
 
       const handleWfhUpdated = () => {
-        fetchBackendNotifications(true);
+        fetchBackendNotifications(false, true);
       };
       const handleExpensesUpdated = () => {
-        fetchBackendNotifications(true);
+        fetchBackendNotifications(false, true);
       };
 
       document.addEventListener('visibilitychange', handleVisibilityChange);

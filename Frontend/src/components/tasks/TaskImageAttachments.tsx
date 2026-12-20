@@ -282,6 +282,7 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   const [src, setSrc] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const imgElementRef = useRef<HTMLImageElement | null>(null);
   const attemptedAuthFetchRef = useRef<boolean>(false);
   const blobUrlRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -313,6 +314,14 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
     }
 
     if (image.source === 'local') {
+      if (!image.previewUrl || !image.previewUrl.trim()) {
+        const reason = 'Local preview URL is unavailable.';
+        setSrc('');
+        setIsLoading(false);
+        setErrorText(reason);
+        onUnavailableRef.current?.(reason);
+        return;
+      }
       setSrc(image.previewUrl);
       setIsLoading(true);
       setErrorText(null);
@@ -438,6 +447,13 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
     }
   };
 
+  useEffect(() => {
+    const el = imgElementRef.current;
+    if (src && el && el.complete && el.naturalWidth > 0) {
+      setIsLoading(false);
+    }
+  }, [src]);
+
   if (errorText || !src) {
     return (
       <div
@@ -464,6 +480,7 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
         </div>
       )}
       <img
+        ref={imgElementRef}
         src={src}
         alt={image.name}
         onLoad={() => setIsLoading(false)}
@@ -830,10 +847,10 @@ export const TaskImageUploadSection: React.FC<TaskImageUploadSectionProps> = ({
                 className="relative aspect-square w-full bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
                 onClick={() => onPreviewImage(img)}
               >
-                <img
-                  src={img.previewUrl}
-                  alt={img.name}
-                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                <TaskAttachmentImage
+                  image={toTaskAttachmentItem(img)}
+                  compactFallback
+                  imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                 />
                 {existingImages.length > 0 && (
                   <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-emerald-600 text-white shadow-sm">
