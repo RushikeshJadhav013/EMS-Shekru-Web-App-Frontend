@@ -1,0 +1,229 @@
+import type { CallSession } from '@/types/calling';
+
+/**
+ * Matches the backend specification (`Staffly_LiveKit_Frontend_Implementation_Handoff.pdf`, Section 7):
+ * unanswered ringing calls time out at 90 seconds. Once accepted or connected, calls have NO timeout.
+ */
+export const UNANSWERED_RINGING_TIMEOUT_MS = 90_000;
+
+/**
+ * Safety guard only for stalled pre-connection room handshakes (never active after connection).
+ */
+export const CONNECTING_HANDSHAKE_TIMEOUT_MS = 45_000;
+
+/**
+ * UI auto-dismiss delay for terminal feedback screens (rejected / missed / busy).
+ */
+export const TERMINAL_MODAL_AUTOCLOSE_MS = 1_800;
+
+export type CallTimerKind = 'ringing' | 'connecting' | 'terminal';
+
+export interface TimerScheduler {
+  setTimeout: (cb: () => void, ms: number) => number;
+  clearTimeout: (handle: number) => void;
+}
+
+const DEFAULT_SCHEDULER: TimerScheduler = {
+  setTimeout: (cb, ms) => window.setTimeout(cb, ms),
+  clearTimeout: (handle) => window.clearTimeout(handle),
+};
+
+/**
+ * Returns true if a session has already been accepted, established LiveKit connection,
+ * or reached active/reconnecting media state and MUST NEVER be terminated as missed/rejected/timed out.
+ */
+export function isAcceptedOrConnectedSession(session: CallSession | null | undefined): boolean {
+  if (!session) return false;
+  if (session.isAccepted) return true;
+  if (session.isTransportConnected) return true;
+  if (session.connectedAt) return true;
+  if (session.status === 'connected' || session.status === 'reconnecting') return true;
+  if (session.direction === 'incoming' && session.status === 'connecting') return true;
+  return false;
+}
+
+/**
+ * Session-scoped timer coordinator ensuring:
+ * 1. Only one timer per kind exists at a time.
+ * 2. Acceptance or LiveKit connection immediately cancels ringing & connecting timers.
+ * 3. Stale callbacks from previous calls/generations are ignored safely.
+ */
+export class CallLifecycleTimerManager {
+  private handles = new Map<CallTimerKind, number>();
+  private tokenByKind = new Map<CallTimerKind, string>();
+  private generation = 0;
+  private scheduler: TimerScheduler;
+
+  constructor(scheduler: TimerScheduler = DEFAULT_SCHEDULER) {
+    this.scheduler = scheduler;
+  }
+
+  hasActiveTimer(kind: CallTimerKind): boolean {
+    return this.handles.has(kind);
+  }
+
+  getGeneration(): number {
+    return this.generation;
+  }
+
+  bumpGeneration(): number {
+    this.generation += 1;
+    return this.generation;
+  }
+
+  clearTimer(kind: CallTimerKind): boolean {
+    const handle = this.handles.get(kind);
+    this.tokenByKind.delete(kind);
+    if (handle !== undefined) {
+      this.scheduler.clearTimeout(handle);
+      this.handles.delete(kind);
+      return true;
+    }
+    return false;
+  }
+
+  clearAllTimers(): void {
+    (['ringing', 'connecting', 'terminal'] as CallTimerKind[]).forEach((kind) => {
+      this.clearTimer(kind);
+    });
+  }
+
+  /**
+   * Cancels all pre-connection setup timers (ringing & initial connecting handshake)
+   * while leaving terminal feedback auto-close untouched if any.
+   */
+  clearSetupTimers(): { clearedRinging: boolean; clearedConnecting: boolean } {
+    return {
+      clearedRinging: this.clearTimer('ringing'),
+      clearedConnecting: this.clearTimer('connecting'),
+    };
+  }
+
+  /**
+   * Schedules the unanswered outgoing ringing timeout ONLY when the call is currently
+   * unaccepted and in `'ringing'` state. Re-verifies session identity and acceptance
+   * right before executing `onTimeout`.
+   */
+  scheduleRingingTimeout(params: {
+    sessionCallId: string;
+    backendCallId?: number;
+    getCurrentCall: () => CallSession | null;
+    onTimeout: (timedOutCall: CallSession) => void;
+    timeoutMs?: number;
+  }): boolean {
+    this.clearTimer('ringing');
+    const current = params.getCurrentCall();
+    if (
+      !current ||
+      current.callId !== params.sessionCallId ||
+      current.status !== 'ringing' ||
+      isAcceptedOrConnectedSession(current)
+    ) {
+      return false;
+    }
+
+    const scheduledGeneration = this.generation;
+    const token = `${scheduledGeneration}:${params.sessionCallId}:${params.backendCallId ?? 'pending'}`;
+    this.tokenByKind.set('ringing', token);
+
+    const handle = this.scheduler.setTimeout(() => {
+      this.handles.delete('ringing');
+      if (this.tokenByKind.get('ringing') !== token) return;
+      this.tokenByKind.delete('ringing');
+      if (this.generation !== scheduledGeneration) return;
+
+      const latest = params.getCurrentCall();
+      if (!latest) return;
+      const matchesSession =
+        latest.callId === params.sessionCallId ||
+        (params.backendCallId !== undefined && latest.backendCallId === params.backendCallId);
+      if (!matchesSession) return;
+      if (latest.status !== 'ringing' || isAcceptedOrConnectedSession(latest)) return;
+
+      params.onTimeout(latest);
+    }, params.timeoutMs ?? UNANSWERED_RINGING_TIMEOUT_MS);
+
+    this.handles.set('ringing', handle);
+    return true;
+  }
+
+  /**
+   * Schedules a safety timeout while the initial pre-connection handshake is stalled.
+   * Cancelled immediately once Room/Transport connects or session state leaves `'connecting'`.
+   */
+  scheduleConnectingTimeout(params: {
+    sessionCallId: string;
+    backendCallId?: number;
+    getCurrentCall: () => CallSession | null;
+    onTimeout: (timedOutCall: CallSession) => void;
+    timeoutMs?: number;
+  }): boolean {
+    this.clearTimer('connecting');
+    const current = params.getCurrentCall();
+    if (
+      !current ||
+      current.status !== 'connecting' ||
+      current.isTransportConnected ||
+      Boolean(current.connectedAt)
+    ) {
+      return false;
+    }
+
+    const scheduledGeneration = this.generation;
+    const token = `${scheduledGeneration}:${params.sessionCallId}:${params.backendCallId ?? 'pending'}`;
+    this.tokenByKind.set('connecting', token);
+
+    const handle = this.scheduler.setTimeout(() => {
+      this.handles.delete('connecting');
+      if (this.tokenByKind.get('connecting') !== token) return;
+      this.tokenByKind.delete('connecting');
+      if (this.generation !== scheduledGeneration) return;
+
+      const latest = params.getCurrentCall();
+      if (!latest) return;
+      const matchesSession =
+        latest.callId === params.sessionCallId ||
+        (params.backendCallId !== undefined && latest.backendCallId === params.backendCallId);
+      if (!matchesSession) return;
+      if (
+        latest.status !== 'connecting' ||
+        latest.isTransportConnected ||
+        Boolean(latest.connectedAt)
+      ) {
+        return;
+      }
+
+      params.onTimeout(latest);
+    }, params.timeoutMs ?? CONNECTING_HANDSHAKE_TIMEOUT_MS);
+
+    this.handles.set('connecting', handle);
+    return true;
+  }
+
+  scheduleTerminalAutoClose(params: {
+    backendCallId: number;
+    getCurrentCall: () => CallSession | null;
+    onClose: (callIdNum: number) => void;
+    timeoutMs?: number;
+  }): void {
+    this.clearTimer('terminal');
+    const scheduledGeneration = this.generation;
+    const token = `${scheduledGeneration}:terminal:${params.backendCallId}`;
+    this.tokenByKind.set('terminal', token);
+
+    const handle = this.scheduler.setTimeout(() => {
+      this.handles.delete('terminal');
+      if (this.tokenByKind.get('terminal') !== token) return;
+      this.tokenByKind.delete('terminal');
+      if (this.generation !== scheduledGeneration) return;
+
+      const latest = params.getCurrentCall();
+      if (!latest || latest.backendCallId !== params.backendCallId) return;
+      if (isAcceptedOrConnectedSession(latest)) return;
+
+      params.onClose(params.backendCallId);
+    }, params.timeoutMs ?? TERMINAL_MODAL_AUTOCLOSE_MS);
+
+    this.handles.set('terminal', handle);
+  }
+}

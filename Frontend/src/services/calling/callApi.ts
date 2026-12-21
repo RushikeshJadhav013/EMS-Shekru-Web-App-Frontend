@@ -1,4 +1,5 @@
 import { apiService } from '@/lib/api';
+import { logCallDiagnostic } from './callDiagnostics';
 import type {
   CallHistoryEntry,
   CallHistoryOutcome,
@@ -186,26 +187,42 @@ class CallApiService {
   private acceptInFlightIds = new Set<number>();
 
   async startCall(payload: CallStartRequest): Promise<CallTokenResponse> {
+    logCallDiagnostic({
+      side: 'caller',
+      event: 'API POST /calls/start',
+      detail: { callType: payload.call_type, participantCount: payload.participant_ids.length },
+    });
     const response = await apiService.startCall(payload);
     if (!isValidTokenResponse(response)) {
       throw new Error('Server returned an incomplete LiveKit call token response.');
     }
+    logCallDiagnostic({
+      callId: response.call_id,
+      side: 'caller',
+      event: 'API POST /calls/start 201',
+    });
     return response;
   }
 
   async acceptCall(callId: number): Promise<unknown> {
-    return apiService.acceptCall(callId);
+    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept' });
+    const res = await apiService.acceptCall(callId);
+    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept OK' });
+    return res;
   }
 
   async rejectCall(callId: number): Promise<unknown> {
+    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/reject' });
     return apiService.rejectCall(callId);
   }
 
   async joinCall(callId: number): Promise<CallTokenResponse> {
+    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join' });
     const response = await apiService.joinCall(callId);
     if (!isValidTokenResponse(response)) {
       throw new Error('Server returned an incomplete LiveKit join token response.');
     }
+    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join OK' });
     return response;
   }
 
@@ -233,14 +250,17 @@ class CallApiService {
   }
 
   async leaveCall(callId: number): Promise<unknown> {
+    logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/leave' });
     return apiService.leaveCall(callId);
   }
 
   async endCall(callId: number): Promise<unknown> {
+    logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/end' });
     return apiService.endCall(callId);
   }
 
   async markMissed(callId: number): Promise<unknown> {
+    logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/missed' });
     return apiService.markCallMissed(callId);
   }
 

@@ -1,3 +1,4 @@
+import { isAcceptedOrConnectedSession } from './callLifecycleController';
 import type {
   CallHistoryEntry,
   CallParticipantInfo,
@@ -57,13 +58,25 @@ export function applyCallAcceptedEvent(
       )
     : activeCall.participants;
 
+  const alreadyConnected =
+    activeCall.isTransportConnected ||
+    activeCall.status === 'connected' ||
+    Boolean(activeCall.connectedAt);
+
   return {
     ...activeCall,
+    isAccepted: true,
     participants,
-    status: activeCall.isTransportConnected ? 'connected' : 'connecting',
-    statusMessage: activeCall.isTransportConnected
+    status: alreadyConnected
+      ? 'connected'
+      : activeCall.status === 'reconnecting'
+        ? 'reconnecting'
+        : 'connecting',
+    statusMessage: alreadyConnected
       ? undefined
-      : 'Call accepted. Connecting media tracks...',
+      : activeCall.status === 'reconnecting'
+        ? activeCall.statusMessage
+        : 'Call accepted. Connecting media tracks...',
   };
 }
 
@@ -140,6 +153,15 @@ export function applyCallRejectedEvent(
         isTransportConnected: false,
       },
       scheduleAutoClose: true,
+    };
+  }
+
+  // One-to-one rejection: never let a delayed/stale reject terminate an accepted or connected call
+  if (isAcceptedOrConnectedSession(activeCall)) {
+    return {
+      dismissIncoming,
+      updateActiveCall: activeCall,
+      scheduleAutoClose: false,
     };
   }
 
@@ -252,8 +274,8 @@ export function applyCallMissedEvent(
         )
       : activeCall.participants;
 
-  // Never terminate an already connected call when a pending group invitee misses
-  if (activeCall.isTransportConnected || activeCall.status === 'connected') {
+  // Never terminate an already accepted, connecting (after accept), connected, or reconnecting call
+  if (isAcceptedOrConnectedSession(activeCall)) {
     return {
       dismissIncoming,
       updateActiveCall: {
@@ -318,7 +340,7 @@ export function reconcileRingingWithHistory(
   if (
     activeCall?.backendCallId &&
     activeCall.status === 'ringing' &&
-    !activeCall.isTransportConnected
+    !isAcceptedOrConnectedSession(activeCall)
   ) {
     const match = historyEntries.find(
       (entry) => entry.backendCallId === activeCall.backendCallId,

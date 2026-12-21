@@ -43,8 +43,9 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
 
   useEffect(() => {
     const el = videoRef.current;
-    if (el) {
-      el.srcObject = stream || null;
+    const nextStream = stream || null;
+    if (el && el.srcObject !== nextStream) {
+      el.srcObject = nextStream;
     }
   }, [stream]);
 
