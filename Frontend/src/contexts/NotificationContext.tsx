@@ -499,46 +499,46 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const userId = user?.id;
 
   useEffect(() => {
-        if (!userId) {
-          setNotifications([]);
-          return;
-        }
+    if (!userId) {
+      setNotifications([]);
+      return;
+    }
 
-        const stored = localStorage.getItem(`notifications_${userId}`);
-        if (stored) {
-          try {
-            const parsed: Notification[] = JSON.parse(stored);
-            const normalized = Array.isArray(parsed)
-              ? parsed.map((n) =>
-                isExpenseNotificationLike(n)
-                  ? { ...n, type: 'expenses' as const }
-                  : isWFHNotificationLike(n)
-                    ? { ...n, type: 'wfh' as const }
-                    : n
-              )
-              : [];
-            setNotifications(normalized);
-          } catch (error) {
-            console.error('Failed to parse stored notifications', error);
-            localStorage.removeItem(`notifications_${userId}`);
-            setNotifications([]);
-          }
-        } else {
-          setNotifications([]);
-        }
-      }, [userId]);
+    const stored = localStorage.getItem(`notifications_${userId}`);
+    if (stored) {
+      try {
+        const parsed: Notification[] = JSON.parse(stored);
+        const normalized = Array.isArray(parsed)
+          ? parsed.map((n) =>
+            isExpenseNotificationLike(n)
+              ? { ...n, type: 'expenses' as const }
+              : isWFHNotificationLike(n)
+                ? { ...n, type: 'wfh' as const }
+                : n
+          )
+          : [];
+        setNotifications(normalized);
+      } catch (error) {
+        console.error('Failed to parse stored notifications', error);
+        localStorage.removeItem(`notifications_${userId}`);
+        setNotifications([]);
+      }
+    } else {
+      setNotifications([]);
+    }
+  }, [userId]);
 
-useEffect(() => {
-  if (!user) return;
-  const localNotifications = notifications.filter((notification) => !notification.backendId);
-  if (localNotifications.length > 0) {
-    localStorage.setItem(`notifications_${user.id}`, JSON.stringify(localNotifications));
-  } else {
-    localStorage.removeItem(`notifications_${user.id}`);
-  }
-}, [notifications, user]);
+  useEffect(() => {
+    if (!user) return;
+    const localNotifications = notifications.filter((notification) => !notification.backendId);
+    if (localNotifications.length > 0) {
+      localStorage.setItem(`notifications_${user.id}`, JSON.stringify(localNotifications));
+    } else {
+      localStorage.removeItem(`notifications_${user.id}`);
+    }
+  }, [notifications, user]);
 
-// Sound is handled by the notificationSound utility imported above
+  // Sound is handled by the notificationSound utility imported above
 
   const mapBackendTaskNotification = useCallback((notification: BackendTaskNotification, userRole?: string, _currentUserId?: string): Notification | null => {
     const notificationUserId = String(notification.user_id);
@@ -547,25 +547,25 @@ useEffect(() => {
     let toValue: unknown;
     let noteValue: unknown;
 
-        if (typeof passDetails === 'string') {
-          try {
-            const parsed = JSON.parse(passDetails) as Record<string, unknown>;
-            fromValue = parsed.from;
-            toValue = parsed.to;
-            noteValue = parsed.note;
-          } catch {
-            // ignore
-          }
-        } else if (passDetails) {
-          fromValue = passDetails.from;
-          toValue = passDetails.to;
-          noteValue = passDetails.note;
-        }
+    if (typeof passDetails === 'string') {
+      try {
+        const parsed = JSON.parse(passDetails) as Record<string, unknown>;
+        fromValue = parsed.from;
+        toValue = parsed.to;
+        noteValue = parsed.note;
+      } catch {
+        // ignore
+      }
+    } else if (passDetails) {
+      fromValue = passDetails.from;
+      toValue = passDetails.to;
+      noteValue = passDetails.note;
+    }
 
-        if (fromValue !== undefined && toValue !== undefined &&
-          String(fromValue) === notificationUserId && String(toValue) === notificationUserId) {
-          return null;
-        }
+    if (fromValue !== undefined && toValue !== undefined &&
+      String(fromValue) === notificationUserId && String(toValue) === notificationUserId) {
+      return null;
+    }
 
     return {
       id: `backend-task-${notification.notification_id}`,
@@ -589,733 +589,733 @@ useEffect(() => {
     };
   }, []);
 
-        const mapBackendLeaveNotification = useCallback((notification: RawLeaveNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          if (!notification) return null;
-          const normRole = (userRole || '').toLowerCase();
-          const isApprover = normRole === 'admin' || normRole === 'superadmin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead' || normRole.includes('admin') || normRole.includes('hr') || normRole.includes('manager') || normRole.includes('lead');
-          const notificationUserId = String(notification.user_id ?? '');
+  const mapBackendLeaveNotification = useCallback((notification: RawLeaveNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    if (!notification) return null;
+    const normRole = (userRole || '').toLowerCase();
+    const isApprover = normRole === 'admin' || normRole === 'superadmin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead' || normRole.includes('admin') || normRole.includes('hr') || normRole.includes('manager') || normRole.includes('lead');
+    const notificationUserId = String(notification.user_id ?? '');
 
-          // Note: Do not drop notifications returned by the user's scoped API endpoint,
-          // especially for Admin/HR/Manager approvers where notification.user_id may refer to the requester.
-          if (!isApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
-            return null;
-          }
+    // Note: Do not drop notifications returned by the user's scoped API endpoint,
+    // especially for Admin/HR/Manager approvers where notification.user_id may refer to the requester.
+    if (!isApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
+      return null;
+    }
 
-          const id = notification.notification_id ?? notification.id ?? Math.floor(Math.random() * 1000000);
-          const leaveId = notification.leave_id ?? notification.leaveId;
-          const isRead = Boolean(notification.is_read ?? notification.read ?? false);
+    const id = notification.notification_id ?? notification.id ?? Math.floor(Math.random() * 1000000);
+    const leaveId = notification.leave_id ?? notification.leaveId;
+    const isRead = Boolean(notification.is_read ?? notification.read ?? false);
 
-          return {
-            id: `backend-leave-${id}`,
-            backendId: typeof id === 'number' ? id : parseInt(String(id), 10) || undefined,
-            userId: notificationUserId || (currentUserId || ''),
-            title: notification.title || 'Leave Request',
-            message: notification.message || '',
-            type: 'leave',
-            read: isRead,
-            createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, notification.timestamp),
-            actionUrl: normRole ? `${getRoleBasePath(normRole)}/leaves` : '/leaves',
-            metadata: {
-              leaveId: leaveId ? String(leaveId) : undefined,
-            },
-          };
-        }, []);
+    return {
+      id: `backend-leave-${id}`,
+      backendId: typeof id === 'number' ? id : parseInt(String(id), 10) || undefined,
+      userId: notificationUserId || (currentUserId || ''),
+      title: notification.title || 'Leave Request',
+      message: notification.message || '',
+      type: 'leave',
+      read: isRead,
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, notification.timestamp),
+      actionUrl: normRole ? `${getRoleBasePath(normRole)}/leaves` : '/leaves',
+      metadata: {
+        leaveId: leaveId ? String(leaveId) : undefined,
+      },
+    };
+  }, []);
 
-        const mapBackendShiftNotification = useCallback((notification: BackendShiftNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+  const mapBackendShiftNotification = useCallback((notification: BackendShiftNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
 
-          const teamRoute = (userRole === 'team_lead') ? '/team_lead/team' : '/employee/team';
+    const teamRoute = (userRole === 'team_lead') ? '/team_lead/team' : '/employee/team';
 
-          return {
-            id: `backend-shift-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'shift',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: teamRoute,
-            metadata: {
-              shiftAssignmentId: String(notification.shift_assignment_id),
-            },
-          };
-        }, []);
+    return {
+      id: `backend-shift-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'shift',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl: teamRoute,
+      metadata: {
+        shiftAssignmentId: String(notification.shift_assignment_id),
+      },
+    };
+  }, []);
 
-        const mapBackendWFHNotification = useCallback((notification: RawWFHNotification, userRole?: string, currentUserId?: string, wfhMetaById?: Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>): Notification | null => {
-          if (!notification) return null;
-          const normRole = normalizeWfhRole(userRole);
-          const isApprover = normRole === 'admin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead';
-          const notificationUserId = String(notification.user_id ?? '');
+  const mapBackendWFHNotification = useCallback((notification: RawWFHNotification, userRole?: string, currentUserId?: string, wfhMetaById?: Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>): Notification | null => {
+    if (!notification) return null;
+    const normRole = normalizeWfhRole(userRole);
+    const isApprover = normRole === 'admin' || normRole === 'hr' || normRole === 'manager' || normRole === 'team_lead';
+    const notificationUserId = String(notification.user_id ?? '');
 
-          if (!isApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
-            return null;
-          }
+    if (!isApprover && currentUserId && notification.user_id && notificationUserId !== currentUserId) {
+      return null;
+    }
 
-          const id = notification.notification_id ?? notification.id ?? Math.floor(Math.random() * 1000000);
-          const rawWfhId = notification.wfh_id ?? notification.wfhId ?? notification.wfh_request_id ?? notification.request_id;
-          const wfhId = rawWfhId !== undefined && rawWfhId !== null ? String(rawWfhId) : undefined;
-          const isRead = Boolean(notification.is_read ?? notification.read ?? false);
-          const matchedMeta = wfhId ? wfhMetaById?.get(wfhId) : undefined;
+    const id = notification.notification_id ?? notification.id ?? Math.floor(Math.random() * 1000000);
+    const rawWfhId = notification.wfh_id ?? notification.wfhId ?? notification.wfh_request_id ?? notification.request_id;
+    const wfhId = rawWfhId !== undefined && rawWfhId !== null ? String(rawWfhId) : undefined;
+    const isRead = Boolean(notification.is_read ?? notification.read ?? false);
+    const matchedMeta = wfhId ? wfhMetaById?.get(wfhId) : undefined;
 
-          const rawRequesterId = notification.requester_id ?? notification.requesterId ?? notification.sender_id ?? notification.employee_id ?? matchedMeta?.requesterId;
-          const requesterId = rawRequesterId !== undefined && rawRequesterId !== null ? String(rawRequesterId) : undefined;
-          const requesterRole = notification.requester_role ?? notification.requesterRole ?? notification.sender_role ?? notification.role ?? matchedMeta?.requesterRole;
-          const requesterName = notification.requester_name ?? notification.requesterName ?? notification.employee_name ?? notification.user_name ?? matchedMeta?.requesterName;
+    const rawRequesterId = notification.requester_id ?? notification.requesterId ?? notification.sender_id ?? notification.employee_id ?? matchedMeta?.requesterId;
+    const requesterId = rawRequesterId !== undefined && rawRequesterId !== null ? String(rawRequesterId) : undefined;
+    const requesterRole = notification.requester_role ?? notification.requesterRole ?? notification.sender_role ?? notification.role ?? matchedMeta?.requesterRole;
+    const requesterName = notification.requester_name ?? notification.requesterName ?? notification.employee_name ?? notification.user_name ?? matchedMeta?.requesterName;
 
-          const notifTypeLower = String(notification.notification_type || '').toLowerCase();
-          const titleLower = String(notification.title || '').toLowerCase();
-          const isDecisionForSelf =
-            (notifTypeLower.includes('approv') || notifTypeLower.includes('reject') || titleLower.includes('approved') || titleLower.includes('rejected')) &&
-            (!requesterId || requesterId === currentUserId || notificationUserId === currentUserId);
+    const notifTypeLower = String(notification.notification_type || '').toLowerCase();
+    const titleLower = String(notification.title || '').toLowerCase();
+    const isDecisionForSelf =
+      (notifTypeLower.includes('approv') || notifTypeLower.includes('reject') || titleLower.includes('approved') || titleLower.includes('rejected')) &&
+      (!requesterId || requesterId === currentUserId || notificationUserId === currentUserId);
 
-          if (isApprover && !isDecisionForSelf) {
-            if (requesterId && currentUserId && requesterId === currentUserId) {
-              return null;
+    if (isApprover && !isDecisionForSelf) {
+      if (requesterId && currentUserId && requesterId === currentUserId) {
+        return null;
+      }
+      if (requesterRole && !canRoleReceiveWFHRequestNotification(normRole, requesterRole)) {
+        return null;
+      }
+    }
+
+    return {
+      id: `backend-wfh-${id}`,
+      backendId: typeof id === 'number' ? id : parseInt(String(id), 10) || undefined,
+      userId: notificationUserId || (currentUserId || ''),
+      title: notification.title || 'Work From Home Request',
+      message: notification.message || '',
+      type: 'wfh',
+      read: isRead,
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
+      actionUrl: getAttendanceNavigationUrl(normRole, 'wfh_requests', wfhId ? { wfhId } : undefined),
+      metadata: {
+        wfhId,
+        requesterId,
+        requesterName,
+      },
+    };
+  }, []);
+
+  const mapBackendMeetingNotification = useCallback((notification: BackendMeetingNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    return {
+      id: `backend-meeting-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'meeting',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl: '/meetings',
+      metadata: {
+        meetingId: String(notification.meeting_id),
+      },
+    };
+  }, []);
+
+  const mapBackendSalaryNotification = useCallback((notification: BackendSalaryNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    return {
+      id: `backend-salary-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'salary',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl: '/salary',
+    };
+  }, []);
+
+  const mapBackendProjectNotification = useCallback((notification: BackendProjectNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    return {
+      id: `backend-project-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'project',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl: userRole ? `${getRoleBasePath(userRole)}/projects` : '/projects',
+    };
+  }, []);
+
+  const mapBackendChatNotification = useCallback((notification: BackendChatNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    const chatId = notification.chat_id ? String(notification.chat_id) : '';
+    const senderId = notification.sender_id ? String(notification.sender_id) : undefined;
+    if (senderId && currentUserId && senderId === currentUserId) return null;
+    const { url: actionUrl } = getChatNavigationUrl(userRole, chatId, senderId);
+
+    return {
+      id: `backend-chat-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'chat',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl,
+      metadata: {
+        chatId: chatId,
+        msgId: notification.msg_id ? String(notification.msg_id) : undefined,
+        senderId: senderId,
+      },
+    };
+  }, []);
+
+  const mapBackendAttendanceNotification = useCallback((notification: BackendAttendanceNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    const actionUrl = userRole ? `${getRoleBasePath(userRole)}/attendance` : '/attendance';
+
+    return {
+      id: `backend-attendance-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'attendance',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl,
+      metadata: {},
+    };
+  }, []);
+
+  const mapBackendHiringNotification = useCallback((notification: BackendHiringNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    const notificationUserId = String(notification.user_id);
+    if (currentUserId && notificationUserId !== currentUserId) return null;
+
+    const actionUrl = userRole ? `${getRoleBasePath(userRole)}/hiring` : '/hiring';
+
+    return {
+      id: `backend-hiring-${notification.notification_id}`,
+      backendId: notification.notification_id,
+      userId: notificationUserId,
+      title: notification.title,
+      message: notification.message,
+      type: 'hiring',
+      read: notification.is_read,
+      createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+      actionUrl,
+      metadata: {},
+    };
+  }, []);
+
+  const mapBackendExpenseNotification = useCallback((notification: BackendExpenseNotification, userRole?: string, currentUserId?: string): Notification | null => {
+    if (!notification) return null;
+    const normRole = normalizeRole(userRole);
+    const isApprover = canApproveOrRejectExpense(normRole);
+
+    const explicitRecipientRaw = notification.recipient_id ?? notification.target_user_id ?? notification.receiver_id;
+    const explicitRecipientId = explicitRecipientRaw !== undefined && explicitRecipientRaw !== null ? String(explicitRecipientRaw) : '';
+    const notificationUserId = String(notification.user_id ?? '');
+    const requesterRaw = notification.requester_id ?? notification.employee_id;
+    const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : '';
+
+    // If backend specifies an explicit target recipient, respect it cleanly.
+    if (explicitRecipientId && currentUserId && explicitRecipientId !== currentUserId) {
+      return null;
+    }
+
+    // For non-approvers, allow notifications where user_id OR requester_id belongs to the logged-in user
+    // (backend may set user_id to the approver/actor on approval/rejection/payment notifications).
+    if (!isApprover && !explicitRecipientId && currentUserId) {
+      const matchesUser = notificationUserId === currentUserId || (requesterIdStr !== '' && requesterIdStr === currentUserId);
+      if (notificationUserId && !matchesUser) {
+        return null;
+      }
+    }
+
+    const rawId = notification.notification_id ?? notification.id;
+    const backendId = typeof rawId === 'number' ? rawId : parseInt(String(rawId ?? ''), 10) || undefined;
+    const expenseId = notification.expense_id ?? notification.expenseId;
+    const isRead = Boolean(notification.is_read ?? notification.read ?? false);
+    const notifType = String(notification.notification_type || notification.status || '').toLowerCase();
+    const titleLower = String(notification.title || '').toLowerCase();
+    const messageLower = String(notification.message || '').toLowerCase();
+
+    const looksLikePendingSubmission =
+      notifType.includes('submit') ||
+      notifType.includes('created') ||
+      notifType.includes('pending') ||
+      titleLower.includes('submitted') ||
+      titleLower.includes('new expense') ||
+      messageLower.includes('submitted an expense');
+
+    // Do not show a "submitted for approval" prompt back to the requester themselves,
+    // and do not show HR/Admin expense submission prompts to HR (those go directly to Admin).
+    const notifRequesterRoleRaw = notification.requester_role ?? notification.role;
+    const notifRequesterRole = notifRequesterRoleRaw ? normalizeRole(String(notifRequesterRoleRaw)) : '';
+    if (looksLikePendingSubmission) {
+      if (currentUserId && requesterIdStr && requesterIdStr === currentUserId) {
+        return null;
+      }
+      if (normRole === 'hr' && (notifRequesterRole === 'hr' || notifRequesterRole === 'admin')) {
+        return null;
+      }
+    }
+
+    const isPendingSubmission = isApprover && looksLikePendingSubmission;
+    const fallbackIdToken = `${expenseId ?? 'exp'}-${notifType || 'info'}-${notification.created_at || notification.createdAt || ''}`;
+    const stableId = rawId !== undefined && rawId !== null ? String(rawId) : fallbackIdToken;
+
+    const actionUrl = getExpenseNavigationUrl(
+      normRole,
+      expenseId,
+      isPendingSubmission ? { tab: 'approval' } : undefined
+    );
+
+    return {
+      id: `backend-expense-${stableId}`,
+      backendId,
+      userId: explicitRecipientId || notificationUserId || (currentUserId || ''),
+      title: notification.title || 'Expense Notification',
+      message: notification.message || '',
+      type: 'expenses',
+      read: isRead,
+      createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
+      actionUrl,
+      metadata: {
+        expenseId: expenseId !== undefined && expenseId !== null ? String(expenseId) : undefined,
+        requesterId: requesterIdStr || undefined,
+      },
+    };
+  }, []);
+
+  const stopPolling = useCallback(() => {
+    if (pollIntervalRef.current) {
+      window.clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    if (pollIdleTimeoutRef.current) {
+      window.clearTimeout(pollIdleTimeoutRef.current);
+      pollIdleTimeoutRef.current = null;
+    }
+    if (retryTimeoutRef.current) {
+      window.clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+  }, []);
+
+  const fetchBackendNotifications = useCallback(async (isManualRefresh = false) => {
+    if (!user) return;
+    if (!areNotificationsEnabled()) return;
+
+    if (isFetchingRef.current) return;
+    const now = Date.now();
+    if (!isManualRefresh && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
+
+    const fetchStartMutationSeq = readMutationCounterRef.current;
+    isFetchingRef.current = true;
+    lastFetchRef.current = now;
+
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    abortControllerRef.current = new AbortController();
+
+    if (isManualRefresh) setIsLoading(true);
+    setError(null);
+
+    try {
+      const unwrap = <T,>(result: PromiseSettledResult<unknown>): T[] => {
+        if (result.status === 'fulfilled' && result.value) {
+          const val = result.value;
+          if (Array.isArray(val)) return val as T[];
+          if (typeof val === 'object' && val !== null) {
+            const obj = val as Record<string, unknown>;
+            if (Array.isArray(obj.notifications)) return obj.notifications as T[];
+            if (Array.isArray(obj.data)) return obj.data as T[];
+            if (Array.isArray(obj.results)) return obj.results as T[];
+            if (Array.isArray(obj.items)) return obj.items as T[];
+            for (const key of Object.keys(obj)) {
+              const candidate = obj[key];
+              if (Array.isArray(candidate)) return candidate as T[];
             }
-            if (requesterRole && !canRoleReceiveWFHRequestNotification(normRole, requesterRole)) {
-              return null;
+          }
+        }
+        return [];
+      };
+
+      const allFetchedTasks: BackendTaskNotification[] = [];
+      const allFetchedLeaves: BackendLeaveNotification[] = [];
+      const allFetchedShifts: BackendShiftNotification[] = [];
+      const allFetchedWFH: BackendWFHNotification[] = [];
+      const allFetchedMeetings: BackendMeetingNotification[] = [];
+      const allFetchedSalary: BackendSalaryNotification[] = [];
+      const allFetchedProjects: BackendProjectNotification[] = [];
+      const allFetchedChats: BackendChatNotification[] = [];
+      const allFetchedAttendance: BackendAttendanceNotification[] = [];
+      const allFetchedHiring: BackendHiringNotification[] = [];
+      const allFetchedExpenses: BackendExpenseNotification[] = [];
+
+      const currentUserId = String(user.id);
+      const userRole = (user.role || '').toLowerCase();
+      const normUserRole = normalizeWfhRole(userRole);
+      const isAdminUser = normUserRole === 'admin';
+
+      // ✅ FIX: Do NOT pass slug to apiService methods.
+      // apiService.request() already auto-injects company_slug from localStorage.
+      // Passing slug explicitly caused DOUBLE-SLUG in URL:
+      //   e.g. baseURL/pvg-pvt-ltd/pvg-pvt-ltd/tasks/notifications → 404 / empty
+      // We call with no arguments so the API client injects the slug exactly once.
+      const basePromises: Promise<unknown>[] = [
+        apiService.getTaskNotifications(),
+        apiService.getLeaveNotifications(),
+        apiService.getShiftNotifications(),
+        apiService.getWFHNotifications(),
+        apiService.getMeetingNotifications(),
+        apiService.getSalaryNotifications(),
+        apiService.getProjectNotifications(),
+        apiService.getChatNotifications(),
+        apiService.getAttendanceNotifications(),
+        apiService.getHiringNotifications(),
+        apiService.getExpenseNotifications(),
+        expensesService.getExpenses({ limit: 100 }),
+      ];
+
+      if (isAdminUser) {
+        basePromises.push(apiService.getAllWFHRequests());
+        basePromises.push(apiService.getEmployees());
+      }
+
+      const results = await Promise.allSettled(basePromises);
+
+      // Unpack every fulfilled result independently so a 403 on shifts or salary never blocks leaves or WFH!
+      if (results[0].status === 'fulfilled') allFetchedTasks.push(...unwrap<BackendTaskNotification>(results[0]));
+      if (results[1].status === 'fulfilled') allFetchedLeaves.push(...unwrap<BackendLeaveNotification>(results[1]));
+      if (results[2].status === 'fulfilled') allFetchedShifts.push(...unwrap<BackendShiftNotification>(results[2]));
+      if (results[3].status === 'fulfilled') allFetchedWFH.push(...unwrap<BackendWFHNotification>(results[3]));
+      if (results[4].status === 'fulfilled') allFetchedMeetings.push(...unwrap<BackendMeetingNotification>(results[4]));
+      if (results[5].status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(results[5]));
+      if (results[6].status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(results[6]));
+      if (results[7].status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(results[7]));
+      if (results[8].status === 'fulfilled') {
+        const rawAttendance = unwrap<RawNotificationRecord>(results[8]);
+        rawAttendance.forEach((item) => {
+          if (isWFHNotificationLike(item)) {
+            allFetchedWFH.push(item as unknown as BackendWFHNotification);
+          } else {
+            allFetchedAttendance.push(item as unknown as BackendAttendanceNotification);
+          }
+        });
+      }
+      if (results[9].status === 'fulfilled') allFetchedHiring.push(...unwrap<BackendHiringNotification>(results[9]));
+      if (results[10].status === 'fulfilled') allFetchedExpenses.push(...unwrap<BackendExpenseNotification>(results[10]));
+
+      // Only stop polling if all core notification endpoints failed with 401 (session is expired)
+      const allRejected401 = results.slice(0, 11).every(r => r.status === 'rejected' && r.reason?.status === 401);
+      if (allRejected401) {
+        stopPolling();
+        return;
+      }
+
+      const wfhMetaById = new Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>();
+      const adminWfhRequests = isAdminUser && results[12] ? unwrap<RawWFHRequestRecord>(results[12]) : [];
+      const adminEmployees = isAdminUser && results[13] ? unwrap<RawEmployeeRecord>(results[13]) : [];
+
+      if (isAdminUser) {
+        const userRoleMap: Record<string, string> = {};
+        const userNameMap: Record<string, string> = {};
+        adminEmployees.forEach((emp: RawEmployeeRecord) => {
+          const uId = String(emp.user_id || emp.userId || emp.id || '');
+          if (uId) {
+            if (emp.role) userRoleMap[uId] = emp.role;
+            if (emp.name || emp.first_name || emp.last_name) {
+              userNameMap[uId] = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
             }
           }
+        });
 
-          return {
-            id: `backend-wfh-${id}`,
-            backendId: typeof id === 'number' ? id : parseInt(String(id), 10) || undefined,
-            userId: notificationUserId || (currentUserId || ''),
-            title: notification.title || 'Work From Home Request',
-            message: notification.message || '',
+        adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
+          const wfhId = req.wfh_id ?? req.id;
+          if (wfhId === undefined || wfhId === null) return;
+          const requesterId = req.user_id ?? req.userId;
+          const uIdStr = requesterId !== undefined && requesterId !== null ? String(requesterId) : '';
+          const requesterRole = (uIdStr && userRoleMap[uIdStr]) || req.role || req.user_role || req.requester_role || '';
+          const requesterName = req.employee_name || req.user_name || req.name || (uIdStr ? userNameMap[uIdStr] : '') || 'Employee';
+          wfhMetaById.set(String(wfhId), {
+            requesterId: uIdStr || undefined,
+            requesterRole: requesterRole || undefined,
+            requesterName,
+          });
+        });
+      }
+
+      const mappedBackendWfh = allFetchedWFH
+        .map(n => mapBackendWFHNotification(n, userRole, currentUserId, wfhMetaById))
+        .filter((n): n is Notification => n !== null);
+
+      const supplementedAdminWfh: Notification[] = [];
+      if (isAdminUser && adminWfhRequests.length > 0) {
+        const coveredWfhIds = new Set(
+          mappedBackendWfh
+            .map(n => n.metadata?.wfhId)
+            .filter((id): id is string => Boolean(id))
+        );
+        const readWfhRequestIds = getStoredReadWfhRequestIds(currentUserId);
+
+        adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
+          const wfhId = req.wfh_id ?? req.id;
+          if (wfhId === undefined || wfhId === null) return;
+          const wfhIdStr = String(wfhId);
+          if (coveredWfhIds.has(wfhIdStr)) return;
+
+          const statusLower = String(req.status || 'pending').toLowerCase();
+          if (statusLower !== 'pending') return;
+
+          const meta = wfhMetaById.get(wfhIdStr);
+          const requesterId = meta?.requesterId || (req.user_id ? String(req.user_id) : undefined);
+          if (requesterId && requesterId === currentUserId) return;
+
+          const requesterRole = meta?.requesterRole || req.role || req.user_role || req.requester_role;
+          if (!canRoleReceiveWFHRequestNotification('admin', requesterRole)) return;
+
+          const requesterName = meta?.requesterName || req.employee_name || req.user_name || req.name || 'Employee';
+          const roleLabel = formatWfhRoleLabel(requesterRole);
+          const wfhTypeLabel = String(req.wfh_type || 'Full Day').toLowerCase().includes('half') ? 'Half Day' : 'Full Day';
+          const dateRange = req.start_date && req.end_date && req.start_date !== req.end_date
+            ? `${req.start_date} to ${req.end_date}`
+            : (req.start_date || req.end_date || '');
+          const notifId = `wfh-request-${wfhIdStr}`;
+
+          supplementedAdminWfh.push({
+            id: notifId,
+            userId: requesterId || currentUserId,
+            title: 'New WFH Request',
+            message: `${requesterName} (${roleLabel}) submitted a ${wfhTypeLabel} WFH request${dateRange ? ` for ${dateRange}` : ''}.`,
             type: 'wfh',
-            read: isRead,
-            createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
-            actionUrl: getAttendanceNavigationUrl(normRole, 'wfh_requests', wfhId ? { wfhId } : undefined),
+            read: readWfhRequestIds.has(notifId),
+            createdAt: resolveNotificationTimestamp(req.created_at, (req as any).createdAt, req.updated_at),
+            actionUrl: getAttendanceNavigationUrl('admin', 'wfh_requests', { wfhId: wfhIdStr }),
             metadata: {
-              wfhId,
+              wfhId: wfhIdStr,
               requesterId,
               requesterName,
             },
-          };
-        }, []);
+          });
+        });
+      }
 
-        const mapBackendMeetingNotification = useCallback((notification: BackendMeetingNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+      const mappedBackendExpenses = allFetchedExpenses
+        .map(n => mapBackendExpenseNotification(n, userRole, currentUserId))
+        .filter((n): n is Notification => n !== null);
 
-          return {
-            id: `backend-meeting-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'meeting',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: '/meetings',
-            metadata: {
-              meetingId: String(notification.meeting_id),
-            },
-          };
-        }, []);
-
-        const mapBackendSalaryNotification = useCallback((notification: BackendSalaryNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
-
-          return {
-            id: `backend-salary-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'salary',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: '/salary',
-          };
-        }, []);
-
-        const mapBackendProjectNotification = useCallback((notification: BackendProjectNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
-
-          return {
-            id: `backend-project-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'project',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: userRole ? `${getRoleBasePath(userRole)}/projects` : '/projects',
-          };
-        }, []);
-
-        const mapBackendChatNotification = useCallback((notification: BackendChatNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
-
-          const chatId = notification.chat_id ? String(notification.chat_id) : '';
-          const senderId = notification.sender_id ? String(notification.sender_id) : undefined;
-          if (senderId && currentUserId && senderId === currentUserId) return null;
-          const { url: actionUrl } = getChatNavigationUrl(userRole, chatId, senderId);
-
-          return {
-            id: `backend-chat-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'chat',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl,
-            metadata: {
-              chatId: chatId,
-              msgId: notification.msg_id ? String(notification.msg_id) : undefined,
-              senderId: senderId,
-            },
-          };
-        }, []);
-
-        const mapBackendAttendanceNotification = useCallback((notification: BackendAttendanceNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
-
-          const actionUrl = userRole ? `${getRoleBasePath(userRole)}/attendance` : '/attendance';
-
-          return {
-            id: `backend-attendance-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'attendance',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl,
-            metadata: {},
-          };
-        }, []);
-
-        const mapBackendHiringNotification = useCallback((notification: BackendHiringNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
-
-          const actionUrl = userRole ? `${getRoleBasePath(userRole)}/hiring` : '/hiring';
-
-          return {
-            id: `backend-hiring-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
-            type: 'hiring',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl,
-            metadata: {},
-          };
-        }, []);
-
-        const mapBackendExpenseNotification = useCallback((notification: BackendExpenseNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          if (!notification) return null;
-          const normRole = normalizeRole(userRole);
-          const isApprover = canApproveOrRejectExpense(normRole);
-
-          const explicitRecipientRaw = notification.recipient_id ?? notification.target_user_id ?? notification.receiver_id;
-          const explicitRecipientId = explicitRecipientRaw !== undefined && explicitRecipientRaw !== null ? String(explicitRecipientRaw) : '';
-          const notificationUserId = String(notification.user_id ?? '');
-          const requesterRaw = notification.requester_id ?? notification.employee_id;
-          const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : '';
-
-          // If backend specifies an explicit target recipient, respect it cleanly.
-          if (explicitRecipientId && currentUserId && explicitRecipientId !== currentUserId) {
-            return null;
-          }
-
-          // For non-approvers, allow notifications where user_id OR requester_id belongs to the logged-in user
-          // (backend may set user_id to the approver/actor on approval/rejection/payment notifications).
-          if (!isApprover && !explicitRecipientId && currentUserId) {
-            const matchesUser = notificationUserId === currentUserId || (requesterIdStr !== '' && requesterIdStr === currentUserId);
-            if (notificationUserId && !matchesUser) {
-              return null;
+      // Supplement Expense notifications from GET /{company_slug}/expenses/ (and company-scoped cache if restricted)
+      // so all Staffly profiles (Admin, HR, Manager, Team Lead, Employee) reliably see expense notifications.
+      const supplementedExpenseNotifications: Notification[] = [];
+      const expenseApiResult = results[11]?.status === 'fulfilled' ? (results[11].value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined) : undefined;
+      let candidateExpenses: CachedOrApiExpense[] = [];
+      if (expenseApiResult && !expenseApiResult.restricted && Array.isArray(expenseApiResult.expenses)) {
+        candidateExpenses = expenseApiResult.expenses;
+      } else {
+        try {
+          const activeSlug = localStorage.getItem('company_slug');
+          const cachedRaw = localStorage.getItem('staffly_expenses_data');
+          if (cachedRaw) {
+            const parsed: unknown = JSON.parse(cachedRaw);
+            if (Array.isArray(parsed)) {
+              candidateExpenses = (parsed as CachedOrApiExpense[]).filter(
+                (item) => !item?.companySlug || !activeSlug || item.companySlug === activeSlug,
+              );
             }
           }
+        } catch {
+          candidateExpenses = [];
+        }
+      }
 
-          const rawId = notification.notification_id ?? notification.id;
-          const backendId = typeof rawId === 'number' ? rawId : parseInt(String(rawId ?? ''), 10) || undefined;
-          const expenseId = notification.expense_id ?? notification.expenseId;
-          const isRead = Boolean(notification.is_read ?? notification.read ?? false);
-          const notifType = String(notification.notification_type || notification.status || '').toLowerCase();
-          const titleLower = String(notification.title || '').toLowerCase();
-          const messageLower = String(notification.message || '').toLowerCase();
+      if (candidateExpenses.length > 0) {
+        const coveredExpenseStates = new Set<string>();
+        const coveredExpenseIds = new Set<string>();
+        mappedBackendExpenses.forEach((n) => {
+          const expId = n.metadata?.expenseId;
+          if (!expId) return;
+          coveredExpenseIds.add(expId);
+          const text = `${n.title} ${n.message}`.toLowerCase();
+          if (text.includes('paid')) coveredExpenseStates.add(`${expId}:paid`);
+          else if (text.includes('approv')) coveredExpenseStates.add(`${expId}:approved`);
+          else if (text.includes('reject')) coveredExpenseStates.add(`${expId}:rejected`);
+          else if (text.includes('submit') || text.includes('new expense') || text.includes('pending')) coveredExpenseStates.add(`${expId}:pending`);
+        });
 
-          const looksLikePendingSubmission =
-            notifType.includes('submit') ||
-            notifType.includes('created') ||
-            notifType.includes('pending') ||
-            titleLower.includes('submitted') ||
-            titleLower.includes('new expense') ||
-            messageLower.includes('submitted an expense');
+        const employeeNameById = new Map<string, string>();
+        adminEmployees.forEach((emp: RawEmployeeRecord) => {
+          const uId = String(emp.user_id || emp.userId || emp.id || '');
+          const name = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
+          if (uId && name) employeeNameById.set(uId, name);
+        });
 
-          // Do not show a "submitted for approval" prompt back to the requester themselves,
-          // and do not show HR/Admin expense submission prompts to HR (those go directly to Admin).
-          const notifRequesterRoleRaw = notification.requester_role ?? notification.role;
-          const notifRequesterRole = notifRequesterRoleRaw ? normalizeRole(String(notifRequesterRoleRaw)) : '';
-          if (looksLikePendingSubmission) {
-            if (currentUserId && requesterIdStr && requesterIdStr === currentUserId) {
-              return null;
+        const readExpenseNotifIds = getStoredReadExpenseNotificationIds(currentUserId);
+        const isExpenseApprover = canApproveOrRejectExpense(normUserRole);
+
+        candidateExpenses.forEach((exp) => {
+          const rawExpId = exp.expense_id ?? exp.id;
+          if (rawExpId === undefined || rawExpId === null) return;
+          const expIdStr = String(rawExpId);
+          const statusLower = String(exp.status || 'pending').toLowerCase();
+          const paymentStatusLower = String(exp.payment_status || '').toLowerCase();
+          const isOwnedByCurrentUser = isExpenseOwnedByUser(exp, user);
+          const requesterRaw = exp.user_id ?? exp.created_by ?? exp.submitted_by ?? exp.userId ?? exp.submittedBy?.id;
+          const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : undefined;
+          const requesterName =
+            exp.employee_name ||
+            exp.user_name ||
+            (typeof exp.employee === 'string' ? exp.employee : undefined) ||
+            exp.submittedBy?.name ||
+            (requesterIdStr ? employeeNameById.get(requesterIdStr) : undefined) ||
+            'Staff Member';
+          const categoryLabel = getCategoryLabel(exp.category || '') || 'Expenses';
+          const formattedAmount = Number(exp.amount || 0).toLocaleString('en-IN');
+
+          // 1. Approvers (Admin & HR) receive pending expense submissions from other team members
+          // Note: HR expense submissions go directly to Admin and must not appear in HR's approval notifications.
+          const expRequesterRoleRaw = exp.employee_role || exp.role || exp.submittedBy?.role;
+          const expRequesterRole = expRequesterRoleRaw ? normalizeRole(String(expRequesterRoleRaw)) : '';
+          if (isExpenseApprover && statusLower === 'pending' && !isOwnedByCurrentUser) {
+            if (normUserRole === 'hr' && (expRequesterRole === 'hr' || expRequesterRole === 'admin')) {
+              return;
             }
-            if (normRole === 'hr' && (notifRequesterRole === 'hr' || notifRequesterRole === 'admin')) {
-              return null;
+            if (coveredExpenseStates.has(`${expIdStr}:pending`) || coveredExpenseIds.has(expIdStr)) return;
+            const notifId = `expense-req-${expIdStr}`;
+            supplementedExpenseNotifications.push({
+              id: notifId,
+              userId: requesterIdStr || currentUserId,
+              title: 'New Expense Request Submitted',
+              message: `${requesterName} submitted an expense request of ₹${formattedAmount} for ${categoryLabel}.`,
+              type: 'expenses',
+              read: readExpenseNotifIds.has(notifId),
+              createdAt: resolveNotificationTimestamp(exp.created_at, exp.createdAt, exp.expense_date),
+              actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr, { tab: 'approval' }),
+              metadata: {
+                expenseId: expIdStr,
+                requesterId: requesterIdStr,
+                requesterName,
+              },
+            });
+            return;
+          }
+
+          // 2. All roles (Admin, HR, Manager, Team Lead, Employee) receive status updates on their own expenses
+          if (isOwnedByCurrentUser) {
+            let decisionState: 'paid' | 'approved' | 'rejected' | null = null;
+            if (paymentStatusLower === 'paid' || statusLower === 'closed') {
+              decisionState = 'paid';
+            } else if (statusLower === 'approved') {
+              decisionState = 'approved';
+            } else if (statusLower === 'rejected') {
+              decisionState = 'rejected';
             }
+
+            if (!decisionState) return;
+            if (coveredExpenseStates.has(`${expIdStr}:${decisionState}`) || (decisionState !== 'paid' && coveredExpenseIds.has(expIdStr))) {
+              return;
+            }
+
+            const notifId = `expense-status-${expIdStr}-${decisionState}`;
+            const title =
+              decisionState === 'paid'
+                ? 'Expense Reimbursement Paid'
+                : decisionState === 'approved'
+                  ? 'Expense Request Approved'
+                  : 'Expense Request Rejected';
+            const reasonText = exp.rejection_reason ? String(exp.rejection_reason).trim() : '';
+            const message =
+              decisionState === 'paid'
+                ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been marked as paid.`
+                : decisionState === 'approved'
+                  ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been approved.`
+                  : `Your expense request of ₹${formattedAmount} for ${categoryLabel} was rejected${reasonText ? `: ${reasonText}` : '.'}`;
+
+            supplementedExpenseNotifications.push({
+              id: notifId,
+              userId: currentUserId,
+              title,
+              message,
+              type: 'expenses',
+              read: readExpenseNotifIds.has(notifId),
+              createdAt: resolveNotificationTimestamp(exp.closed_at, exp.approved_at, exp.updated_at, exp.created_at, exp.createdAt),
+              actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr),
+              metadata: {
+                expenseId: expIdStr,
+                requesterId: requesterIdStr,
+                requesterName,
+              },
+            });
           }
+        });
+      }
 
-          const isPendingSubmission = isApprover && looksLikePendingSubmission;
-          const fallbackIdToken = `${expenseId ?? 'exp'}-${notifType || 'info'}-${notification.created_at || notification.createdAt || ''}`;
-          const stableId = rawId !== undefined && rawId !== null ? String(rawId) : fallbackIdToken;
+      const backendNotifications: Notification[] = [
+        ...allFetchedTasks.map(n => mapBackendTaskNotification(n, userRole, currentUserId)),
+        ...allFetchedLeaves.map(n => mapBackendLeaveNotification(n, userRole, currentUserId)),
+        ...allFetchedShifts.map(n => mapBackendShiftNotification(n, userRole, currentUserId)),
+        ...mappedBackendWfh,
+        ...supplementedAdminWfh,
+        ...allFetchedMeetings.map(n => mapBackendMeetingNotification(n, userRole, currentUserId)),
+        ...allFetchedSalary.map(n => mapBackendSalaryNotification(n, userRole, currentUserId)),
+        ...allFetchedProjects.map(n => mapBackendProjectNotification(n, userRole, currentUserId)),
+        ...allFetchedChats.map(n => mapBackendChatNotification(n, userRole, currentUserId)),
+        ...allFetchedAttendance.map(n => mapBackendAttendanceNotification(n, userRole, currentUserId)),
+        ...allFetchedHiring.map(n => mapBackendHiringNotification(n, userRole, currentUserId)),
+        ...mappedBackendExpenses,
+        ...supplementedExpenseNotifications,
+      ].filter((n): n is Notification => n !== null);
 
-          const actionUrl = getExpenseNavigationUrl(
-            normRole,
-            expenseId,
-            isPendingSubmission ? { tab: 'approval' } : undefined
-          );
+      const dismissedKey = `dismissed_notifications_${user.id}`;
+      const dismissedIds = new Set<string>(JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[]);
 
-          return {
-            id: `backend-expense-${stableId}`,
-            backendId,
-            userId: explicitRecipientId || notificationUserId || (currentUserId || ''),
-            title: notification.title || 'Expense Notification',
-            message: notification.message || '',
-            type: 'expenses',
-            read: isRead,
-            createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, (notification as any).timestamp),
-            actionUrl,
-            metadata: {
-              expenseId: expenseId !== undefined && expenseId !== null ? String(expenseId) : undefined,
-              requesterId: requesterIdStr || undefined,
-            },
-          };
-        }, []);
+      const filteredBackendNotifications = backendNotifications.filter((n) => {
+        if (dismissedIds.has(n.id)) return false;
+        if (n.backendId && (dismissedIds.has(`${n.type}:${n.backendId}`) || dismissedIds.has(String(n.backendId)))) {
+          return false;
+        }
+        return true;
+      });
 
-        const stopPolling = useCallback(() => {
-          if (pollIntervalRef.current) {
-            window.clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
+      setNotifications((prev) => {
+        const coveredExpenseIds = new Set(
+          filteredBackendNotifications
+            .filter(n => n.type === 'expenses' && n.metadata?.expenseId)
+            .map(n => String(n.metadata!.expenseId))
+        );
+        const localOnly = prev.filter((n) => {
+          if (n.backendId || isClientPersistedNotificationId(n.id)) return false;
+          if (n.type === 'expenses' && n.metadata?.expenseId && coveredExpenseIds.has(String(n.metadata.expenseId))) {
+            return false;
           }
-          if (pollIdleTimeoutRef.current) {
-            window.clearTimeout(pollIdleTimeoutRef.current);
-            pollIdleTimeoutRef.current = null;
+          return true;
+        });
+        const previousTimestampById = new Map<string, string>();
+        prev.forEach((n) => {
+          if (n.id && n.createdAt) {
+            previousTimestampById.set(n.id, n.createdAt);
           }
-          if (retryTimeoutRef.current) {
-            window.clearTimeout(retryTimeoutRef.current);
-            retryTimeoutRef.current = null;
+        });
+
+        const combined = [...filteredBackendNotifications, ...localOnly];
+        const uniqueById = new Map<string, Notification>();
+        combined.forEach((n) => {
+          if (!uniqueById.has(n.id)) {
+            const preservedCreatedAt = n.createdAt || previousTimestampById.get(n.id) || '';
+            uniqueById.set(n.id, preservedCreatedAt === n.createdAt ? n : { ...n, createdAt: preservedCreatedAt });
           }
-        }, []);
-
-        const fetchBackendNotifications = useCallback(async (isManualRefresh = false) => {
-          if (!user) return;
-          if (!areNotificationsEnabled()) return;
-
-          if (isFetchingRef.current) return;
-          const now = Date.now();
-          if (!isManualRefresh && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
-
-          const fetchStartMutationSeq = readMutationCounterRef.current;
-          isFetchingRef.current = true;
-          lastFetchRef.current = now;
-
-          if (abortControllerRef.current) abortControllerRef.current.abort();
-          abortControllerRef.current = new AbortController();
-
-          if (isManualRefresh) setIsLoading(true);
-          setError(null);
-
-          try {
-              const unwrap = <T,>(result: PromiseSettledResult<unknown>): T[] => {
-                if (result.status === 'fulfilled' && result.value) {
-                  const val = result.value;
-                  if (Array.isArray(val)) return val as T[];
-                  if (typeof val === 'object' && val !== null) {
-                    const obj = val as Record<string, unknown>;
-                    if (Array.isArray(obj.notifications)) return obj.notifications as T[];
-                    if (Array.isArray(obj.data)) return obj.data as T[];
-                    if (Array.isArray(obj.results)) return obj.results as T[];
-                    if (Array.isArray(obj.items)) return obj.items as T[];
-                    for (const key of Object.keys(obj)) {
-                      const candidate = obj[key];
-                      if (Array.isArray(candidate)) return candidate as T[];
-                    }
-                  }
-                }
-                return [];
-              };
-
-              const allFetchedTasks: BackendTaskNotification[] = [];
-              const allFetchedLeaves: BackendLeaveNotification[] = [];
-              const allFetchedShifts: BackendShiftNotification[] = [];
-              const allFetchedWFH: BackendWFHNotification[] = [];
-              const allFetchedMeetings: BackendMeetingNotification[] = [];
-              const allFetchedSalary: BackendSalaryNotification[] = [];
-              const allFetchedProjects: BackendProjectNotification[] = [];
-              const allFetchedChats: BackendChatNotification[] = [];
-              const allFetchedAttendance: BackendAttendanceNotification[] = [];
-              const allFetchedHiring: BackendHiringNotification[] = [];
-              const allFetchedExpenses: BackendExpenseNotification[] = [];
-
-              const currentUserId = String(user.id);
-              const userRole = (user.role || '').toLowerCase();
-              const normUserRole = normalizeWfhRole(userRole);
-              const isAdminUser = normUserRole === 'admin';
-
-              // ✅ FIX: Do NOT pass slug to apiService methods.
-              // apiService.request() already auto-injects company_slug from localStorage.
-              // Passing slug explicitly caused DOUBLE-SLUG in URL:
-              //   e.g. baseURL/pvg-pvt-ltd/pvg-pvt-ltd/tasks/notifications → 404 / empty
-              // We call with no arguments so the API client injects the slug exactly once.
-              const basePromises: Promise<unknown>[] = [
-                apiService.getTaskNotifications(),
-                apiService.getLeaveNotifications(),
-                apiService.getShiftNotifications(),
-                apiService.getWFHNotifications(),
-                apiService.getMeetingNotifications(),
-                apiService.getSalaryNotifications(),
-                apiService.getProjectNotifications(),
-                apiService.getChatNotifications(),
-                apiService.getAttendanceNotifications(),
-                apiService.getHiringNotifications(),
-                apiService.getExpenseNotifications(),
-                expensesService.getExpenses({ limit: 100 }),
-              ];
-
-              if (isAdminUser) {
-                basePromises.push(apiService.getAllWFHRequests());
-                basePromises.push(apiService.getEmployees());
-              }
-
-              const results = await Promise.allSettled(basePromises);
-
-              // Unpack every fulfilled result independently so a 403 on shifts or salary never blocks leaves or WFH!
-              if (results[0].status === 'fulfilled') allFetchedTasks.push(...unwrap<BackendTaskNotification>(results[0]));
-              if (results[1].status === 'fulfilled') allFetchedLeaves.push(...unwrap<BackendLeaveNotification>(results[1]));
-              if (results[2].status === 'fulfilled') allFetchedShifts.push(...unwrap<BackendShiftNotification>(results[2]));
-              if (results[3].status === 'fulfilled') allFetchedWFH.push(...unwrap<BackendWFHNotification>(results[3]));
-              if (results[4].status === 'fulfilled') allFetchedMeetings.push(...unwrap<BackendMeetingNotification>(results[4]));
-              if (results[5].status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(results[5]));
-              if (results[6].status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(results[6]));
-              if (results[7].status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(results[7]));
-              if (results[8].status === 'fulfilled') {
-                const rawAttendance = unwrap<RawNotificationRecord>(results[8]);
-                rawAttendance.forEach((item) => {
-                  if (isWFHNotificationLike(item)) {
-                    allFetchedWFH.push(item as unknown as BackendWFHNotification);
-                  } else {
-                    allFetchedAttendance.push(item as unknown as BackendAttendanceNotification);
-                  }
-                });
-              }
-              if (results[9].status === 'fulfilled') allFetchedHiring.push(...unwrap<BackendHiringNotification>(results[9]));
-              if (results[10].status === 'fulfilled') allFetchedExpenses.push(...unwrap<BackendExpenseNotification>(results[10]));
-
-              // Only stop polling if all core notification endpoints failed with 401 (session is expired)
-              const allRejected401 = results.slice(0, 11).every(r => r.status === 'rejected' && r.reason?.status === 401);
-              if (allRejected401) {
-                stopPolling();
-                return;
-              }
-
-              const wfhMetaById = new Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>();
-              const adminWfhRequests = isAdminUser && results[12] ? unwrap<RawWFHRequestRecord>(results[12]) : [];
-              const adminEmployees = isAdminUser && results[13] ? unwrap<RawEmployeeRecord>(results[13]) : [];
-
-              if (isAdminUser) {
-                const userRoleMap: Record<string, string> = {};
-                const userNameMap: Record<string, string> = {};
-                adminEmployees.forEach((emp: RawEmployeeRecord) => {
-                  const uId = String(emp.user_id || emp.userId || emp.id || '');
-                  if (uId) {
-                    if (emp.role) userRoleMap[uId] = emp.role;
-                    if (emp.name || emp.first_name || emp.last_name) {
-                      userNameMap[uId] = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
-                    }
-                  }
-                });
-
-                adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
-                  const wfhId = req.wfh_id ?? req.id;
-                  if (wfhId === undefined || wfhId === null) return;
-                  const requesterId = req.user_id ?? req.userId;
-                  const uIdStr = requesterId !== undefined && requesterId !== null ? String(requesterId) : '';
-                  const requesterRole = (uIdStr && userRoleMap[uIdStr]) || req.role || req.user_role || req.requester_role || '';
-                  const requesterName = req.employee_name || req.user_name || req.name || (uIdStr ? userNameMap[uIdStr] : '') || 'Employee';
-                  wfhMetaById.set(String(wfhId), {
-                    requesterId: uIdStr || undefined,
-                    requesterRole: requesterRole || undefined,
-                    requesterName,
-                  });
-                });
-              }
-
-              const mappedBackendWfh = allFetchedWFH
-                .map(n => mapBackendWFHNotification(n, userRole, currentUserId, wfhMetaById))
-                .filter((n): n is Notification => n !== null);
-
-              const supplementedAdminWfh: Notification[] = [];
-              if (isAdminUser && adminWfhRequests.length > 0) {
-                const coveredWfhIds = new Set(
-                  mappedBackendWfh
-                    .map(n => n.metadata?.wfhId)
-                    .filter((id): id is string => Boolean(id))
-                );
-                const readWfhRequestIds = getStoredReadWfhRequestIds(currentUserId);
-
-                adminWfhRequests.forEach((req: RawWFHRequestRecord) => {
-                  const wfhId = req.wfh_id ?? req.id;
-                  if (wfhId === undefined || wfhId === null) return;
-                  const wfhIdStr = String(wfhId);
-                  if (coveredWfhIds.has(wfhIdStr)) return;
-
-                  const statusLower = String(req.status || 'pending').toLowerCase();
-                  if (statusLower !== 'pending') return;
-
-                  const meta = wfhMetaById.get(wfhIdStr);
-                  const requesterId = meta?.requesterId || (req.user_id ? String(req.user_id) : undefined);
-                  if (requesterId && requesterId === currentUserId) return;
-
-                  const requesterRole = meta?.requesterRole || req.role || req.user_role || req.requester_role;
-                  if (!canRoleReceiveWFHRequestNotification('admin', requesterRole)) return;
-
-                  const requesterName = meta?.requesterName || req.employee_name || req.user_name || req.name || 'Employee';
-                  const roleLabel = formatWfhRoleLabel(requesterRole);
-                  const wfhTypeLabel = String(req.wfh_type || 'Full Day').toLowerCase().includes('half') ? 'Half Day' : 'Full Day';
-                  const dateRange = req.start_date && req.end_date && req.start_date !== req.end_date
-                    ? `${req.start_date} to ${req.end_date}`
-                    : (req.start_date || req.end_date || '');
-                  const notifId = `wfh-request-${wfhIdStr}`;
-
-                  supplementedAdminWfh.push({
-                    id: notifId,
-                    userId: requesterId || currentUserId,
-                    title: 'New WFH Request',
-                    message: `${requesterName} (${roleLabel}) submitted a ${wfhTypeLabel} WFH request${dateRange ? ` for ${dateRange}` : ''}.`,
-                    type: 'wfh',
-                    read: readWfhRequestIds.has(notifId),
-                    createdAt: resolveNotificationTimestamp(req.created_at, (req as any).createdAt, req.updated_at),
-                    actionUrl: getAttendanceNavigationUrl('admin', 'wfh_requests', { wfhId: wfhIdStr }),
-                    metadata: {
-                      wfhId: wfhIdStr,
-                      requesterId,
-                      requesterName,
-                    },
-                  });
-                });
-              }
-
-              const mappedBackendExpenses = allFetchedExpenses
-                .map(n => mapBackendExpenseNotification(n, userRole, currentUserId))
-                .filter((n): n is Notification => n !== null);
-
-              // Supplement Expense notifications from GET /{company_slug}/expenses/ (and company-scoped cache if restricted)
-              // so all Staffly profiles (Admin, HR, Manager, Team Lead, Employee) reliably see expense notifications.
-              const supplementedExpenseNotifications: Notification[] = [];
-              const expenseApiResult = results[11]?.status === 'fulfilled' ? (results[11].value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined) : undefined;
-              let candidateExpenses: CachedOrApiExpense[] = [];
-              if (expenseApiResult && !expenseApiResult.restricted && Array.isArray(expenseApiResult.expenses)) {
-                candidateExpenses = expenseApiResult.expenses;
-              } else {
-                try {
-                  const activeSlug = localStorage.getItem('company_slug');
-                  const cachedRaw = localStorage.getItem('staffly_expenses_data');
-                  if (cachedRaw) {
-                    const parsed: unknown = JSON.parse(cachedRaw);
-                    if (Array.isArray(parsed)) {
-                      candidateExpenses = (parsed as CachedOrApiExpense[]).filter(
-                        (item) => !item?.companySlug || !activeSlug || item.companySlug === activeSlug,
-                      );
-                    }
-                  }
-                } catch {
-                  candidateExpenses = [];
-                }
-              }
-
-              if (candidateExpenses.length > 0) {
-                const coveredExpenseStates = new Set<string>();
-                const coveredExpenseIds = new Set<string>();
-                mappedBackendExpenses.forEach((n) => {
-                  const expId = n.metadata?.expenseId;
-                  if (!expId) return;
-                  coveredExpenseIds.add(expId);
-                  const text = `${n.title} ${n.message}`.toLowerCase();
-                  if (text.includes('paid')) coveredExpenseStates.add(`${expId}:paid`);
-                  else if (text.includes('approv')) coveredExpenseStates.add(`${expId}:approved`);
-                  else if (text.includes('reject')) coveredExpenseStates.add(`${expId}:rejected`);
-                  else if (text.includes('submit') || text.includes('new expense') || text.includes('pending')) coveredExpenseStates.add(`${expId}:pending`);
-                });
-
-                const employeeNameById = new Map<string, string>();
-                adminEmployees.forEach((emp: RawEmployeeRecord) => {
-                  const uId = String(emp.user_id || emp.userId || emp.id || '');
-                  const name = emp.name || `${emp.first_name || ''} ${emp.last_name || ''}`.trim();
-                  if (uId && name) employeeNameById.set(uId, name);
-                });
-
-                const readExpenseNotifIds = getStoredReadExpenseNotificationIds(currentUserId);
-                const isExpenseApprover = canApproveOrRejectExpense(normUserRole);
-
-                candidateExpenses.forEach((exp) => {
-                  const rawExpId = exp.expense_id ?? exp.id;
-                  if (rawExpId === undefined || rawExpId === null) return;
-                  const expIdStr = String(rawExpId);
-                  const statusLower = String(exp.status || 'pending').toLowerCase();
-                  const paymentStatusLower = String(exp.payment_status || '').toLowerCase();
-                  const isOwnedByCurrentUser = isExpenseOwnedByUser(exp, user);
-                  const requesterRaw = exp.user_id ?? exp.created_by ?? exp.submitted_by ?? exp.userId ?? exp.submittedBy?.id;
-                  const requesterIdStr = requesterRaw !== undefined && requesterRaw !== null ? String(requesterRaw) : undefined;
-                  const requesterName =
-                    exp.employee_name ||
-                    exp.user_name ||
-                    (typeof exp.employee === 'string' ? exp.employee : undefined) ||
-                    exp.submittedBy?.name ||
-                    (requesterIdStr ? employeeNameById.get(requesterIdStr) : undefined) ||
-                    'Staff Member';
-                  const categoryLabel = getCategoryLabel(exp.category || '') || 'Expenses';
-                  const formattedAmount = Number(exp.amount || 0).toLocaleString('en-IN');
-
-                  // 1. Approvers (Admin & HR) receive pending expense submissions from other team members
-                  // Note: HR expense submissions go directly to Admin and must not appear in HR's approval notifications.
-                  const expRequesterRoleRaw = exp.employee_role || exp.role || exp.submittedBy?.role;
-                  const expRequesterRole = expRequesterRoleRaw ? normalizeRole(String(expRequesterRoleRaw)) : '';
-                  if (isExpenseApprover && statusLower === 'pending' && !isOwnedByCurrentUser) {
-                    if (normUserRole === 'hr' && (expRequesterRole === 'hr' || expRequesterRole === 'admin')) {
-                      return;
-                    }
-                    if (coveredExpenseStates.has(`${expIdStr}:pending`) || coveredExpenseIds.has(expIdStr)) return;
-                    const notifId = `expense-req-${expIdStr}`;
-                    supplementedExpenseNotifications.push({
-                      id: notifId,
-                      userId: requesterIdStr || currentUserId,
-                      title: 'New Expense Request Submitted',
-                      message: `${requesterName} submitted an expense request of ₹${formattedAmount} for ${categoryLabel}.`,
-                      type: 'expenses',
-                      read: readExpenseNotifIds.has(notifId),
-                      createdAt: resolveNotificationTimestamp(exp.created_at, exp.createdAt, exp.expense_date),
-                      actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr, { tab: 'approval' }),
-                      metadata: {
-                        expenseId: expIdStr,
-                        requesterId: requesterIdStr,
-                        requesterName,
-                      },
-                    });
-                    return;
-                  }
-
-                  // 2. All roles (Admin, HR, Manager, Team Lead, Employee) receive status updates on their own expenses
-                  if (isOwnedByCurrentUser) {
-                    let decisionState: 'paid' | 'approved' | 'rejected' | null = null;
-                    if (paymentStatusLower === 'paid' || statusLower === 'closed') {
-                      decisionState = 'paid';
-                    } else if (statusLower === 'approved') {
-                      decisionState = 'approved';
-                    } else if (statusLower === 'rejected') {
-                      decisionState = 'rejected';
-                    }
-
-                    if (!decisionState) return;
-                    if (coveredExpenseStates.has(`${expIdStr}:${decisionState}`) || (decisionState !== 'paid' && coveredExpenseIds.has(expIdStr))) {
-                      return;
-                    }
-
-                    const notifId = `expense-status-${expIdStr}-${decisionState}`;
-                    const title =
-                      decisionState === 'paid'
-                        ? 'Expense Reimbursement Paid'
-                        : decisionState === 'approved'
-                          ? 'Expense Request Approved'
-                          : 'Expense Request Rejected';
-                    const reasonText = exp.rejection_reason ? String(exp.rejection_reason).trim() : '';
-                    const message =
-                      decisionState === 'paid'
-                        ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been marked as paid.`
-                        : decisionState === 'approved'
-                          ? `Your expense request of ₹${formattedAmount} for ${categoryLabel} has been approved.`
-                          : `Your expense request of ₹${formattedAmount} for ${categoryLabel} was rejected${reasonText ? `: ${reasonText}` : '.'}`;
-
-                    supplementedExpenseNotifications.push({
-                      id: notifId,
-                      userId: currentUserId,
-                      title,
-                      message,
-                      type: 'expenses',
-                      read: readExpenseNotifIds.has(notifId),
-                      createdAt: resolveNotificationTimestamp(exp.closed_at, exp.approved_at, exp.updated_at, exp.created_at, exp.createdAt),
-                      actionUrl: getExpenseNavigationUrl(normUserRole, expIdStr),
-                      metadata: {
-                        expenseId: expIdStr,
-                        requesterId: requesterIdStr,
-                        requesterName,
-                      },
-                    });
-                  }
-                });
-              }
-
-              const backendNotifications: Notification[] = [
-                ...allFetchedTasks.map(n => mapBackendTaskNotification(n, userRole, currentUserId)),
-                ...allFetchedLeaves.map(n => mapBackendLeaveNotification(n, userRole, currentUserId)),
-                ...allFetchedShifts.map(n => mapBackendShiftNotification(n, userRole, currentUserId)),
-                ...mappedBackendWfh,
-                ...supplementedAdminWfh,
-                ...allFetchedMeetings.map(n => mapBackendMeetingNotification(n, userRole, currentUserId)),
-                ...allFetchedSalary.map(n => mapBackendSalaryNotification(n, userRole, currentUserId)),
-                ...allFetchedProjects.map(n => mapBackendProjectNotification(n, userRole, currentUserId)),
-                ...allFetchedChats.map(n => mapBackendChatNotification(n, userRole, currentUserId)),
-                ...allFetchedAttendance.map(n => mapBackendAttendanceNotification(n, userRole, currentUserId)),
-                ...allFetchedHiring.map(n => mapBackendHiringNotification(n, userRole, currentUserId)),
-                ...mappedBackendExpenses,
-                ...supplementedExpenseNotifications,
-              ].filter((n): n is Notification => n !== null);
-
-              const dismissedKey = `dismissed_notifications_${user.id}`;
-              const dismissedIds = new Set<string>(JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[]);
-
-              const filteredBackendNotifications = backendNotifications.filter((n) => {
-                if (dismissedIds.has(n.id)) return false;
-                if (n.backendId && (dismissedIds.has(`${n.type}:${n.backendId}`) || dismissedIds.has(String(n.backendId)))) {
-                  return false;
-                }
-                return true;
-              });
-
-              setNotifications((prev) => {
-                const coveredExpenseIds = new Set(
-                  filteredBackendNotifications
-                    .filter(n => n.type === 'expenses' && n.metadata?.expenseId)
-                    .map(n => String(n.metadata!.expenseId))
-                );
-                const localOnly = prev.filter((n) => {
-                  if (n.backendId || isClientPersistedNotificationId(n.id)) return false;
-                  if (n.type === 'expenses' && n.metadata?.expenseId && coveredExpenseIds.has(String(n.metadata.expenseId))) {
-                    return false;
-                  }
-                  return true;
-                });
-                const previousTimestampById = new Map<string, string>();
-                prev.forEach((n) => {
-                  if (n.id && n.createdAt) {
-                    previousTimestampById.set(n.id, n.createdAt);
-                  }
-                });
-
-                const combined = [...filteredBackendNotifications, ...localOnly];
-                const uniqueById = new Map<string, Notification>();
-                combined.forEach((n) => {
-                  if (!uniqueById.has(n.id)) {
-                    const preservedCreatedAt = n.createdAt || previousTimestampById.get(n.id) || '';
-                    uniqueById.set(n.id, preservedCreatedAt === n.createdAt ? n : { ...n, createdAt: preservedCreatedAt });
-                  }
-                });
+        });
 
         // Reconcile against in-flight or post-fetch-start confirmed markAsRead mutations
         const reconciledNotifications = Array.from(uniqueById.values()).map((n) => {
@@ -1341,366 +1341,366 @@ useEffect(() => {
           (a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt)
         );
 
-              const currentUnreadCount = sortedNotifications.filter(n => !n.read).length;
+        const currentUnreadCount = sortedNotifications.filter(n => !n.read).length;
 
-              if (previousUnreadCountRef.current === -1) {
-                // ── First load: establish baseline, never play sound ──
-                previousUnreadCountRef.current = currentUnreadCount;
-                // Seed seenIds so we don't re-fire on next poll
-                sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
-              } else {
-                // ── Subsequent fetches: detect truly new notifications ──
-                const newOnes = sortedNotifications.filter(
-                  n => !n.read && !seenNotificationIdsRef.current.has(n.id)
-                );
-                const notifyableNewOnes = newOnes.filter(n => !isSelfGeneratedNotification(n, currentUserId));
-                if (notifyableNewOnes.length > 0) {
-                  // Play chime once regardless of how many new notifications arrived
-                  playNotificationChime();
-                  // Fire native desktop notification for each new non-self notification
-                  notifyableNewOnes.forEach(n => {
-                    const target = getNotificationNavigationTarget(n, userRole);
-                    const tag = n.type === 'chat' && n.metadata?.msgId
-                      ? `staffly-chat-msg-${n.metadata.msgId}`
-                      : `staffly-${n.id}`;
-                    sendDesktopNotification(n.title, {
-                      body: n.message,
-                      tag,
-                      url: target.url,
-                      state: target.state,
-                      notificationId: n.id,
-                      type: n.type,
-                    });
-                  });
-                }
-                // Mark all new/unseen IDs as seen to prevent duplicate sounds or alerts
-                sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
-                previousUnreadCountRef.current = currentUnreadCount;
-              }
-
-              return sortedNotifications;
-            });
-
-        if (retryTimeoutRef.current) {
-          window.clearTimeout(retryTimeoutRef.current);
-          retryTimeoutRef.current = null;
-        }
-      } catch (error) {
-        if (error instanceof Error && error.name !== 'AbortError') {
-          setError('Failed to load notifications');
-          if (!retryTimeoutRef.current) {
-            retryTimeoutRef.current = window.setTimeout(() => {
-              retryTimeoutRef.current = null;
-              fetchBackendNotifications();
-            }, RETRY_DELAY_MS);
-          }
-        }
-      } finally {
-        isFetchingRef.current = false;
-        if (isManualRefresh) setIsLoading(false);
-      }
-    }, [user, mapBackendTaskNotification, mapBackendLeaveNotification, mapBackendShiftNotification, mapBackendWFHNotification, mapBackendMeetingNotification, mapBackendSalaryNotification, mapBackendProjectNotification, mapBackendChatNotification, mapBackendAttendanceNotification, mapBackendHiringNotification, mapBackendExpenseNotification, stopPolling, sendDesktopNotification]);
-
-    useEffect(() => {
-      if (!user) {
-        stopPolling();
-        initialFetchDoneRef.current = false;
-        isFetchingRef.current = false;
-        // Reset sound-gate state so next login doesn't re-play for old notifications
-        previousUnreadCountRef.current = -1;
-        seenNotificationIdsRef.current = new Set();
-        readMutationCounterRef.current = 0;
-        inFlightReadIdsRef.current.clear();
-        confirmedReadMutationSeqRef.current.clear();
-        return;
-      }
-
-      if (!initialFetchDoneRef.current) {
-        initialFetchDoneRef.current = true;
-        fetchBackendNotifications(true);
-      }
-
-      // Keep background polling active so desktop notifications fire when minimized or in another app
-      if (pollIntervalRef.current) {
-        window.clearInterval(pollIntervalRef.current);
-      }
-      pollIntervalRef.current = window.setInterval(() => {
-        fetchBackendNotifications(false);
-      }, FETCH_INTERVAL_MS);
-
-      const handleVisibilityChange = () => {
-        if (document.visibilityState === 'visible') {
-          fetchBackendNotifications(false);
-        }
-      };
-
-      const handleWfhUpdated = () => {
-        fetchBackendNotifications(true);
-      };
-      const handleExpensesUpdated = () => {
-        fetchBackendNotifications(true);
-      };
-
-      document.addEventListener('visibilitychange', handleVisibilityChange);
-      window.addEventListener('staffly_wfh_updated', handleWfhUpdated);
-      window.addEventListener('staffly_expenses_updated', handleExpensesUpdated);
-      return () => {
-        document.removeEventListener('visibilitychange', handleVisibilityChange);
-        window.removeEventListener('staffly_wfh_updated', handleWfhUpdated);
-        window.removeEventListener('staffly_expenses_updated', handleExpensesUpdated);
-        stopPolling();
-        if (abortControllerRef.current) abortControllerRef.current.abort();
-      };
-    }, [fetchBackendNotifications, stopPolling, user]);
-
-          const addNotification = useCallback((notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
-            if (!user || !areNotificationsEnabled()) return;
-
-            // Self-filter logic: never notify about actions performed by the current user
-            if (notification.metadata?.senderId && String(notification.metadata.senderId) === String(user.id)) {
-              return;
-            }
-            if ((notification.type === 'task' || notification.type === 'leave' || notification.type === 'wfh' || notification.type === 'expenses') && notification.metadata?.requesterId) {
-              if (String(notification.metadata.requesterId) === String(user.id)) return;
-            }
-
-            const normalizedType = isExpenseNotificationLike(notification)
-              ? 'expenses'
-              : isWFHNotificationLike(notification)
-                ? 'wfh'
-                : notification.type;
-            const newNotification: Notification = {
-              ...notification,
-              type: normalizedType,
-              id: Date.now().toString(),
-              userId: user.id,
-              read: false,
-              createdAt: new Date().toISOString(),
-            };
-
-            const isDuplicate =
-              normalizedType === 'expenses' &&
-              Boolean(newNotification.metadata?.expenseId) &&
-              notificationsRef.current.some(
-                (n) =>
-                  n.type === 'expenses' &&
-                  n.metadata?.expenseId === newNotification.metadata?.expenseId &&
-                  n.title === newNotification.title
-              );
-
-            if (isDuplicate) return;
-
-            setNotifications(prev => {
-              // Guard inside state updater against concurrent duplicate additions
-              if (
-                normalizedType === 'expenses' &&
-                newNotification.metadata?.expenseId &&
-                prev.some(
-                  (n) =>
-                    n.type === 'expenses' &&
-                    n.metadata?.expenseId === newNotification.metadata?.expenseId &&
-                    n.title === newNotification.title
-                )
-              ) {
-                return prev;
-              }
-              return [newNotification, ...prev];
-            });
-
-            // Play sound & desktop notification for programmatic additions
+        if (previousUnreadCountRef.current === -1) {
+          // ── First load: establish baseline, never play sound ──
+          previousUnreadCountRef.current = currentUnreadCount;
+          // Seed seenIds so we don't re-fire on next poll
+          sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
+        } else {
+          // ── Subsequent fetches: detect truly new notifications ──
+          const newOnes = sortedNotifications.filter(
+            n => !n.read && !seenNotificationIdsRef.current.has(n.id)
+          );
+          const notifyableNewOnes = newOnes.filter(n => !isSelfGeneratedNotification(n, currentUserId));
+          if (notifyableNewOnes.length > 0) {
+            // Play chime once regardless of how many new notifications arrived
             playNotificationChime();
-            const target = getNotificationNavigationTarget(newNotification, user.role);
-            sendDesktopNotification(notification.title, {
-              body: notification.message,
-              tag: `staffly-${newNotification.id}`,
-              url: target.url,
-              state: target.state,
-              notificationId: newNotification.id,
-              type: newNotification.type,
-            });
-
-        // Track as seen to avoid duplicate sound on next fetch
-        seenNotificationIdsRef.current.add(newNotification.id);
-      }, [sendDesktopNotification, user]);
-
-        const markAsRead = useCallback(async (notificationId: string) => {
-          const target = notificationsRef.current.find(n => n.id === notificationId);
-          if (!target || target.read) return;
-
-          const mutationSeq = ++readMutationCounterRef.current;
-          inFlightReadIdsRef.current.add(notificationId);
-          setNotifications((prev) => prev.map(n => n.id === notificationId ? { ...n, read: true } : n));
-
-          if (!user) {
-            inFlightReadIdsRef.current.delete(notificationId);
-            return;
-          }
-
-          if (target.id.startsWith('wfh-request-')) {
-            const readSet = getStoredReadWfhRequestIds(String(user.id));
-            readSet.add(target.id);
-            saveStoredReadWfhRequestIds(String(user.id), readSet);
-            inFlightReadIdsRef.current.delete(notificationId);
-            confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
-            return;
-          }
-
-          if (target.id.startsWith('expense-req-') || target.id.startsWith('expense-status-')) {
-            const readSet = getStoredReadExpenseNotificationIds(String(user.id));
-            readSet.add(target.id);
-            saveStoredReadExpenseNotificationIds(String(user.id), readSet);
-            inFlightReadIdsRef.current.delete(notificationId);
-            confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
-            return;
-          }
-
-          if (!target.backendId || !target.type) {
-            inFlightReadIdsRef.current.delete(notificationId);
-            confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
-            return;
-          }
-
-        try {
-          await apiService.markNotificationAsRead(target.type, target.backendId);
-          confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
-        } catch (error) {
-          console.error('Failed to mark notification as read', error);
-          confirmedReadMutationSeqRef.current.delete(notificationId);
-          setNotifications(prev => prev.map(n => n.id === notificationId ? { ...n, read: false } : n));
-          toast({
-            title: 'Unable to mark notification as read',
-            description: 'The notification could not be marked as read. Please try again.',
-            variant: 'destructive',
-          });
-        } finally {
-          inFlightReadIdsRef.current.delete(notificationId);
-        }
-      }, [user]);
-
-        const markAllAsRead = useCallback(async () => {
-          const toMark: { clientId: string; type: string; id: number }[] = [];
-          const clientOnlyIds: string[] = [];
-          const wfhRequestIdsToPersist: string[] = [];
-          const expenseNotifIdsToPersist: string[] = [];
-
-              notificationsRef.current.forEach(n => {
-                if (!n.read) {
-                  if (n.id.startsWith('wfh-request-')) {
-                    wfhRequestIdsToPersist.push(n.id);
-                    clientOnlyIds.push(n.id);
-                  } else if (n.id.startsWith('expense-req-') || n.id.startsWith('expense-status-')) {
-                    expenseNotifIdsToPersist.push(n.id);
-                    clientOnlyIds.push(n.id);
-                  } else if (n.backendId && n.type) {
-                    toMark.push({ clientId: n.id, type: n.type, id: n.backendId });
-                  } else {
-                    clientOnlyIds.push(n.id);
-                  }
-            }
-          });
-
-          const allTargetIds = [
-            ...clientOnlyIds,
-            ...toMark.map((item) => item.clientId),
-          ];
-          if (allTargetIds.length === 0) return;
-
-          const mutationSeq = ++readMutationCounterRef.current;
-          allTargetIds.forEach((id) => inFlightReadIdsRef.current.add(id));
-          setNotifications(prev => prev.map(n => !n.read ? { ...n, read: true } : n));
-
-          if (!user) {
-            allTargetIds.forEach((id) => inFlightReadIdsRef.current.delete(id));
-            return;
-          }
-
-          if (wfhRequestIdsToPersist.length > 0) {
-            const readSet = getStoredReadWfhRequestIds(String(user.id));
-            wfhRequestIdsToPersist.forEach(id => readSet.add(id));
-            saveStoredReadWfhRequestIds(String(user.id), readSet);
-          }
-
-          if (expenseNotifIdsToPersist.length > 0) {
-            const readSet = getStoredReadExpenseNotificationIds(String(user.id));
-            expenseNotifIdsToPersist.forEach(id => readSet.add(id));
-            saveStoredReadExpenseNotificationIds(String(user.id), readSet);
-          }
-
-          clientOnlyIds.forEach((id) => {
-            inFlightReadIdsRef.current.delete(id);
-            confirmedReadMutationSeqRef.current.set(id, mutationSeq);
-          });
-
-          if (toMark.length === 0) return;
-
-            try {
-              const settled = await Promise.allSettled(
-                toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)),
-              );
-
-              const failedIds: string[] = [];
-              settled.forEach((result, idx) => {
-                const clientId = toMark[idx].clientId;
-                inFlightReadIdsRef.current.delete(clientId);
-                if (result.status === 'fulfilled') {
-                  confirmedReadMutationSeqRef.current.set(clientId, mutationSeq);
-                } else {
-                  confirmedReadMutationSeqRef.current.delete(clientId);
-                  failedIds.push(clientId);
-                }
+            // Fire native desktop notification for each new non-self notification
+            notifyableNewOnes.forEach(n => {
+              const target = getNotificationNavigationTarget(n, userRole);
+              const tag = n.type === 'chat' && n.metadata?.msgId
+                ? `staffly-chat-msg-${n.metadata.msgId}`
+                : `staffly-${n.id}`;
+              sendDesktopNotification(n.title, {
+                body: n.message,
+                tag,
+                url: target.url,
+                state: target.state,
+                notificationId: n.id,
+                type: n.type,
               });
+            });
+          }
+          // Mark all new/unseen IDs as seen to prevent duplicate sounds or alerts
+          sortedNotifications.forEach(n => seenNotificationIdsRef.current.add(n.id));
+          previousUnreadCountRef.current = currentUnreadCount;
+        }
 
-              if (failedIds.length > 0) {
-                const failedSet = new Set(failedIds);
-                setNotifications(prev =>
-                  prev.map(n => (failedSet.has(n.id) ? { ...n, read: false } : n)),
-                );
-                toast({
-                  title: 'Some notifications could not be marked as read',
-                  description: `${failedIds.length} notification${failedIds.length === 1 ? '' : 's'} remained unread due to a server error.`,
-                  variant: 'destructive',
-                });
-              }
-      } catch (error) {
-        console.error('Failed to mark all as read', error);
-        const revertSet = new Set(toMark.map((item) => item.clientId));
-        toMark.forEach((item) => {
-          inFlightReadIdsRef.current.delete(item.clientId);
-          confirmedReadMutationSeqRef.current.delete(item.clientId);
-        });
-        setNotifications(prev => prev.map(n => (revertSet.has(n.id) ? { ...n, read: false } : n)));
+        return sortedNotifications;
+      });
+
+      if (retryTimeoutRef.current) {
+        window.clearTimeout(retryTimeoutRef.current);
+        retryTimeoutRef.current = null;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name !== 'AbortError') {
+        setError('Failed to load notifications');
+        if (!retryTimeoutRef.current) {
+          retryTimeoutRef.current = window.setTimeout(() => {
+            retryTimeoutRef.current = null;
+            fetchBackendNotifications();
+          }, RETRY_DELAY_MS);
+        }
+      }
+    } finally {
+      isFetchingRef.current = false;
+      if (isManualRefresh) setIsLoading(false);
+    }
+  }, [user, mapBackendTaskNotification, mapBackendLeaveNotification, mapBackendShiftNotification, mapBackendWFHNotification, mapBackendMeetingNotification, mapBackendSalaryNotification, mapBackendProjectNotification, mapBackendChatNotification, mapBackendAttendanceNotification, mapBackendHiringNotification, mapBackendExpenseNotification, stopPolling, sendDesktopNotification]);
+
+  useEffect(() => {
+    if (!user) {
+      stopPolling();
+      initialFetchDoneRef.current = false;
+      isFetchingRef.current = false;
+      // Reset sound-gate state so next login doesn't re-play for old notifications
+      previousUnreadCountRef.current = -1;
+      seenNotificationIdsRef.current = new Set();
+      readMutationCounterRef.current = 0;
+      inFlightReadIdsRef.current.clear();
+      confirmedReadMutationSeqRef.current.clear();
+      return;
+    }
+
+    if (!initialFetchDoneRef.current) {
+      initialFetchDoneRef.current = true;
+      fetchBackendNotifications(true);
+    }
+
+    // Keep background polling active so desktop notifications fire when minimized or in another app
+    if (pollIntervalRef.current) {
+      window.clearInterval(pollIntervalRef.current);
+    }
+    pollIntervalRef.current = window.setInterval(() => {
+      fetchBackendNotifications(false);
+    }, FETCH_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchBackendNotifications(false);
+      }
+    };
+
+    const handleWfhUpdated = () => {
+      fetchBackendNotifications(true);
+    };
+    const handleExpensesUpdated = () => {
+      fetchBackendNotifications(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('staffly_wfh_updated', handleWfhUpdated);
+    window.addEventListener('staffly_expenses_updated', handleExpensesUpdated);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('staffly_wfh_updated', handleWfhUpdated);
+      window.removeEventListener('staffly_expenses_updated', handleExpensesUpdated);
+      stopPolling();
+      if (abortControllerRef.current) abortControllerRef.current.abort();
+    };
+  }, [fetchBackendNotifications, stopPolling, user]);
+
+  const addNotification = useCallback((notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
+    if (!user || !areNotificationsEnabled()) return;
+
+    // Self-filter logic: never notify about actions performed by the current user
+    if (notification.metadata?.senderId && String(notification.metadata.senderId) === String(user.id)) {
+      return;
+    }
+    if ((notification.type === 'task' || notification.type === 'leave' || notification.type === 'wfh' || notification.type === 'expenses') && notification.metadata?.requesterId) {
+      if (String(notification.metadata.requesterId) === String(user.id)) return;
+    }
+
+    const normalizedType = isExpenseNotificationLike(notification)
+      ? 'expenses'
+      : isWFHNotificationLike(notification)
+        ? 'wfh'
+        : notification.type;
+    const newNotification: Notification = {
+      ...notification,
+      type: normalizedType,
+      id: Date.now().toString(),
+      userId: user.id,
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    const isDuplicate =
+      normalizedType === 'expenses' &&
+      Boolean(newNotification.metadata?.expenseId) &&
+      notificationsRef.current.some(
+        (n) =>
+          n.type === 'expenses' &&
+          n.metadata?.expenseId === newNotification.metadata?.expenseId &&
+          n.title === newNotification.title
+      );
+
+    if (isDuplicate) return;
+
+    setNotifications(prev => {
+      // Guard inside state updater against concurrent duplicate additions
+      if (
+        normalizedType === 'expenses' &&
+        newNotification.metadata?.expenseId &&
+        prev.some(
+          (n) =>
+            n.type === 'expenses' &&
+            n.metadata?.expenseId === newNotification.metadata?.expenseId &&
+            n.title === newNotification.title
+        )
+      ) {
+        return prev;
+      }
+      return [newNotification, ...prev];
+    });
+
+    // Play sound & desktop notification for programmatic additions
+    playNotificationChime();
+    const target = getNotificationNavigationTarget(newNotification, user.role);
+    sendDesktopNotification(notification.title, {
+      body: notification.message,
+      tag: `staffly-${newNotification.id}`,
+      url: target.url,
+      state: target.state,
+      notificationId: newNotification.id,
+      type: newNotification.type,
+    });
+
+    // Track as seen to avoid duplicate sound on next fetch
+    seenNotificationIdsRef.current.add(newNotification.id);
+  }, [sendDesktopNotification, user]);
+
+  const markAsRead = useCallback(async (notificationId: string) => {
+    const target = notificationsRef.current.find(n => n.id === notificationId);
+    if (!target || target.read) return;
+
+    const mutationSeq = ++readMutationCounterRef.current;
+    inFlightReadIdsRef.current.add(notificationId);
+    setNotifications((prev) => prev.map(n => n.id === notificationId ? { ...n, read: true } : n));
+
+    if (!user) {
+      inFlightReadIdsRef.current.delete(notificationId);
+      return;
+    }
+
+    if (target.id.startsWith('wfh-request-')) {
+      const readSet = getStoredReadWfhRequestIds(String(user.id));
+      readSet.add(target.id);
+      saveStoredReadWfhRequestIds(String(user.id), readSet);
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
+      return;
+    }
+
+    if (target.id.startsWith('expense-req-') || target.id.startsWith('expense-status-')) {
+      const readSet = getStoredReadExpenseNotificationIds(String(user.id));
+      readSet.add(target.id);
+      saveStoredReadExpenseNotificationIds(String(user.id), readSet);
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
+      return;
+    }
+
+    if (!target.backendId || !target.type) {
+      inFlightReadIdsRef.current.delete(notificationId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
+      return;
+    }
+
+    try {
+      await apiService.markNotificationAsRead(target.type, target.backendId);
+      confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
+    } catch (error) {
+      console.error('Failed to mark notification as read', error);
+      confirmedReadMutationSeqRef.current.delete(notificationId);
+      setNotifications(prev => prev.map(n => n.id === notificationId ? { ...n, read: false } : n));
+      toast({
+        title: 'Unable to mark notification as read',
+        description: 'The notification could not be marked as read. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      inFlightReadIdsRef.current.delete(notificationId);
+    }
+  }, [user]);
+
+  const markAllAsRead = useCallback(async () => {
+    const toMark: { clientId: string; type: string; id: number }[] = [];
+    const clientOnlyIds: string[] = [];
+    const wfhRequestIdsToPersist: string[] = [];
+    const expenseNotifIdsToPersist: string[] = [];
+
+    notificationsRef.current.forEach(n => {
+      if (!n.read) {
+        if (n.id.startsWith('wfh-request-')) {
+          wfhRequestIdsToPersist.push(n.id);
+          clientOnlyIds.push(n.id);
+        } else if (n.id.startsWith('expense-req-') || n.id.startsWith('expense-status-')) {
+          expenseNotifIdsToPersist.push(n.id);
+          clientOnlyIds.push(n.id);
+        } else if (n.backendId && n.type) {
+          toMark.push({ clientId: n.id, type: n.type, id: n.backendId });
+        } else {
+          clientOnlyIds.push(n.id);
+        }
+      }
+    });
+
+    const allTargetIds = [
+      ...clientOnlyIds,
+      ...toMark.map((item) => item.clientId),
+    ];
+    if (allTargetIds.length === 0) return;
+
+    const mutationSeq = ++readMutationCounterRef.current;
+    allTargetIds.forEach((id) => inFlightReadIdsRef.current.add(id));
+    setNotifications(prev => prev.map(n => !n.read ? { ...n, read: true } : n));
+
+    if (!user) {
+      allTargetIds.forEach((id) => inFlightReadIdsRef.current.delete(id));
+      return;
+    }
+
+    if (wfhRequestIdsToPersist.length > 0) {
+      const readSet = getStoredReadWfhRequestIds(String(user.id));
+      wfhRequestIdsToPersist.forEach(id => readSet.add(id));
+      saveStoredReadWfhRequestIds(String(user.id), readSet);
+    }
+
+    if (expenseNotifIdsToPersist.length > 0) {
+      const readSet = getStoredReadExpenseNotificationIds(String(user.id));
+      expenseNotifIdsToPersist.forEach(id => readSet.add(id));
+      saveStoredReadExpenseNotificationIds(String(user.id), readSet);
+    }
+
+    clientOnlyIds.forEach((id) => {
+      inFlightReadIdsRef.current.delete(id);
+      confirmedReadMutationSeqRef.current.set(id, mutationSeq);
+    });
+
+    if (toMark.length === 0) return;
+
+    try {
+      const settled = await Promise.allSettled(
+        toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)),
+      );
+
+      const failedIds: string[] = [];
+      settled.forEach((result, idx) => {
+        const clientId = toMark[idx].clientId;
+        inFlightReadIdsRef.current.delete(clientId);
+        if (result.status === 'fulfilled') {
+          confirmedReadMutationSeqRef.current.set(clientId, mutationSeq);
+        } else {
+          confirmedReadMutationSeqRef.current.delete(clientId);
+          failedIds.push(clientId);
+        }
+      });
+
+      if (failedIds.length > 0) {
+        const failedSet = new Set(failedIds);
+        setNotifications(prev =>
+          prev.map(n => (failedSet.has(n.id) ? { ...n, read: false } : n)),
+        );
         toast({
-          title: 'Unable to mark all as read',
-          description: 'Please try again.',
+          title: 'Some notifications could not be marked as read',
+          description: `${failedIds.length} notification${failedIds.length === 1 ? '' : 's'} remained unread due to a server error.`,
           variant: 'destructive',
         });
       }
-    }, [user]);
+    } catch (error) {
+      console.error('Failed to mark all as read', error);
+      const revertSet = new Set(toMark.map((item) => item.clientId));
+      toMark.forEach((item) => {
+        inFlightReadIdsRef.current.delete(item.clientId);
+        confirmedReadMutationSeqRef.current.delete(item.clientId);
+      });
+      setNotifications(prev => prev.map(n => (revertSet.has(n.id) ? { ...n, read: false } : n)));
+      toast({
+        title: 'Unable to mark all as read',
+        description: 'Please try again.',
+        variant: 'destructive',
+      });
+    }
+  }, [user]);
 
-    const clearNotification = useCallback(async (notificationId: string) => {
-      const target = notificationsRef.current.find(n => n.id === notificationId);
-      setNotifications(prev => prev.filter(n => n.id !== notificationId));
+  const clearNotification = useCallback(async (notificationId: string) => {
+    const target = notificationsRef.current.find(n => n.id === notificationId);
+    setNotifications(prev => prev.filter(n => n.id !== notificationId));
 
-      if (!user || !target) return;
+    if (!user || !target) return;
 
-          if (target.backendId || isClientPersistedNotificationId(target.id)) {
-            const dismissedKey = `dismissed_notifications_${user.id}`;
-            const dismissed = JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[];
-            const dismissToken = target.backendId ? `${target.type}:${target.backendId}` : target.id;
-            if (!dismissed.includes(dismissToken)) {
-              dismissed.push(dismissToken);
-              if (dismissed.length > 1000) dismissed.shift();
-              localStorage.setItem(dismissedKey, JSON.stringify(dismissed));
-            }
-            if (target.backendId) {
-              try {
-                await apiService.markNotificationAsRead(target.type, target.backendId);
-              } catch (e) {
-                // ignore
-              }
-            }
-  }
-    }, [user]);
+    if (target.backendId || isClientPersistedNotificationId(target.id)) {
+      const dismissedKey = `dismissed_notifications_${user.id}`;
+      const dismissed = JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[];
+      const dismissToken = target.backendId ? `${target.type}:${target.backendId}` : target.id;
+      if (!dismissed.includes(dismissToken)) {
+        dismissed.push(dismissToken);
+        if (dismissed.length > 1000) dismissed.shift();
+        localStorage.setItem(dismissedKey, JSON.stringify(dismissed));
+      }
+      if (target.backendId) {
+        try {
+          await apiService.markNotificationAsRead(target.type, target.backendId);
+        } catch (e) {
+          // ignore
+        }
+      }
+    }
+  }, [user]);
 
   const clearAll = useCallback(() => {
     setNotifications([]);
@@ -1710,25 +1710,25 @@ useEffect(() => {
   const unreadCount = notifications.filter(n => !n.read).length;
   const refreshNotifications = useCallback(() => fetchBackendNotifications(true), [fetchBackendNotifications]);
 
-const contextValue = useMemo(() => ({
-  notifications,
-  unreadCount,
-  isLoading,
-  error,
-  addNotification,
-  markAsRead,
-  markAllAsRead,
-  clearNotification,
-  clearAll,
-  refreshNotifications,
-  unlockAudioContext: unlockAudio,
-}), [notifications, unreadCount, isLoading, error, addNotification, markAsRead, markAllAsRead, clearNotification, clearAll, refreshNotifications]);
+  const contextValue = useMemo(() => ({
+    notifications,
+    unreadCount,
+    isLoading,
+    error,
+    addNotification,
+    markAsRead,
+    markAllAsRead,
+    clearNotification,
+    clearAll,
+    refreshNotifications,
+    unlockAudioContext: unlockAudio,
+  }), [notifications, unreadCount, isLoading, error, addNotification, markAsRead, markAllAsRead, clearNotification, clearAll, refreshNotifications]);
 
-return (
-  <NotificationContext.Provider value={contextValue}>
-    {children}
-  </NotificationContext.Provider>
-);
+  return (
+    <NotificationContext.Provider value={contextValue}>
+      {children}
+    </NotificationContext.Provider>
+  );
 };
 
 export const useNotifications = () => {
