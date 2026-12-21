@@ -32,7 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import SummaryCard from "@/components/ui/SummaryCard";
-import { Pagination } from "@/components/ui/pagination";
+import { LeavePagination } from "@/components/leaves/LeavePagination";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -373,9 +373,9 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
-  const [itemsPerPage, setItemsPerPage] = useState(10);
+  const [itemsPerPage, setItemsPerPage] = useState(5);
   const [historyPage, setHistoryPage] = useState(1);
-  const historyItemsPerPage = 5;
+  const [historyItemsPerPage, setHistoryItemsPerPage] = useState(5);
 
   // Details Modal
   const [selectedEmployee, setSelectedEmployee] = useState<EmployeeBalanceRow | null>(null);
@@ -1200,14 +1200,11 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
           {/* Pagination */}
           {!isLoading && filteredRows.length > 0 && (
             <div className="p-4 border-t border-gray-200 dark:border-gray-800">
-              <Pagination
+              <LeavePagination
                 currentPage={currentPage}
-                totalPages={totalPages}
                 totalItems={filteredRows.length}
                 itemsPerPage={itemsPerPage}
-                onPageChange={setCurrentPage}
                 onItemsPerPageChange={setItemsPerPage}
-                showItemsPerPage={true}
                 entriesLabel="employees"
               />
             </div>
@@ -1402,13 +1399,14 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
 
                   {activeSelectedEmployee.transactions.length > 0 && (
                     <div className="pt-2">
-                      <Pagination
+                      <LeavePagination
                         currentPage={safeHistoryPage}
-                        totalPages={historyTotalPages}
                         totalItems={activeSelectedEmployee.transactions.length}
                         itemsPerPage={historyItemsPerPage}
-                        onPageChange={setHistoryPage}
-                        showItemsPerPage={false}
+                        onItemsPerPageChange={(nextSize) => {
+                          setHistoryItemsPerPage(nextSize);
+                          setHistoryPage(1);
+                        }}
                         entriesLabel="records"
                       />
                     </div>
