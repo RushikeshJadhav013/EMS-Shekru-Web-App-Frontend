@@ -10,6 +10,21 @@ import {
   normalizeValidEmployeeId,
 } from "@/utils/employeeLookup";
 import type { CallStartRequest, CallTokenResponse } from "@/types/calling";
+import {
+  buildTaskExportEndpoint,
+  normalizeTaskExportFormat,
+  validateTaskReportBlobResponse,
+  type TaskReportExportParams,
+} from "@/utils/taskReportExport";
+
+export type {
+  TaskReportExportFormat,
+  BackendTaskReportRole,
+  BackendTaskReportStatus,
+  BackendTaskReportPriority,
+  TaskReportExportParams,
+  TaskReportFilterInput,
+} from "@/utils/taskReportExport";
 
 export type ExpenseDocumentFileMode = "view" | "download";
 
@@ -222,6 +237,23 @@ export interface TaskCommentOut {
   created_at: string;
   updated_at?: string | null;
 }
+
+export interface TaskAttachmentOut {
+  id: number;
+  task_id?: number;
+  file_name: string;
+  file_type?: string | null;
+  file_size?: number | null;
+  file_url?: string | null;
+  created_at?: string | null;
+  uploaded_at?: string | null;
+  uploaded_by?: number | string | null;
+  uploaded_by_name?: string | null;
+  user_id?: number | string | null;
+  user_name?: string | null;
+}
+
+export const MAX_TASK_ATTACHMENTS_PER_REQUEST = 15;
 
 class ApiService {
   private baseURL: string;
@@ -438,6 +470,37 @@ class ApiService {
     return slug;
   }
 
+  private buildNetworkFailureError(
+    error: unknown,
+    method: string,
+    targetUrl: string,
+    isMultipart: boolean,
+  ): Error {
+    const rawMsg = error instanceof Error && error.message ? error.message : "Failed to fetch";
+    const isLocal8000 =
+      /^https?:\/\/(localhost|127\.0\.0\.1):8000(\/|$)/i.test(this.baseURL);
+
+    let friendlyMessage: string;
+    if (isLocal8000) {
+      friendlyMessage = `Cannot connect to local backend server at ${this.baseURL} during ${method} ${targetUrl} (${rawMsg}). Ensure the backend is running on port 8000.`;
+    } else if (isMultipart) {
+      friendlyMessage = `Network or proxy error during multipart upload (${method} ${targetUrl}: ${rawMsg}). Verify the upload route is deployed on the backend and not reset by proxy/nginx size or route limits.`;
+    } else {
+      friendlyMessage = `Network or proxy error for ${method} ${targetUrl} via ${this.baseURL} (${rawMsg}).`;
+    }
+
+    const networkError = new Error(friendlyMessage) as Error & {
+      cause?: unknown;
+      requestMethod?: string;
+      requestUrl?: string;
+    };
+    networkError.name = "NetworkError";
+    networkError.cause = error;
+    networkError.requestMethod = method;
+    networkError.requestUrl = targetUrl;
+    return networkError;
+  }
+
   public async request(endpoint: string, options: RequestInit = {}) {
     let url = `${this.baseURL}${endpoint}`;
 
@@ -465,10 +528,25 @@ class ApiService {
       headers["Content-Type"] = "application/json";
     }
 
+    const method = (options.method || "GET").toUpperCase();
+    const isMultipart = options.body instanceof FormData;
+    const isTaskAttachmentRoute = endpoint.includes("/attachments");
+
     const config: RequestInit = {
       ...options,
       headers,
     };
+
+    if (import.meta.env.DEV && isTaskAttachmentRoute) {
+      console.debug("[TaskAttachments API] Request", {
+        method,
+        url,
+        isMultipart,
+        fileFieldCount: isMultipart
+          ? (options.body as FormData).getAll("files").length
+          : 0,
+      });
+    }
 
     try {
       const response = await fetch(url, config);
@@ -483,6 +561,15 @@ class ApiService {
           // If JSON parsing fails, use status text
           errorMessage =
             response.statusText || `HTTP error! status: ${response.status}`;
+        }
+
+        if (import.meta.env.DEV && isTaskAttachmentRoute) {
+          console.warn("[TaskAttachments API] HTTP Error", {
+            method,
+            url,
+            status: response.status,
+            errorMessage,
+          });
         }
 
         const error = new Error(errorMessage || `HTTP error! status: ${response.status}`);
@@ -525,22 +612,26 @@ class ApiService {
       // If not JSON, return the text as-is
       return text || null;
     } catch (error: any) {
-      // Handle network errors specifically
+      // Handle network/proxy connection drops cleanly while preserving root error & request target
       if (
         error instanceof TypeError &&
         (error.message.includes("fetch") ||
           error.message.includes("NetworkError"))
       ) {
-        const networkError = new Error(
-          `Cannot connect to backend server at ${this.baseURL}. Please ensure the backend is running on port 8000.`,
+        const networkError = this.buildNetworkFailureError(
+          error,
+          method,
+          url,
+          isMultipart,
         );
-        networkError.name = "NetworkError";
-        // Only log network errors in development, suppress in production
         if (import.meta.env.DEV) {
-          console.warn(
-            "Network error (backend may be down):",
-            networkError.message,
-          );
+          console.warn("[ApiService] Network/proxy failure:", {
+            method,
+            url,
+            isMultipart,
+            originalMessage: error.message,
+            formattedMessage: networkError.message,
+          });
         }
         throw networkError;
       }
@@ -658,7 +749,7 @@ class ApiService {
         (error.message.includes("fetch") ||
           error.message.includes("NetworkError"))
       ) {
-        throw new Error(`Cannot connect to backend server at ${this.baseURL}.`);
+        throw this.buildNetworkFailureError(error, "GET", url, false);
       }
       throw error;
     }
@@ -2340,6 +2431,252 @@ class ApiService {
     });
   }
 
+  private normalizeTaskAttachmentsResponse(rawResponse: unknown): TaskAttachmentOut[] {
+    let rawList: unknown[] = [];
+    if (Array.isArray(rawResponse)) {
+      rawList = rawResponse;
+    } else if (rawResponse && typeof rawResponse === "object") {
+      const payload = rawResponse as {
+        attachments?: unknown;
+        data?: unknown;
+        items?: unknown;
+      };
+      if (Array.isArray(payload.attachments)) rawList = payload.attachments;
+      else if (Array.isArray(payload.data)) rawList = payload.data;
+      else if (Array.isArray(payload.items)) rawList = payload.items;
+    }
+
+    return rawList.reduce<TaskAttachmentOut[]>((acc, item) => {
+      if (!item || typeof item !== "object") return acc;
+      const obj = item as Record<string, unknown>;
+      const rawId = obj.id ?? obj.attachment_id;
+      const numericId = typeof rawId === "number" ? rawId : Number(rawId);
+      if (!Number.isInteger(numericId) || numericId <= 0) {
+        return acc;
+      }
+
+      const rawTaskId = obj.task_id;
+      const numericTaskId =
+        typeof rawTaskId === "number"
+          ? rawTaskId
+          : rawTaskId !== undefined && rawTaskId !== null
+            ? Number(rawTaskId)
+            : undefined;
+
+      const rawFileName =
+        typeof obj.file_name === "string" && obj.file_name.trim()
+          ? obj.file_name.trim()
+          : typeof obj.name === "string" && obj.name.trim()
+            ? obj.name.trim()
+            : `attachment-${numericId}`;
+
+      const rawFileUrl =
+        typeof obj.file_url === "string" && obj.file_url.trim()
+          ? obj.file_url.trim()
+          : typeof obj.url === "string" && obj.url.trim()
+            ? obj.url.trim()
+            : null;
+
+      const rawSize = obj.file_size ?? obj.size;
+      const parsedSize =
+        typeof rawSize === "number" && Number.isFinite(rawSize)
+          ? rawSize
+          : null;
+
+      acc.push({
+        id: numericId,
+        task_id:
+          numericTaskId !== undefined && Number.isInteger(numericTaskId) && numericTaskId > 0
+            ? numericTaskId
+            : undefined,
+        file_name: rawFileName,
+        file_type:
+          typeof obj.file_type === "string"
+            ? obj.file_type
+            : typeof obj.mime_type === "string"
+              ? obj.mime_type
+              : null,
+        file_size: parsedSize,
+        file_url: rawFileUrl,
+        created_at: typeof obj.created_at === "string" ? obj.created_at : null,
+        uploaded_at:
+          typeof obj.uploaded_at === "string"
+            ? obj.uploaded_at
+            : typeof obj.created_at === "string"
+              ? obj.created_at
+              : null,
+        uploaded_by:
+          typeof obj.uploaded_by === "number" || typeof obj.uploaded_by === "string"
+            ? obj.uploaded_by
+            : null,
+        uploaded_by_name:
+          typeof obj.uploaded_by_name === "string"
+            ? obj.uploaded_by_name
+            : typeof obj.user_name === "string"
+              ? obj.user_name
+              : null,
+        user_id:
+          typeof obj.user_id === "number" || typeof obj.user_id === "string"
+            ? obj.user_id
+            : null,
+        user_name: typeof obj.user_name === "string" ? obj.user_name : null,
+      });
+      return acc;
+    }, []);
+  }
+
+  private validateDedicatedAttachmentFiles(files: File[]): void {
+    if (files.length > MAX_TASK_ATTACHMENTS_PER_REQUEST) {
+      throw new Error(
+        `Maximum ${MAX_TASK_ATTACHMENTS_PER_REQUEST} files can be uploaded per request.`,
+      );
+    }
+    this.validateTaskCommentUploadFiles(files);
+  }
+
+  // Dedicated Task Attachments APIs
+  async uploadTaskAttachments(taskId: number, files: File[]): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to upload task attachments.");
+    }
+    const validFiles = files.filter((f): f is File => f instanceof File);
+    if (validFiles.length === 0) {
+      throw new Error("Please select at least one valid attachment file.");
+    }
+    this.validateDedicatedAttachmentFiles(validFiles);
+
+    const formData = new FormData();
+    validFiles.forEach((file) => {
+      formData.append("files", file);
+    });
+
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      method: "POST",
+      body: formData,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async getTaskAttachments(
+    taskId: number,
+    signal?: AbortSignal,
+  ): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return [];
+    }
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      signal,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async updateTaskAttachments(
+    taskId: number,
+    keepAttachmentIds: number[],
+    newFiles: File[] = [],
+  ): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to update task attachments.");
+    }
+
+    const sanitizedKeepIds = Array.from(
+      new Set(
+        keepAttachmentIds.map((id) => {
+          if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) {
+            throw new Error("Invalid attachment ID in keep_attachment_ids.");
+          }
+          return id;
+        }),
+      ),
+    );
+
+    const validNewFiles = newFiles.filter((f): f is File => f instanceof File);
+    if (validNewFiles.length > 0) {
+      this.validateDedicatedAttachmentFiles(validNewFiles);
+    }
+
+    const formData = new FormData();
+    // Always append keep_attachment_ids (empty string "" intentionally clears all existing attachments)
+    formData.append("keep_attachment_ids", sanitizedKeepIds.join(","));
+    validNewFiles.forEach((file) => {
+      formData.append("files", file);
+    });
+
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      method: "PUT",
+      body: formData,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async getTaskAttachmentFile(
+    taskId: number,
+    attachmentId: number,
+    fileUrl?: string | null,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const companySlug = this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to access task attachment.");
+    }
+    if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+      throw new Error("Valid attachment ID is required to access task attachment.");
+    }
+
+    const canonicalEndpoint = `/tasks/${taskId}/attachments/${attachmentId}/file`;
+    const trimmedUrl = (fileUrl || "").trim();
+
+    if (trimmedUrl) {
+      const resolvedUrl = this.resolveFileUrl(trimmedUrl);
+      if (this.isTrustedBackendUrl(trimmedUrl, resolvedUrl)) {
+        try {
+          const originBase =
+            typeof window !== "undefined" ? window.location.origin : "http://localhost";
+          const parsedResolved = new URL(resolvedUrl, originBase);
+          const expectedSuffix = `/tasks/${taskId}/attachments/${attachmentId}/file`;
+          const expectedTenantPath = `/${companySlug}${expectedSuffix}`;
+          if (
+            parsedResolved.pathname.endsWith(expectedTenantPath) ||
+            parsedResolved.pathname.endsWith(expectedSuffix)
+          ) {
+            const normalizedBasePath = new URL(
+              this.baseURL.replace(/\/+$/, "") || "/",
+              originBase,
+            ).pathname.replace(/\/+$/, "");
+            let relativeEndpoint = parsedResolved.pathname;
+            if (normalizedBasePath && relativeEndpoint.startsWith(normalizedBasePath)) {
+              relativeEndpoint = relativeEndpoint.slice(normalizedBasePath.length) || "/";
+            }
+            if (!relativeEndpoint.startsWith("/")) {
+              relativeEndpoint = `/${relativeEndpoint}`;
+            }
+            return this.download(`${relativeEndpoint}${parsedResolved.search}`, { signal });
+          }
+        } catch {
+          // Fallback safely to canonical endpoint
+        }
+      }
+    }
+
+    return this.download(canonicalEndpoint, { signal });
+  }
+
+  async deleteTaskAttachment(taskId: number, attachmentId: number): Promise<void> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to delete task attachment.");
+    }
+    if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+      throw new Error("Valid attachment ID is required to delete task attachment.");
+    }
+    await this.request(`/tasks/${taskId}/attachments/${attachmentId}`, {
+      method: "DELETE",
+    });
+  }
+
   /**
    * Resolves a backend-returned file path (e.g. `/uploads/...`, `uploads/...`, or `https://...`)
    * without double-prefixing `/api` or `/{company_slug}`.
@@ -3779,6 +4116,21 @@ class ApiService {
     const queryString = queryParams.toString();
     const endpoint = `/reports/task-management${queryString ? `?${queryString}` : ""}`;
     return this.download(endpoint);
+  }
+
+  async exportTaskReport(
+    params: TaskReportExportParams = {},
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    this.requireCompanySlug();
+    const expectedFormat = normalizeTaskExportFormat(params.format);
+    const endpoint = buildTaskExportEndpoint({
+      ...params,
+      format: expectedFormat,
+    });
+    const blob = await this.download(endpoint, signal ? { signal } : {});
+    validateTaskReportBlobResponse(blob, expectedFormat);
+    return blob;
   }
 
   async getAccessibleCompanies(): Promise<any[]> {

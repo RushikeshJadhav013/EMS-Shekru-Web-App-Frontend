@@ -30,6 +30,7 @@ import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCall } from '@/contexts/CallContext';
 import { CallButton } from '@/components/chat/calling/CallButton';
+import { derivePeerIdsFromIndividualChatId } from '@/services/calling/participantResolution';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -674,26 +675,35 @@ const ChatBox: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">
-          <CallButton
-            callType="audio"
-            isGroup={displayedChat.type === 'group'}
-            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'audio' && activeCall.status === 'requesting_media')}
-            disabled={
-              Boolean(activeCall) ||
-              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
-            }
-            onClick={() => startCall(displayedChat, 'audio')}
-          />
-          <CallButton
-            callType="video"
-            isGroup={displayedChat.type === 'group'}
-            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'video' && activeCall.status === 'requesting_media')}
-            disabled={
-              Boolean(activeCall) ||
-              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
-            }
-            onClick={() => startCall(displayedChat, 'video')}
-          />
+          {(() => {
+            const hasBlockingCall = Boolean(
+              activeCall && !['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
+            );
+            const hasCallablePeer =
+              (displayedChat.participants || []).some(
+                (p: { userId?: string | number }) => String(p.userId) !== String(user?.id),
+              ) ||
+              (displayedChat.type === 'individual' &&
+                derivePeerIdsFromIndividualChatId(String(displayedChat.id), user?.id).length > 0);
+            return (
+              <>
+                <CallButton
+                  callType="audio"
+                  isGroup={displayedChat.type === 'group'}
+                  isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'audio' && activeCall.status === 'requesting_media')}
+                  disabled={hasBlockingCall || !hasCallablePeer}
+                  onClick={() => startCall(displayedChat, 'audio')}
+                />
+                <CallButton
+                  callType="video"
+                  isGroup={displayedChat.type === 'group'}
+                  isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'video' && activeCall.status === 'requesting_media')}
+                  disabled={hasBlockingCall || !hasCallablePeer}
+                  onClick={() => startCall(displayedChat, 'video')}
+                />
+              </>
+            );
+          })()}
           <DropdownMenu open={isOptionsMenuOpen} onOpenChange={setIsOptionsMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors">

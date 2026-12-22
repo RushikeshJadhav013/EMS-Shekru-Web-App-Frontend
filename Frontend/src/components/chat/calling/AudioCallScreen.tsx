@@ -4,6 +4,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { CallControls } from './CallControls';
 import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
+import { isPlaceholderDisplayName } from '@/services/calling/participantResolution';
 import type { CallSession, MediaDeviceOption } from '@/types/calling';
 
 interface AudioCallScreenProps {
@@ -34,12 +35,21 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   const remoteParticipants = call.participants.filter((p) => !p.isLocal);
   const primaryPeer = remoteParticipants[0];
   const remoteAudioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const resolvedDisplayName =
+    call.callMode === 'individual' &&
+      primaryPeer?.name &&
+      !isPlaceholderDisplayName(primaryPeer.name, primaryPeer.userId)
+      ? primaryPeer.name
+      : call.chatName;
 
   useEffect(() => {
     remoteParticipants.forEach((p) => {
       const audioEl = remoteAudioRefs.current.get(p.userId);
       if (audioEl) {
-        audioEl.srcObject = p.stream || null;
+        const nextStream = p.stream || null;
+        if (audioEl.srcObject !== nextStream) {
+          audioEl.srcObject = nextStream;
+        }
         if (selectedAudioOutputId) {
           applyAudioOutputDevice(audioEl, selectedAudioOutputId);
         }
@@ -47,7 +57,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
     });
   }, [remoteParticipants, selectedAudioOutputId]);
 
-  const initials = call.chatName
+  const initials = resolvedDisplayName
     .split(' ')
     .filter(Boolean)
     .slice(0, 2)
@@ -111,9 +121,8 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
                   className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs"
                 >
                   <span
-                    className={`h-2 w-2 rounded-full ${
-                      p.connectionState === 'connected' ? 'bg-emerald-400' : 'bg-slate-500'
-                    }`}
+                    className={`h-2 w-2 rounded-full ${p.connectionState === 'connected' ? 'bg-emerald-400' : 'bg-slate-500'
+                      }`}
                   />
                   <span className="truncate max-w-[130px]">
                     {p.isLocal ? `${p.name} (You)` : p.name}
@@ -125,13 +134,13 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         ) : (
           <div className="space-y-4">
             <Avatar className="h-28 w-28 mx-auto border-4 border-slate-700/80 shadow-2xl">
-              <AvatarImage src={primaryPeer?.avatar} alt={call.chatName} />
+              <AvatarImage src={primaryPeer?.avatar} alt={resolvedDisplayName} />
               <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-3xl font-bold">
                 {initials}
               </AvatarFallback>
             </Avatar>
             <div>
-              <h2 className="text-2xl font-bold tracking-tight">{call.chatName}</h2>
+              <h2 className="text-2xl font-bold tracking-tight">{resolvedDisplayName}</h2>
               <p className="text-sm text-slate-300 mt-1 flex items-center justify-center gap-1.5">
                 <Phone className="h-3.5 w-3.5 text-emerald-400" />
                 <span>{statusText}</span>
