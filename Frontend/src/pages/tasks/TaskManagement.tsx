@@ -36,6 +36,12 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Table,
   TableBody,
   TableCell,
@@ -102,6 +108,11 @@ import {
   nowIST,
 } from "@/utils/timezone";
 import { apiService, TaskAttachmentOut, TaskCommentOut } from "@/lib/api";
+import { ExportTaskReportModal } from "@/components/tasks/ExportTaskReportModal";
+import {
+  buildExportEmployeeOptions,
+  buildExportProjectOptions,
+} from "@/utils/taskReportExport";
 import { TaskCommentAttachment } from "@/components/tasks/TaskCommentAttachment";
 import {
   getEmployeeLookupScopeKey,
@@ -967,6 +978,11 @@ const TaskManagement: React.FC = () => {
     useState<string>("all");
   const [isExporting, setIsExporting] = useState(false);
   const [isProjectExporting, setIsProjectExporting] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isTaskReportExportOpen, setIsTaskReportExportOpen] = useState(false);
+  const [isEmployeesLoading, setIsEmployeesLoading] = useState(false);
+  const [employeeLoadError, setEmployeeLoadError] = useState<string | null>(null);
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   // Pagination states
   const [taskCurrentPage, setTaskCurrentPage] = useState(1);
@@ -1376,6 +1392,8 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
+    setIsEmployeesLoading(true);
+    setEmployeeLoadError(null);
     try {
       // Now all roles including employee can fetch (at least their own list or filtered list if required)
       // Removed role check to allow employee role to load necessary data for task creation
@@ -1412,6 +1430,7 @@ const TaskManagement: React.FC = () => {
       console.error("Failed to fetch employees", error);
 
       const errorMessage = error.message || "";
+      setEmployeeLoadError(errorMessage || "Unable to load employees from server.");
       if (error.status === 409 || errorMessage.includes("409") || errorMessage.includes("Scope conflict") || errorMessage.includes("Multiple company")) {
         setActiveScopeError(true);
       }
@@ -1423,6 +1442,8 @@ const TaskManagement: React.FC = () => {
           variant: "destructive",
         });
       }
+    } finally {
+      setIsEmployeesLoading(false);
     }
   }, [
     authToken,
@@ -1634,6 +1655,7 @@ const TaskManagement: React.FC = () => {
   useEffect(() => {
     fetchEmployees();
     setIsProjectsLoading(true);
+    setProjectLoadError(null);
     apiService.getProjects().then(async data => {
       const projectList = Array.isArray(data) ? data : (data as any)?.projects || (data as any)?.data || [];
       const normalizedProjects = await Promise.all(projectList.map(async (p: any) => {
@@ -1720,7 +1742,10 @@ const TaskManagement: React.FC = () => {
       if (allProjectTasks.length > 0) {
         setTasks((prev) => mergeTasksPreservingProject(prev, allProjectTasks));
       }
-    }).catch(err => console.error("Failed to fetch projects", err))
+    }).catch((err: unknown) => {
+      console.error("Failed to fetch projects", err);
+      setProjectLoadError(err instanceof Error ? err.message : "Unable to load projects from server.");
+    })
       .finally(() => setIsProjectsLoading(false));
   }, [fetchEmployees]);
 
@@ -1951,6 +1976,95 @@ const TaskManagement: React.FC = () => {
     }
     return map;
   }, [employees, user, userId, userCache, normalizedUserRole]);
+
+  const isAdminUser = normalizedUserRole === "admin";
+
+  const taskReportCompanyContextKey = useMemo(() => {
+    const companySlug = localStorage.getItem("company_slug") || "";
+    const companyId = String(
+      user?.company_id ?? localStorage.getItem("companyId") ?? debugCompanyId ?? "",
+    );
+    const branchId = String(
+      user?.branch_id ?? localStorage.getItem("branchId") ?? debugBranchId ?? "",
+    );
+    return `${userId ?? "anon"}|${normalizedUserRole ?? "none"}|${companySlug}|${companyId}|${branchId}`;
+  }, [
+    userId,
+    normalizedUserRole,
+    user?.company_id,
+    user?.branch_id,
+    debugCompanyId,
+    debugBranchId,
+  ]);
+
+  const exportEmployeeOptions = useMemo(() => {
+    if (!isAdminUser) return [];
+    const mergedSources = [
+      ...extendedEmployees,
+      ...Array.from(userCache.values()),
+      ...(user && userId
+        ? [
+            {
+              userId,
+              name: user.name,
+              email: user.email,
+              role: normalizedUserRole,
+              department: user.department,
+            },
+          ]
+        : []),
+    ];
+    return buildExportEmployeeOptions(mergedSources);
+  }, [
+    isAdminUser,
+    extendedEmployees,
+    userCache,
+    user,
+    userId,
+    normalizedUserRole,
+  ]);
+
+  const exportProjectOptions = useMemo(() => {
+    if (!isAdminUser) return [];
+    return buildExportProjectOptions(projects);
+  }, [isAdminUser, projects]);
+
+  useEffect(() => {
+    if (!isAdminUser && isTaskReportExportOpen) {
+      setIsTaskReportExportOpen(false);
+    }
+  }, [isAdminUser, isTaskReportExportOpen]);
+
+  const handleOpenTaskReportModal = useCallback(() => {
+    if (!isAdminUser) {
+      toast({
+        title: "Access Denied",
+        description: "Only Admin users are authorized to export task reports.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setIsExportMenuOpen(false);
+    if (employees.length === 0 && !isEmployeesLoading) {
+      fetchEmployees();
+    }
+    window.setTimeout(() => {
+      setIsTaskReportExportOpen(true);
+    }, 0);
+  }, [
+    isAdminUser,
+    toast,
+    employees.length,
+    isEmployeesLoading,
+    fetchEmployees,
+  ]);
+
+  const handleOpenLegacyExportDialog = useCallback(() => {
+    setIsExportMenuOpen(false);
+    window.setTimeout(() => {
+      setIsExportDialogOpen(true);
+    }, 0);
+  }, []);
 
   const getAssigneeLabel = useCallback(
     (assigneeId: string) => {
@@ -6322,17 +6436,73 @@ const TaskManagement: React.FC = () => {
                     {user && (
                       <div className="flex flex-col gap-2">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Actions</Label>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setIsExportDialogOpen(true)}
-                          className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600
-                          dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-6"
-                          style={{}}
-                        >
-                          <Download className="h-4 w-4" />
-                          Export
-                        </Button>
+                        {isAdminUser ? (
+                          <DropdownMenu
+                            open={isExportMenuOpen}
+                            onOpenChange={setIsExportMenuOpen}
+                          >
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-5"
+                              >
+                                <Download className="h-4 w-4" />
+                                Export
+                                <ChevronDown className="h-4 w-4 opacity-75" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="end"
+                              className="w-72 p-1.5 border border-slate-200 dark:border-slate-800 shadow-lg"
+                            >
+                              <DropdownMenuItem
+                                onSelect={handleOpenTaskReportModal}
+                                className="flex items-start gap-3 p-2.5 cursor-pointer rounded-md"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
+                                  <FileSpreadsheet className="h-4 w-4" />
+                                </div>
+                                <div className="flex flex-col min-w-0">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Task Report
+                                  </span>
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Advanced filters · PDF / CSV
+                                  </span>
+                                </div>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={handleOpenLegacyExportDialog}
+                                className="flex items-start gap-3 p-2.5 cursor-pointer rounded-md"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                                  <FileText className="h-4 w-4" />
+                                </div>
+                                <div className="flex flex-col min-w-0">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Task Management Report
+                                  </span>
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Period-based PDF report
+                                  </span>
+                                </div>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsExportDialogOpen(true)}
+                            className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600
+                            dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-6"
+                            style={{}}
+                          >
+                            <Download className="h-4 w-4" />
+                            Export
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -9458,6 +9628,21 @@ const TaskManagement: React.FC = () => {
           </div>
         </DialogContent>
       </Dialog>
+
+      {isAdminUser && (
+        <ExportTaskReportModal
+          open={isTaskReportExportOpen}
+          onOpenChange={setIsTaskReportExportOpen}
+          isAdmin={isAdminUser}
+          employees={exportEmployeeOptions}
+          projects={exportProjectOptions}
+          isEmployeesLoading={isEmployeesLoading}
+          isProjectsLoading={isProjectsLoading}
+          employeeLoadError={employeeLoadError}
+          projectLoadError={projectLoadError}
+          companyContextKey={taskReportCompanyContextKey}
+        />
+      )}
 
       {/* Pass History Dialog */}
       <Dialog

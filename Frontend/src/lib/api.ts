@@ -10,6 +10,21 @@ import {
   normalizeValidEmployeeId,
 } from "@/utils/employeeLookup";
 import type { CallStartRequest, CallTokenResponse } from "@/types/calling";
+import {
+  buildTaskExportEndpoint,
+  normalizeTaskExportFormat,
+  validateTaskReportBlobResponse,
+  type TaskReportExportParams,
+} from "@/utils/taskReportExport";
+
+export type {
+  TaskReportExportFormat,
+  BackendTaskReportRole,
+  BackendTaskReportStatus,
+  BackendTaskReportPriority,
+  TaskReportExportParams,
+  TaskReportFilterInput,
+} from "@/utils/taskReportExport";
 
 export type ExpenseDocumentFileMode = "view" | "download";
 
@@ -4084,6 +4099,21 @@ class ApiService {
     const queryString = queryParams.toString();
     const endpoint = `/reports/task-management${queryString ? `?${queryString}` : ""}`;
     return this.download(endpoint);
+  }
+
+  async exportTaskReport(
+    params: TaskReportExportParams = {},
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    this.requireCompanySlug();
+    const expectedFormat = normalizeTaskExportFormat(params.format);
+    const endpoint = buildTaskExportEndpoint({
+      ...params,
+      format: expectedFormat,
+    });
+    const blob = await this.download(endpoint, signal ? { signal } : {});
+    validateTaskReportBlobResponse(blob, expectedFormat);
+    return blob;
   }
 
   async getAccessibleCompanies(): Promise<any[]> {
