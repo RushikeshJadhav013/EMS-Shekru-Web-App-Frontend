@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useSearchParams, useLocation, useNavigate } from "react-router-dom";
 import TruncatedText from "@/components/ui/TruncatedText";
-import { Pagination } from "@/components/ui/pagination";
+import { LeavePagination } from "@/components/leaves/LeavePagination";
 import { useLeaveBalance } from "@/contexts/LeaveBalanceContext";
 import { useHolidays } from "@/contexts/HolidayContext";
 import { useNotifications } from "@/contexts/NotificationContext";
@@ -356,18 +356,18 @@ export default function LeaveManagement() {
 
   // Pagination states for approval requests
   const [approvalCurrentPage, setApprovalCurrentPage] = useState(1);
-  const [approvalItemsPerPage, setApprovalItemsPerPage] = useState(10);
+  const [approvalItemsPerPage, setApprovalItemsPerPage] = useState(5);
   const [expandedReasons, setExpandedReasons] = useState<Set<string>>(
     new Set(),
   );
 
   // Pagination states for approval history
   const [historyCurrentPage, setHistoryCurrentPage] = useState(1);
-  const [historyItemsPerPage, setHistoryItemsPerPage] = useState(20);
+  const [historyItemsPerPage, setHistoryItemsPerPage] = useState(5);
 
   // Pagination states for My Leave History
   const [myLeaveCurrentPage, setMyLeaveCurrentPage] = useState(1);
-  const [myLeaveItemsPerPage, setMyLeaveItemsPerPage] = useState(10);
+  const [myLeaveItemsPerPage, setMyLeaveItemsPerPage] = useState(5);
 
   // Leave export states
   const [leaveStartDate, setLeaveStartDate] = useState(
@@ -2071,6 +2071,21 @@ export default function LeaveManagement() {
     getFilteredApprovalHistory.length / historyItemsPerPage,
   );
 
+  const handleApprovalItemsPerPageChange = useCallback((size: number) => {
+    setApprovalItemsPerPage(size);
+    setApprovalCurrentPage(1);
+  }, []);
+
+  const handleHistoryItemsPerPageChange = useCallback((size: number) => {
+    setHistoryItemsPerPage(size);
+    setHistoryCurrentPage(1);
+  }, []);
+
+  const handleMyLeaveItemsPerPageChange = useCallback((size: number) => {
+    setMyLeaveItemsPerPage(size);
+    setMyLeaveCurrentPage(1);
+  }, []);
+
   // Reset pagination when filters change
   useEffect(() => {
     setApprovalCurrentPage(1);
@@ -2911,18 +2926,11 @@ export default function LeaveManagement() {
                       })}
                     {getFilteredLeaveRequests.length > 0 && (
                       <div className="mt-6 px-2">
-                        <Pagination
+                        <LeavePagination
                           currentPage={myLeaveCurrentPage}
-                          totalPages={Math.ceil(
-                            getFilteredLeaveRequests.length /
-                            myLeaveItemsPerPage,
-                          )}
                           totalItems={getFilteredLeaveRequests.length}
                           itemsPerPage={myLeaveItemsPerPage}
-                          onPageChange={setMyLeaveCurrentPage}
-                          onItemsPerPageChange={setMyLeaveItemsPerPage}
-                          showItemsPerPage={true}
-                          showEntriesInfo={true}
+                          onItemsPerPageChange={handleMyLeaveItemsPerPageChange}
                         />
                       </div>
                     )}
@@ -3739,15 +3747,11 @@ export default function LeaveManagement() {
                     {/* Pagination for Approval Requests */}
                     {getFilteredApprovalRequests.length > 0 && (
                       <div className="mt-6 px-2">
-                        <Pagination
+                        <LeavePagination
                           currentPage={approvalCurrentPage}
-                          totalPages={approvalTotalPages}
                           totalItems={getFilteredApprovalRequests.length}
                           itemsPerPage={approvalItemsPerPage}
-                          onPageChange={setApprovalCurrentPage}
-                          onItemsPerPageChange={setApprovalItemsPerPage}
-                          showItemsPerPage={true}
-                          showEntriesInfo={true}
+                          onItemsPerPageChange={handleApprovalItemsPerPageChange}
                         />
                       </div>
                     )}
@@ -3895,14 +3899,11 @@ export default function LeaveManagement() {
                         {/* Pagination for Approval History */}
                         {getFilteredApprovalHistory.length > 0 && (
                           <div className="mt-6 px-2">
-                            <Pagination
+                            <LeavePagination
                               currentPage={historyCurrentPage}
-                              totalPages={historyTotalPages}
                               totalItems={getFilteredApprovalHistory.length}
                               itemsPerPage={historyItemsPerPage}
-                              onPageChange={setHistoryCurrentPage}
-                              onItemsPerPageChange={setHistoryItemsPerPage}
-                              showItemsPerPage={true}
+                              onItemsPerPageChange={handleHistoryItemsPerPageChange}
                             />
                           </div>
                         )}

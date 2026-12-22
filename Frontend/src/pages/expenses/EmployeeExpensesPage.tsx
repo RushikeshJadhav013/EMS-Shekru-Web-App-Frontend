@@ -1904,9 +1904,9 @@ export default function EmployeeExpensesPage() {
                     <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[120px] whitespace-nowrap">
                       Status
                     </TableHead>
-                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center w-[135px] whitespace-nowrap">
+                    <TableHead className="font-bold text-black dark:text-white text-sm py-3.5 px-3 text-center min-w-[150px] w-[165px] whitespace-nowrap">
                       Actions
-                    </TableHead>
+                      </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

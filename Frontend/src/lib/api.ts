@@ -1081,19 +1081,36 @@ class ApiService {
   // Create a new employee
   async createEmployee(employeeData: EmployeeData): Promise<Employee> {
     const formData = new FormData();
+    const optionalBlankKeys = new Set([
+      "alternate_phone",
+      "resignation_date",
+      "manager_id",
+      "designation",
+    ]);
 
-    // Add all fields to FormData
+    // Add all valid fields to FormData; omit empty optional fields and invalid sentinel values
     Object.entries(employeeData).forEach(([key, value]) => {
-      if (value !== undefined && value !== null) {
-        if (key === "profile_photo") {
-          if (value instanceof File) {
-            formData.append(key, value);
-          }
-          // Skip string URLs or empty strings for creation
-        } else {
-          formData.append(key, String(value));
+      if (value === undefined || value === null) return;
+
+      if (key === "profile_photo") {
+        if (value instanceof File) {
+          formData.append(key, value);
         }
+        return;
       }
+
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) return;
+        formData.append(key, String(value));
+        return;
+      }
+
+      const strVal = String(value);
+      const trimmed = strVal.trim();
+      if (trimmed === "undefined" || trimmed === "null") return;
+      if (optionalBlankKeys.has(key) && trimmed === "") return;
+
+      formData.append(key, strVal);
     });
 
     const response = await this.request("/employees/register", {

@@ -137,49 +137,50 @@ const WorkSummaryDialog: React.FC<WorkSummaryDialogProps> = ({
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="text-[16px] font-bold flex items-center gap-2" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
-            <FileText className="h-5 w-5 text-blue-500" />
-            Work Summary
+      <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+        <DialogHeader className="shrink-0 min-w-0">
+          <DialogTitle className="text-[16px] font-bold flex items-center gap-2 min-w-0" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+            <FileText className="h-5 w-5 text-blue-500 shrink-0" />
+            <span className="truncate">Work Summary</span>
           </DialogTitle>
-          <DialogDescription className="text-[14px]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+          <DialogDescription className="text-[14px] break-words [overflow-wrap:anywhere]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
             Please provide a summary of your work before checking out.
             {hasOverdueTasks && ' You also need to explain why tasks due today are not completed.'}
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-6">
+        <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden pr-1 space-y-6">
           {/* Overdue Tasks Warning */}
           {hasOverdueTasks && (
-            <Card className="border-orange-200 bg-orange-50">
-              <CardHeader className="pb-3">
-                <CardTitle className="flex items-center gap-2 text-orange-800">
-                  <AlertTriangle className="h-5 w-5" />
-                  Tasks Due Today
+            <Card className="border-orange-200 bg-orange-50 min-w-0 max-w-full overflow-hidden">
+              <CardHeader className="pb-3 min-w-0">
+                <CardTitle className="flex items-center gap-2 text-orange-800 min-w-0">
+                  <AlertTriangle className="h-5 w-5 shrink-0" />
+                  <span>Tasks Due Today</span>
                 </CardTitle>
-                <CardDescription className="text-orange-700">
+                <CardDescription className="text-orange-700 break-words [overflow-wrap:anywhere]">
                   You have {overdueTasks.length} task(s) due today that are not completed.
                   Please provide a reason below.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="pt-0">
-                <div className="space-y-2">
+              <CardContent className="pt-0 min-w-0 max-w-full">
+                <div className="space-y-2 min-w-0 max-w-full">
                   {overdueTasks.map((task) => (
-                    <div key={task.task_id} className="flex items-center justify-between p-3 bg-white rounded-lg border border-orange-200">
-                      <div className="flex-1">
-                        <div className="font-medium text-gray-900">
+                    <div key={task.task_id} className="flex items-center justify-between gap-2 p-3 bg-white rounded-lg border border-orange-200 min-w-0 max-w-full">
+                      <div className="flex-1 min-w-0 max-w-full">
+                        <div className="font-medium text-gray-900 min-w-0 max-w-full">
                           <TruncatedText
                             text={task.title}
                             maxLength={40}
                             showToggle={false}
+                            className="block w-full max-w-full min-w-0 break-words [overflow-wrap:anywhere]"
                           />
                         </div>
-                        <p className="text-sm text-gray-600">
+                        <p className="text-sm text-gray-600 break-words [overflow-wrap:anywhere]">
                           Due: {formatDateIST(task.due_date, 'MMM dd, yyyy')} • Status: {task.status}
                         </p>
                       </div>
-                      <Badge variant="outline" className="text-orange-600 border-orange-300">
+                      <Badge variant="outline" className="text-orange-600 border-orange-300 shrink-0">
                         {task.priority}
                       </Badge>
                     </div>
@@ -190,7 +191,7 @@ const WorkSummaryDialog: React.FC<WorkSummaryDialogProps> = ({
           )}
 
           {/* Work Summary */}
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0 max-w-full">
             <Label htmlFor="work-summary" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
               Today's Work Summary *
             </Label>
@@ -199,18 +200,18 @@ const WorkSummaryDialog: React.FC<WorkSummaryDialogProps> = ({
               placeholder="Describe what you accomplished today, key tasks completed, challenges faced, and any important updates..."
               value={workSummary}
               onChange={(e) => setWorkSummary(sanitizeAlphaNumText(e.target.value))}
-              className="min-h-[120px] resize-none placeholder:text-black placeholder:text-[14px] text-[14px]"
+              className="w-full min-w-0 max-w-full min-h-[120px] resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-black placeholder:text-[14px] text-[14px]"
               style={{ fontFamily: 'Outfit, sans-serif' }}
               disabled={isSubmitting}
             />
-            <p className="text-[12px] font-medium" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+            <p className="text-[12px] font-medium break-words" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
               Provide a brief summary of your work activities for today.
             </p>
           </div>
 
           {/* Deadline Reason (only if there are overdue tasks) */}
           {hasOverdueTasks && (
-            <div className="space-y-2">
+            <div className="space-y-2 min-w-0 max-w-full">
               <Label htmlFor="deadline-reason" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Task Deadline Reason (Optional)
               </Label>
@@ -219,14 +220,14 @@ const WorkSummaryDialog: React.FC<WorkSummaryDialogProps> = ({
                 placeholder="Explain why the task(s) due today could not be completed. Be specific about the challenges, dependencies, or circumstances that prevented completion..."
                 value={deadlineReason}
                 onChange={(e) => handleDeadlineReasonChange(e.target.value)}
-                className={`min-h-[100px] resize-none placeholder:text-black placeholder:text-[14px] text-[14px] ${reasonError ? 'border-red-300 focus:border-red-500' : ''}`}
+                className={`w-full min-w-0 max-w-full min-h-[100px] resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-black placeholder:text-[14px] text-[14px] ${reasonError ? 'border-red-300 focus:border-red-500' : ''}`}
                 style={{ fontFamily: 'Outfit, sans-serif' }}
                 disabled={isSubmitting}
               />
               {reasonError && (
-                <p className="text-sm text-red-600">{reasonError}</p>
+                <p className="text-sm text-red-600 break-words [overflow-wrap:anywhere]">{reasonError}</p>
               )}
-              <p className="text-[12px] font-medium" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+              <p className="text-[12px] font-medium break-words" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Minimum 15 characters required. Cannot contain only numbers.
               </p>
             </div>
@@ -241,7 +242,7 @@ const WorkSummaryDialog: React.FC<WorkSummaryDialogProps> = ({
           )}
         </div>
 
-        <div className="flex justify-end gap-2 pt-4 border-t">
+        <div className="flex justify-end gap-2 pt-4 border-t shrink-0">
           <Button
             variant="outline"
             onClick={onClose}

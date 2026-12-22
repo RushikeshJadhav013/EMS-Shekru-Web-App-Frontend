@@ -1800,8 +1800,9 @@ export default function EmployeeManagement() {
       allEmployees.length > 0 ? knownEmployees : await loadAllEmployeesForValidation();
 
     // Run field validations so inline required messages display together on submit
-    const profilePhotoValidationError = imageFile ? '' : 'Profile photo is required';
-    setProfilePhotoError(profilePhotoValidationError);
+    // Profile photo is optional
+    const profilePhotoValidationError = '';
+    setProfilePhotoError('');
 
     const employeeIdValidation = validateEmployeeId(formData.employeeId || '', false, employeeDirectory);
     const employeeIdValidationError = employeeIdValidation.valid ? '' : employeeIdValidation.message;
@@ -1826,11 +1827,12 @@ export default function EmployeeManagement() {
           : (formData.department?.trim() ? '' : 'Department is required');
     setDepartmentError(departmentValidationError);
 
-    const parsedManagerId = formData.managerId ? Number(formData.managerId) : NaN;
+    const hasManagerSelection = Boolean(formData.managerId && String(formData.managerId).trim());
+    const parsedManagerId = hasManagerSelection ? Number(formData.managerId) : undefined;
     const managerIdValidationError =
-      formData.managerId && Number.isInteger(parsedManagerId) && parsedManagerId > 0
+      !hasManagerSelection || (Number.isInteger(parsedManagerId) && (parsedManagerId as number) > 0)
         ? ''
-        : 'Manager is required';
+        : 'Please select a valid manager';
     setManagerIdError(managerIdValidationError);
 
     const designationValidationError = getDesignationValidationError(formData.designation || '');
@@ -1840,8 +1842,8 @@ export default function EmployeeManagement() {
     setJoiningDateError(joiningDateValidationError);
 
     const normalizedResignationDate = normalizeDateForInput(formData.resignationDate);
-    const resignationDateValidationError = normalizedResignationDate ? '' : 'Resignation date is required';
-    setResignationDateError(resignationDateValidationError);
+    const resignationDateValidationError = '';
+    setResignationDateError('');
 
     const phoneDigits = formData.phone?.replace(/[^0-9]/g, '') || '';
     const phoneValidationError = getPhoneValidationError(phoneDigits, formData.countryCode || '+91');
@@ -1852,7 +1854,7 @@ export default function EmployeeManagement() {
       alternatePhoneDigits,
       phoneDigits,
       formData.countryCode || '+91',
-      true,
+      false,
     );
     setAlternatePhoneError(alternatePhoneValidationError);
 
@@ -1967,11 +1969,11 @@ export default function EmployeeManagement() {
         department: departmentValue,
         designation: trimmedDesignation || undefined,
         phone: formData.phone ? (formData.countryCode === '+91' ? formData.phone.replace(/[^0-9]/g, '') : `${formData.countryCode}-${formData.phone.replace(/[^0-9]/g, '')}`) : '',
-        alternate_phone: formattedAlternatePhone,
+        alternate_phone: formattedAlternatePhone || undefined,
         address: fullAddress,
         role: normalizeRole(formData.role || 'employee'),
         gender: formData.gender,
-        resignation_date: `${normalizedResignationDate}T00:00:00`,
+        resignation_date: normalizedResignationDate ? `${normalizedResignationDate}T00:00:00` : undefined,
         pan_card: normalizedPan,
         aadhar_card: formattedAadhar,
         shift_type: formData.shift,
@@ -3581,7 +3583,7 @@ export default function EmployeeManagement() {
                                 if (createFileInputRef.current) {
                                   createFileInputRef.current.value = '';
                                 }
-                                setProfilePhotoError('Profile photo is required');
+                                setProfilePhotoError('');
                               }}
                             >
                               <X className="h-4 w-4" />
@@ -3610,7 +3612,7 @@ export default function EmployeeManagement() {
                         />
                       </div>
                       <p className="text-sm text-center text-slate-600 dark:text-slate-400">
-                        Click to upload employee photo <span className="text-red-500">*</span>
+                        Click to upload employee photo
                       </p>
                       {profilePhotoError && (
                         <p className="text-red-500 text-sm text-center -mt-1">{profilePhotoError}</p>
@@ -3962,10 +3964,10 @@ export default function EmployeeManagement() {
                       </div>
                     )}
 
-                    {/* Reporting Manager Field - Mandatory */}
+                    {/* Reporting Manager Field - Optional */}
                     <div>
                       <Label htmlFor="create-managerId">
-                        Manager <span className="text-red-500">*</span>
+                        Manager
                       </Label>
                       <Select
                         value={formData.managerId || ''}
@@ -4060,14 +4062,14 @@ export default function EmployeeManagement() {
 
                     <div id="create-resignationDate" tabIndex={-1} className="focus:outline-none">
                       <Label>
-                        Resignation Date <span className="text-red-500">*</span>
+                        Resignation Date
                       </Label>
                       <DatePicker
                         date={parseLocalDate(formData.resignationDate)}
                         onDateChange={(selectedDate) => {
                           const formatted = selectedDate ? format(selectedDate, 'yyyy-MM-dd') : undefined;
                           setFormData((prev) => ({ ...prev, resignationDate: formatted }));
-                          setResignationDateError(formatted ? '' : 'Resignation date is required');
+                          setResignationDateError('');
                         }}
                         placeholder="Select resignation date"
                         className={cn(
@@ -4096,7 +4098,7 @@ export default function EmployeeManagement() {
                                 formData.alternatePhone.replace(/[^0-9]/g, ''),
                                 primaryDigits,
                                 formData.countryCode || '+91',
-                                true,
+                                false,
                               ),
                             );
                           }
@@ -4112,7 +4114,7 @@ export default function EmployeeManagement() {
                       )}
                     </div>
                     <div>
-                      <Label htmlFor="create-alternatePhone">Alternate Phone Number <span className="text-red-500">*</span></Label>
+                      <Label htmlFor="create-alternatePhone">Alternate Phone Number</Label>
                       <Input
                         id="create-alternatePhone"
                         value={formData.alternatePhone || ''}
@@ -4125,7 +4127,7 @@ export default function EmployeeManagement() {
                               altPhone.replace(/[^0-9]/g, ''),
                               primaryDigits,
                               formData.countryCode || '+91',
-                              true,
+                              false,
                             ),
                           );
                         }}
@@ -4136,11 +4138,10 @@ export default function EmployeeManagement() {
                               (formData.alternatePhone || '').replace(/[^0-9]/g, ''),
                               primaryDigits,
                               formData.countryCode || '+91',
-                              true,
+                              false,
                             ),
                           );
                         }}
-                        required
                         aria-invalid={Boolean(alternatePhoneError)}
                         className={`mt-1 ${alternatePhoneError ? 'border-red-500 focus-visible:ring-red-500' : ''}`}
                         placeholder="e.g., 9876543211"
@@ -4806,8 +4807,8 @@ export default function EmployeeManagement() {
       >
         <DialogContent className="w-[95vw] max-w-[560px] max-h-[90vh] flex flex-col overflow-hidden !p-0 border-2 border-[#000000] shadow-2xl">
           <DialogHeader className="flex-shrink-0 !pr-12">
-            <DialogTitle>Update Employee / User</DialogTitle>
-            <DialogDescription>Update the employee / user details below</DialogDescription>
+            <DialogTitle>Create New Employee</DialogTitle>
+            <DialogDescription>Fill in the required fields marked with *</DialogDescription>
           </DialogHeader>
           <div className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5" onKeyDown={handleEditKeyDown}>
             <div className="flex flex-col items-center gap-3">

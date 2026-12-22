@@ -1265,13 +1265,13 @@ export default function BranchManagement() {
 
       {/* View Dialog */}
       <Dialog open={isViewDialogOpen} onOpenChange={setIsViewDialogOpen}>
-        <DialogContent className="w-[95vw] max-w-2xl border-2 border-[#000000]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border-2 border-[#000000]">
+          <DialogHeader className="shrink-0 min-w-0">
+            <DialogTitle className="flex items-center gap-3 min-w-0">
+              <div className="h-10 w-10 shrink-0 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center">
                 <Building2 className="h-5 w-5 text-white" />
               </div>
-              <div>
+              <div className="min-w-0 flex-1">
                 <span>Department Details</span>
                 <p className="text-sm text-slate-500 dark:text-slate-400 font-normal mt-1">
                   Complete information about this department
@@ -1280,28 +1280,31 @@ export default function BranchManagement() {
             </DialogTitle>
           </DialogHeader>
           {viewBranch && (
-            <div className="space-y-6 py-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-4">
-                  <div>
+            <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden space-y-6 py-4 pr-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0 max-w-full">
+                <div className="space-y-4 min-w-0 max-w-full">
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Name
                     </Label>
-                    <p className="text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="w-full min-w-0 max-w-full text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {viewBranch.name}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Code
                     </Label>
-                    <div className="mt-1">
-                      <Badge variant="outline" className="font-mono font-bold">
+                    <div className="mt-1 min-w-0 max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="font-mono font-bold max-w-full min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]"
+                      >
                         {viewBranch.code}
                       </Badge>
                     </div>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Status
                     </Label>
@@ -1319,39 +1322,39 @@ export default function BranchManagement() {
                     </div>
                   </div>
                 </div>
-                <div className="space-y-4">
-                  <div>
+                <div className="space-y-4 min-w-0 max-w-full">
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Employee Count
                     </Label>
-                    <div className="flex items-center gap-2 mt-1">
-                      <Users className="h-4 w-4 text-slate-500" />
-                      <span className="text-base font-medium text-slate-900 dark:text-white">
+                    <div className="flex items-center gap-2 mt-1 min-w-0 max-w-full">
+                      <Users className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span className="min-w-0 text-base font-medium text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
                         {viewBranch.employeeCount || 0} employees
                       </span>
                     </div>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Location
                     </Label>
-                    <p className="text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="w-full min-w-0 max-w-full text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {viewBranch.location || "Not specified"}
                     </p>
                   </div>
                 </div>
               </div>
               {viewBranch.description && (
-                <div>
+                <div className="min-w-0 max-w-full">
                   <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                     Description
                   </Label>
-                  <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1">
+                  <div className="w-full min-w-0 max-w-full text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                     {viewBranch.description}
                   </div>
                 </div>
               )}
-              <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200 dark:border-slate-700 min-w-0 max-w-full">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   Created:{" "}
                   {viewBranch.created_at
@@ -1367,7 +1370,7 @@ export default function BranchManagement() {
               </div>
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="shrink-0 gap-2">
             <Button
               variant="outline"
               onClick={() => setIsViewDialogOpen(false)}
@@ -1401,20 +1404,20 @@ export default function BranchManagement() {
           }
         }}
       >
-                <DialogContent className="w-[95vw] max-w-md max-h-[85vh] flex flex-col overflow-hidden border-2 border-[#000000]">
-                  <DialogHeader className="shrink-0">
-                    <DialogTitle className="flex items-center gap-3 text-slate-900 dark:text-white pr-8">
-                      <div className="h-10 w-10 shrink-0 rounded-lg bg-red-100 dark:bg-red-900/40 flex items-center justify-center">
-                        <Trash2 className="h-5 w-5 text-red-600 dark:text-red-400" />
-                      </div>
-                      <span>Delete Department</span>
-                    </DialogTitle>
-                  </DialogHeader>
-                    <div className="flex-1 min-h-0 min-w-0 overflow-y-auto space-y-3">
-                      <p className="text-sm text-slate-700 dark:text-slate-300">
-                        Are you sure you want to delete this department?
-                      </p>
-                      {departmentToDelete && (
+        <DialogContent className="w-[95vw] max-w-md max-h-[85vh] flex flex-col overflow-hidden border-2 border-[#000000]">
+          <DialogHeader className="shrink-0">
+            <DialogTitle className="flex items-center gap-3 text-slate-900 dark:text-white pr-8">
+              <div className="h-10 w-10 shrink-0 rounded-lg bg-red-100 dark:bg-red-900/40 flex items-center justify-center">
+                <Trash2 className="h-5 w-5 text-red-600 dark:text-red-400" />
+              </div>
+              <span>Delete Department</span>
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 min-w-0 overflow-y-auto space-y-3">
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              Are you sure you want to delete this department?
+            </p>
+            {departmentToDelete && (
               <p className="w-full min-w-0 whitespace-normal break-all [overflow-wrap:anywhere] text-sm font-medium text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
                 {departmentToDelete.name} ({departmentToDelete.code})
               </p>
@@ -1449,255 +1452,255 @@ export default function BranchManagement() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-                  </div>
-                  );
+    </div>
+  );
 }
 
-                  interface BranchFormProps {
-                    mode: "create" | "edit";
-                  formData: Partial<ExtendedBranch>;
-                    managers: ManagerOption[];
-                    managerLoadError: string | null;
-                    isManagersLoading: boolean;
-                    isSaving: boolean;
-                    selectedBranch: ExtendedBranch | null;
-                    onNameChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-                      onCodeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+interface BranchFormProps {
+  mode: "create" | "edit";
+  formData: Partial<ExtendedBranch>;
+  managers: ManagerOption[];
+  managerLoadError: string | null;
+  isManagersLoading: boolean;
+  isSaving: boolean;
+  selectedBranch: ExtendedBranch | null;
+  onNameChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onCodeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onManagerChange: (value: string) => void;
   onStatusChange: (value: string) => void;
-                        onEmployeeCountChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-                          onLocationChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-                            onDescriptionChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
+  onEmployeeCountChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onLocationChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onDescriptionChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
   onCancel: () => void;
   onSubmit: () => void;
 }
 
-                              function BranchForm({
-                                mode,
-                                formData,
-                                managers,
-                                managerLoadError,
-                                isManagersLoading,
-                                isSaving,
-                                selectedBranch,
-                                onNameChange,
-                                onCodeChange,
-                                onManagerChange,
-                                onStatusChange,
-                                onEmployeeCountChange,
-                                onLocationChange,
-                                onDescriptionChange,
-                                onCancel,
-                                onSubmit,
+function BranchForm({
+  mode,
+  formData,
+  managers,
+  managerLoadError,
+  isManagersLoading,
+  isSaving,
+  selectedBranch,
+  onNameChange,
+  onCodeChange,
+  onManagerChange,
+  onStatusChange,
+  onEmployeeCountChange,
+  onLocationChange,
+  onDescriptionChange,
+  onCancel,
+  onSubmit,
 }: BranchFormProps) {
   const isCreateMode = mode === "create";
-                              const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-                                event.preventDefault();
-                                if (!isSaving) {
-                                  onSubmit();
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isSaving) {
+      onSubmit();
     }
   };
 
-                                return (
-                                <form className="space-y-6" onSubmit={handleSubmit}>
-                                  {/* General Details Section */}
-                                  <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
-                                    <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
-                                      <Building2 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
-                                      <div>
-                                        <p className="text-base font-semibold text-slate-900 dark:text-white">
-                                          General Details
-                                        </p>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                                          Give this department a distinctive name and code
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <div className="grid sm:grid-cols-2 gap-5">
-                                      <div className="space-y-2.5">
-                                        <Label
-                                          htmlFor="name"
-                                          className="text-sm font-medium text-slate-700 dark:text-slate-300"
-                                        >
-                                          Department Name <span className="text-red-500">*</span>
-                                        </Label>
-                                        <Input
-                                          id="name"
-                                          value={formData.name}
-                                          onChange={onNameChange}
-                                          placeholder="e.g., Engineering"
-                                          className="border-2 border-[#000000] dark:border-slate-600"
-                                        />
-                                      </div>
-                                      <div className="space-y-2">
-                                        <Label
-                                          htmlFor="code"
-                                          className="text-sm font-medium text-slate-700 dark:text-slate-300"
-                                        >
-                                          Department Code <span className="text-red-500">*</span>
-                                        </Label>
-                                        <Input
-                                          id="code"
-                                          value={formData.code}
-                                          onChange={onCodeChange}
-                                          placeholder="ENG"
-                                          maxLength={5}
-                                          className="uppercase tracking-wide border-2 border-[#000000] dark:border-slate-600"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
+  return (
+    <form className="space-y-6" onSubmit={handleSubmit}>
+      {/* General Details Section */}
+      <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
+        <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
+          <Building2 className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+          <div>
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              General Details
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Give this department a distinctive name and code
+            </p>
+          </div>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-5">
+          <div className="space-y-2.5">
+            <Label
+              htmlFor="name"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Department Name <span className="text-red-500">*</span>
+            </Label>
+            <Input
+              id="name"
+              value={formData.name}
+              onChange={onNameChange}
+              placeholder="e.g., Engineering"
+              className="border-2 border-[#000000] dark:border-slate-600"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label
+              htmlFor="code"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Department Code <span className="text-red-500">*</span>
+            </Label>
+            <Input
+              id="code"
+              value={formData.code}
+              onChange={onCodeChange}
+              placeholder="ENG"
+              maxLength={5}
+              className="uppercase tracking-wide border-2 border-[#000000] dark:border-slate-600"
+            />
+          </div>
+        </div>
+      </div>
 
-                                  {/* Leadership & Status Section */}
-                                  <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
-                                    <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700">
-                                      <div className="flex items-center gap-3">
-                                        <Activity className="h-5 w-5 text-green-600 dark:text-green-400" />
-                                        <div>
-                                          <p className="text-base font-semibold text-slate-900 dark:text-white">
-                                            Operational Status
-                                          </p>
-                                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                                            Define the current operational status of this department
-                                          </p>
-                                        </div>
-                                      </div>
-                                      {!isCreateMode && selectedBranch?.updated_at && (
-                                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                                          Updated {formatDateIST(selectedBranch.updated_at, "MMM dd, yyyy")}
-                                        </p>
-                                      )}
-                                    </div>
-                                    <div className="grid sm:grid-cols-1 gap-5">
-                                      <div className="space-y-2.5">
-                                        <Label
-                                          htmlFor="status"
-                                          className="text-sm font-medium text-slate-700 dark:text-slate-300"
-                                        >
-                                          Status
-                                        </Label>
-                                        <Select value={formData.status} onValueChange={onStatusChange}>
-                                          <SelectTrigger className="border-2 border-[#000000] dark:border-slate-600">
-                                            <SelectValue placeholder="Select status" />
-                                          </SelectTrigger>
-                                          <SelectContent>
-                                            <SelectItem value="active">Active</SelectItem>
-                                            <SelectItem value="inactive">Inactive</SelectItem>
-                                          </SelectContent>
-                                        </Select>
-                                      </div>
-                                    </div>
-                                  </div>
+      {/* Leadership & Status Section */}
+      <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
+        <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700">
+          <div className="flex items-center gap-3">
+            <Activity className="h-5 w-5 text-green-600 dark:text-green-400" />
+            <div>
+              <p className="text-base font-semibold text-slate-900 dark:text-white">
+                Operational Status
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Define the current operational status of this department
+              </p>
+            </div>
+          </div>
+          {!isCreateMode && selectedBranch?.updated_at && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Updated {formatDateIST(selectedBranch.updated_at, "MMM dd, yyyy")}
+            </p>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-1 gap-5">
+          <div className="space-y-2.5">
+            <Label
+              htmlFor="status"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Status
+            </Label>
+            <Select value={formData.status} onValueChange={onStatusChange}>
+              <SelectTrigger className="border-2 border-[#000000] dark:border-slate-600">
+                <SelectValue placeholder="Select status" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="active">Active</SelectItem>
+                <SelectItem value="inactive">Inactive</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </div>
 
-                                  {/* Branch Size Section */}
-                                  <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
-                                    <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
-                                      <Users className="h-5 w-5 text-purple-600 dark:text-purple-400" />
-                                      <div>
-                                        <p className="text-base font-semibold text-slate-900 dark:text-white">
-                                          Department Size
-                                        </p>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                                          Track headcount for this department
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <div className="space-y-2.5">
-                                      <Label
-                                        htmlFor="employeeCount"
-                                        className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300"
-                                      >
-                                        Number of Employees
-                                        <Badge
-                                          variant="secondary"
-                                          className="text-xs bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 px-2 py-0.5"
-                                        >
-                                          Auto-calculated
-                                        </Badge>
-                                      </Label>
-                                      <Input
-                                        id="employeeCount"
-                                        type="number"
-                                        min="0"
-                                        value={formData.employeeCount ?? 0}
-                                        onChange={onEmployeeCountChange}
-                                        className="bg-slate-50 dark:bg-slate-800 border-2 border-[#000000] dark:border-slate-600"
-                                        readOnly
-                                        disabled
-                                      />
-                                      <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 p-2 rounded-lg">
-                                        Automatically counted from employees in this department
-                                      </p>
-                                    </div>
-                                  </div>
+      {/* Branch Size Section */}
+      <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
+        <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
+          <Users className="h-5 w-5 text-purple-600 dark:text-purple-400" />
+          <div>
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              Department Size
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Track headcount for this department
+            </p>
+          </div>
+        </div>
+        <div className="space-y-2.5">
+          <Label
+            htmlFor="employeeCount"
+            className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300"
+          >
+            Number of Employees
+            <Badge
+              variant="secondary"
+              className="text-xs bg-purple-100 dark:bg-purple-900/50 text-purple-700 dark:text-purple-300 px-2 py-0.5"
+            >
+              Auto-calculated
+            </Badge>
+          </Label>
+          <Input
+            id="employeeCount"
+            type="number"
+            min="0"
+            value={formData.employeeCount ?? 0}
+            onChange={onEmployeeCountChange}
+            className="bg-slate-50 dark:bg-slate-800 border-2 border-[#000000] dark:border-slate-600"
+            readOnly
+            disabled
+          />
+          <p className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800 p-2 rounded-lg">
+            Automatically counted from employees in this department
+          </p>
+        </div>
+      </div>
 
-                                  {/* Location & Description Section */}
-                                  <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
-                                    <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
-                                      <Building2 className="h-5 w-5 text-amber-600 dark:text-amber-400" />
-                                      <div>
-                                        <p className="text-base font-semibold text-slate-900 dark:text-white">
-                                          Location & Description
-                                        </p>
-                                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                                          Help employees know where this department operates from
-                                        </p>
-                                      </div>
-                                    </div>
-                                    <div className="space-y-4">
-                                      <div className="space-y-2.5">
-                                        <Label
-                                          htmlFor="location"
-                                          className="text-sm font-medium text-slate-700 dark:text-slate-300"
-                                        >
-                                          Location
-                                        </Label>
-                                        <Input
-                                          id="location"
-                                          value={formData.location}
-                                          onChange={onLocationChange}
-                                          placeholder="Building A, Floor 3"
-                                          className="border-2 border-[#000000] dark:border-slate-600"
-                                        />
-                                      </div>
-                                      <div className="space-y-2">
-                                        <Label
-                                          htmlFor="description"
-                                          className="text-sm font-medium text-slate-700 dark:text-slate-300"
-                                        >
-                                          Description
-                                        </Label>
-                                        <Textarea
-                                          id="description"
-                                          value={formData.description}
-                                          onChange={onDescriptionChange}
-                                          placeholder="Brief description of the department's responsibilities..."
-                                          rows={4}
-                                          className="resize-none border-2 border-[#000000] dark:border-slate-600"
-                                        />
-                                      </div>
-                                    </div>
-                                  </div>
+      {/* Location & Description Section */}
+      <div className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-5 space-y-4">
+        <div className="flex items-center gap-3 pb-3 border-b border-slate-200 dark:border-slate-700">
+          <Building2 className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+          <div>
+            <p className="text-base font-semibold text-slate-900 dark:text-white">
+              Location & Description
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Help employees know where this department operates from
+            </p>
+          </div>
+        </div>
+        <div className="space-y-4">
+          <div className="space-y-2.5">
+            <Label
+              htmlFor="location"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Location
+            </Label>
+            <Input
+              id="location"
+              value={formData.location}
+              onChange={onLocationChange}
+              placeholder="Building A, Floor 3"
+              className="border-2 border-[#000000] dark:border-slate-600"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label
+              htmlFor="description"
+              className="text-sm font-medium text-slate-700 dark:text-slate-300"
+            >
+              Description
+            </Label>
+            <Textarea
+              id="description"
+              value={formData.description}
+              onChange={onDescriptionChange}
+              placeholder="Brief description of the department's responsibilities..."
+              rows={4}
+              className="resize-none border-2 border-[#000000] dark:border-slate-600"
+            />
+          </div>
+        </div>
+      </div>
 
-                                  <DialogFooter className="gap-3 pt-4 border-t border-slate-200 dark:border-slate-700">
-                                    <Button type="button" variant="outline" onClick={onCancel}>
-                                      Cancel
-                                    </Button>
-                                    <Button
-                                      type="submit"
-                                      disabled={isSaving}
-                                      className="bg-blue-600 hover:bg-blue-700 text-white"
-                                    >
-                                      {isSaving ? (
-                                        <>
-                                          <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                                          Saving...
-                                        </>
-                                      ) : (
-                                        <>{isCreateMode ? "Create Department" : "Save Changes"}</>
-                                      )}
-                                    </Button>
-                                  </DialogFooter>
-                                </form>
-                                );
+      <DialogFooter className="gap-3 pt-4 border-t border-slate-200 dark:border-slate-700">
+        <Button type="button" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          type="submit"
+          disabled={isSaving}
+          className="bg-blue-600 hover:bg-blue-700 text-white"
+        >
+          {isSaving ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin mr-2" />
+              Saving...
+            </>
+          ) : (
+            <>{isCreateMode ? "Create Department" : "Save Changes"}</>
+          )}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
 }
