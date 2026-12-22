@@ -67,7 +67,7 @@ import { toast } from "@/hooks/use-toast";
 import { AttendanceRecord } from "@/types";
 import { format, subMonths, subDays, isAfter } from "date-fns";
 import { Pagination } from "@/components/ui/pagination";
-import TruncatedText from "@/components/ui/TruncatedText";
+import AttendanceExpandableText from "@/components/attendance/AttendanceExpandableText";
 import {
   formatIST,
   formatDateTimeIST,
@@ -2374,13 +2374,13 @@ const AttendanceManager: React.FC = () => {
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.common.status}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap w-[200px] min-w-[200px] max-w-[200px]">
                       {t.attendance.workSummary}
                     </th>
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
                       {t.attendance.workReport}
                     </th>
-                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">Overdue</th>
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap w-[200px] min-w-[200px] max-w-[200px]">Overdue</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -2483,7 +2483,7 @@ const AttendanceManager: React.FC = () => {
                               <span className="text-xs text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="p-4 text-center">
+                          <td className="p-4 text-center whitespace-nowrap">
                             <div
                               className="h-9 w-9 rounded-xl overflow-hidden border-2 border-slate-200 dark:border-slate-700 cursor-pointer hover:border-blue-500 transition-all shadow-sm mx-auto"
                               onClick={() => {
@@ -2512,7 +2512,7 @@ const AttendanceManager: React.FC = () => {
                               )}
                             </div>
                           </td>
-                          <td className="p-4 text-center">
+                          <td className="p-4 text-center whitespace-nowrap">
                             <div className="flex flex-col gap-2 items-center">
                               {/* Online Status */}
                               <div className="flex justify-center">
@@ -2545,20 +2545,23 @@ const AttendanceManager: React.FC = () => {
                               </div>
                             </div>
                           </td>
-                          <td className="p-4">
+                          <td className="p-4 w-[200px] min-w-[200px] max-w-[200px] align-top">
                             {record.workSummary ? (
-                              <button
-                                type="button"
-                                className="text-left text-[11px] font-bold text-slate-600 dark:text-slate-400 hover:text-blue-600 transition-colors line-clamp-2 max-w-[150px]"
-                                onClick={() => setSummaryModal({ open: true, summary: record.workSummary || "" })}
-                              >
-                                {record.workSummary}
-                              </button>
+                              <div className="w-[168px] max-w-[168px] min-w-0 overflow-hidden">
+                                <AttendanceExpandableText
+                                  text={record.workSummary}
+                                  maxLength={50}
+                                  maxLines={2}
+                                  showToggle={true}
+                                  textClassName="text-[11px] font-bold text-slate-600 dark:text-slate-400"
+                                  onTextClick={() => setSummaryModal({ open: true, summary: record.workSummary || "" })}
+                                />
+                              </div>
                             ) : (
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="p-4">
+                          <td className="p-4 whitespace-nowrap">
                             {record.workReport ? (
                               <a
                                 href={record.workReport}
@@ -2572,14 +2575,15 @@ const AttendanceManager: React.FC = () => {
                               <span className="text-slate-300">-</span>
                             )}
                           </td>
-                          <td className="p-4">
+                          <td className="p-4 w-[200px] min-w-[200px] max-w-[200px] align-top">
                             {record.taskDeadlineReason ? (
-                              <div className="max-w-[150px]">
-                                <TruncatedText
+                              <div className="w-[168px] max-w-[168px] min-w-0 overflow-hidden">
+                                <AttendanceExpandableText
                                   text={record.taskDeadlineReason}
-                                  maxLength={30}
+                                  maxLength={50}
+                                  maxLines={2}
                                   showToggle={true}
-                                  className="text-[11px] font-bold text-slate-600"
+                                  textClassName="text-[11px] font-bold text-slate-600 dark:text-slate-400"
                                 />
                               </div>
                             ) : (
@@ -2766,30 +2770,30 @@ const AttendanceManager: React.FC = () => {
           setSummaryModal({ open, summary: open ? summaryModal.summary : null })
         }
       >
-        <DialogContent className="sm:max-w-xl border-2 border-black rounded-3xl p-0 overflow-hidden shadow-2xl">
-          <DialogHeader className="p-8 border-b-2 border-black bg-slate-50/50">
-            <div className="flex items-center gap-4">
-              <div className="h-12 w-12 rounded-xl bg-black flex items-center justify-center shadow-lg">
+        <DialogContent className="w-[95vw] sm:max-w-xl max-h-[90vh] flex flex-col border-2 border-black rounded-3xl p-0 overflow-hidden shadow-2xl">
+          <DialogHeader className="p-8 border-b-2 border-black bg-slate-50/50 shrink-0 min-w-0">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="h-12 w-12 rounded-xl bg-black flex items-center justify-center shadow-lg shrink-0">
                 <FileText className="h-6 w-6 text-white" />
               </div>
-              <div className="text-left">
-                <DialogTitle className="text-2xl font-black text-black dark:text-white uppercase tracking-tight font-outfit">
+              <div className="text-left min-w-0 flex-1">
+                <DialogTitle className="text-2xl font-black text-black dark:text-white uppercase tracking-tight font-outfit break-words">
                   {t.attendance.workSummaryTitle}
                 </DialogTitle>
-                <DialogDescription className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5">
+                <DialogDescription className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5 break-words">
                   {t.attendance.workSummaryDescription}
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
-          <div className="p-8">
-            <div className="p-6 bg-slate-50 rounded-2xl border-2 border-black shadow-inner min-h-[200px] max-h-[400px] overflow-y-auto">
-              <p className="text-sm font-bold text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+          <div className="p-6 sm:p-8 flex-1 min-h-0 min-w-0 max-w-full overflow-hidden">
+            <div className="p-6 bg-slate-50 dark:bg-slate-900 rounded-2xl border-2 border-black dark:border-slate-700 shadow-inner min-h-[200px] max-h-[400px] min-w-0 max-w-full overflow-y-auto overflow-x-hidden">
+              <p className="w-full min-w-0 max-w-full text-sm font-bold text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {summaryModal.summary || t.attendance.noSummaryProvided}
               </p>
             </div>
           </div>
-          <DialogFooter className="p-6 border-t-2 border-black bg-slate-50/50">
+          <DialogFooter className="p-6 border-t-2 border-black bg-slate-50/50 shrink-0">
             <Button
               variant="outline"
               onClick={() => setSummaryModal({ open: false, summary: null })}

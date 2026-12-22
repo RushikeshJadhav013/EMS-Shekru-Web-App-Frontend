@@ -104,7 +104,7 @@ import {
 } from "@/utils/geolocation";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Pagination } from "@/components/ui/pagination";
-import TruncatedText from "@/components/ui/TruncatedText";
+import AttendanceExpandableText from "@/components/attendance/AttendanceExpandableText";
 import { apiService, API_BASE_URL } from "@/lib/api";
 
 type GeoLocation = {
@@ -3771,13 +3771,13 @@ const AttendanceWithToggle: React.FC = () => {
                               <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.common.status}
                               </th>
-                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                                 {t.attendance.workSummary}
                               </th>
                               <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.workReport}
                               </th>
-                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                                 Overdue
                               </th>
                             </tr>
@@ -3982,43 +3982,24 @@ const AttendanceWithToggle: React.FC = () => {
                                       </div>
                                     </div>
                                   </td>
-                                  <td className="p-3 text-xs text-black dark:text-white max-w-[280px]">
+                                  <td className="p-3 text-xs text-black dark:text-white w-[240px] min-w-[240px] max-w-[240px] align-top">
                                     {record.workSummary ? (
-                                      <button
-                                        type="button"
-                                        className="text-left hover:text-blue-600 dark:hover:text-blue-400 block w-full text-xs leading-relaxed text-black dark:text-white"
-                                        onClick={() => {
-                                          setSelectedWorkSummary(
-                                            record.workSummary || "",
-                                          );
-                                          setSelectedOverdueReason("");
-                                          setShowWorkSummaryDialog(true);
-                                        }}
-                                        title={record.workSummary}
-                                        style={{
-                                          wordBreak: "break-word",
-                                          overflowWrap: "break-word",
-                                          display: "block",
-                                          textAlign: "left",
-                                        }}
-                                      >
-                                        <span
-                                          style={{
-                                            display: "-webkit-box",
-                                            WebkitLineClamp: 2,
-                                            WebkitBoxOrient: "vertical",
-                                            overflow: "hidden",
-                                            textOverflow: "ellipsis",
+                                      <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                        <AttendanceExpandableText
+                                          text={record.workSummary}
+                                          maxLength={65}
+                                          maxLines={2}
+                                          showToggle={true}
+                                          textClassName="text-xs text-black dark:text-white"
+                                          onTextClick={() => {
+                                            setSelectedWorkSummary(
+                                              record.workSummary || "",
+                                            );
+                                            setSelectedOverdueReason("");
+                                            setShowWorkSummaryDialog(true);
                                           }}
-                                        >
-                                          {record.workSummary}
-                                        </span>
-                                        {record.workSummary.length > 60 && (
-                                          <span className="text-blue-600 dark:text-blue-400 font-medium mt-1 block">
-                                            View more...
-                                          </span>
-                                        )}
-                                      </button>
+                                        />
+                                      </div>
                                     ) : (
                                       <span className="text-slate-400 dark:text-slate-500">
                                         —
@@ -4041,16 +4022,15 @@ const AttendanceWithToggle: React.FC = () => {
                                       </span>
                                     )}
                                   </td>
-                                  <td className="p-3 text-xs text-black dark:text-white max-w-[280px]">
+                                  <td className="p-3 text-xs text-black dark:text-white w-[240px] min-w-[240px] max-w-[240px] align-top">
                                     {record.taskDeadlineReason ? (
-                                      <div
-                                        className="text-left w-full"
-                                        title={record.taskDeadlineReason}
-                                      >
-                                        <TruncatedText
-                                          text={record.taskDeadlineReason || ""}
-                                          maxLength={40}
+                                      <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                        <AttendanceExpandableText
+                                          text={record.taskDeadlineReason}
+                                          maxLength={65}
+                                          maxLines={2}
                                           showToggle={true}
+                                          textClassName="text-xs text-black dark:text-white"
                                         />
                                       </div>
                                     ) : (
@@ -4272,13 +4252,13 @@ const AttendanceWithToggle: React.FC = () => {
                         <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.common.status}
                         </th>
-                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                           {t.attendance.workSummary}
                         </th>
                         <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.workReport}
                         </th>
-                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                           Overdue
                         </th>
                       </tr>
@@ -4482,21 +4462,24 @@ const AttendanceWithToggle: React.FC = () => {
                                   </div>
                                 </div>
                               </td>
-                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 max-w-[280px]" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 w-[240px] min-w-[240px] max-w-[240px] align-top" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                 {record.workSummary ? (
-                                  <button
-                                    type="button"
-                                    className="text-left truncate max-w-[250px] hover:text-blue-600 text-black"
-                                    onClick={() => {
-                                      setSelectedWorkSummary(
-                                        record.workSummary || "",
-                                      );
-                                      setSelectedOverdueReason("");
-                                      setShowWorkSummaryDialog(true);
-                                    }}
-                                  >
-                                    {record.workSummary}
-                                  </button>
+                                  <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                    <AttendanceExpandableText
+                                      text={record.workSummary}
+                                      maxLength={65}
+                                      maxLines={2}
+                                      showToggle={true}
+                                      textClassName="text-[12px] font-bold text-black dark:text-slate-200"
+                                      onTextClick={() => {
+                                        setSelectedWorkSummary(
+                                          record.workSummary || "",
+                                        );
+                                        setSelectedOverdueReason("");
+                                        setShowWorkSummaryDialog(true);
+                                      }}
+                                    />
+                                  </div>
                                 ) : (
                                   "-"
                                 )}
@@ -4516,8 +4499,20 @@ const AttendanceWithToggle: React.FC = () => {
                                   <span className="text-[12px] font-bold text-black dark:text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>-</span>
                                 )}
                               </td>
-                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 max-w-[280px]" style={{ fontFamily: 'Outfit, sans-serif' }}>
-                                {record.taskDeadlineReason || "-"}
+                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 w-[240px] min-w-[240px] max-w-[240px] align-top" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                                {record.taskDeadlineReason ? (
+                                  <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                    <AttendanceExpandableText
+                                      text={record.taskDeadlineReason}
+                                      maxLength={65}
+                                      maxLines={2}
+                                      showToggle={true}
+                                      textClassName="text-[12px] font-bold text-black dark:text-slate-400"
+                                    />
+                                  </div>
+                                ) : (
+                                  "-"
+                                )}
                               </td>
                             </tr>
                           ))
@@ -5380,16 +5375,16 @@ const AttendanceWithToggle: React.FC = () => {
 
       {/* Checkout Confirmation Dialog */}
       <Dialog open={showCheckoutDialog} onOpenChange={setShowCheckoutDialog}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent className="w-[95vw] sm:max-w-[540px] max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogHeader className="shrink-0 min-w-0">
             <DialogTitle className="text-[16px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>Confirm Check-out</DialogTitle>
-            <DialogDescription className="text-[14px]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+            <DialogDescription className="text-[14px] break-words [overflow-wrap:anywhere]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
               Please provide today's work summary before checking out. You can
               optionally upload a work report PDF.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div>
+          <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden space-y-4 py-4 pr-1">
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="work-summary" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Today's Work Summary <span className="text-red-500">*</span>
               </Label>
@@ -5405,32 +5400,33 @@ const AttendanceWithToggle: React.FC = () => {
                     ),
                   )
                 }
-                className="mt-2 resize-none placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
+                className="mt-2 w-full min-w-0 max-w-full resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
                 style={{ fontFamily: 'Outfit, sans-serif' }}
                 rows={4}
                 required
               />
             </div>
-            <div>
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="work-pdf" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Upload Work Report PDF (Optional)
               </Label>
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2 min-w-0 max-w-full">
                 <Input
                   id="work-pdf"
                   type="file"
                   accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
                   onChange={handleFileUpload}
+                  className="min-w-0 max-w-full flex-1"
                 />
                 {workPdf && (
-                  <Badge variant="outline">
-                    <FileText className="h-3 w-3 mr-1" />
-                    {workPdf.name}
+                  <Badge variant="outline" className="max-w-full min-w-0 break-all">
+                    <FileText className="h-3 w-3 mr-1 shrink-0" />
+                    <span className="truncate">{workPdf.name}</span>
                   </Badge>
                 )}
               </div>
             </div>
-            <div>
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="task-deadline-reason" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Task Deadline Reason (Optional)
               </Label>
@@ -5446,13 +5442,13 @@ const AttendanceWithToggle: React.FC = () => {
                     ),
                   )
                 }
-                className="mt-2 resize-none placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
+                className="mt-2 w-full min-w-0 max-w-full resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
                 style={{ fontFamily: 'Outfit, sans-serif' }}
                 rows={3}
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button
               variant="outline"
               onClick={() => setShowCheckoutDialog(false)}
@@ -6006,17 +6002,17 @@ const AttendanceWithToggle: React.FC = () => {
               </div>
             </div>
           </div>
-          <div className="space-y-3 text-sm">
-            <div>
+          <div className="space-y-3 text-sm min-w-0 max-w-full">
+            <div className="min-w-0 max-w-full">
               <p className="font-medium">Work Summary</p>
-              <p className="text-muted-foreground">
+              <p className="text-muted-foreground min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {selectedRecord?.workSummary || "Not provided"}
               </p>
             </div>
             {selectedRecord?.taskDeadlineReason && (
-              <div>
+              <div className="min-w-0 max-w-full">
                 <p className="font-medium">Overdue Reason</p>
-                <p className="text-muted-foreground">
+                <p className="text-muted-foreground min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {selectedRecord.taskDeadlineReason}
                 </p>
               </div>
@@ -6152,40 +6148,40 @@ const AttendanceWithToggle: React.FC = () => {
         open={showWorkSummaryDialog}
         onOpenChange={setShowWorkSummaryDialog}
       >
-        <DialogContent className="sm:max-w-[600px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileText className="h-5 w-5 text-blue-600" />
-              Attendance Details
+        <DialogContent className="w-[95vw] sm:max-w-[600px] max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogHeader className="shrink-0 min-w-0">
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <FileText className="h-5 w-5 text-blue-600 shrink-0" />
+              <span>Attendance Details</span>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words [overflow-wrap:anywhere]">
               Detailed work summary and overdue reasons for the selected record
             </DialogDescription>
           </DialogHeader>
 
-          <div className="py-2 space-y-4">
-            <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border">
+          <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden py-2 space-y-4">
+            <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border min-w-0 max-w-full overflow-hidden">
               <h4 className="font-medium text-sm text-slate-700 dark:text-slate-300 mb-2">
                 Work Summary
               </h4>
-              <div className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+              <div className="w-full min-w-0 max-w-full text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[260px] overflow-y-auto">
                 {selectedWorkSummary || "No work summary provided"}
               </div>
             </div>
 
             {selectedOverdueReason && (
-              <div className="bg-orange-50 dark:bg-orange-950/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800">
+              <div className="bg-orange-50 dark:bg-orange-950/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800 min-w-0 max-w-full overflow-hidden">
                 <h4 className="font-medium text-sm text-orange-700 dark:text-orange-300 mb-2">
                   Overdue Reason
                 </h4>
-                <div className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+                <div className="w-full min-w-0 max-w-full text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[260px] overflow-y-auto">
                   {selectedOverdueReason}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex justify-end shrink-0 pt-2">
             <Button
               variant="outline"
               onClick={() => setShowWorkSummaryDialog(false)}

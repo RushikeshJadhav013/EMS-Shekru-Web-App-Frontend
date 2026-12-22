@@ -1265,13 +1265,13 @@ export default function BranchManagement() {
 
       {/* View Dialog */}
       <Dialog open={isViewDialogOpen} onOpenChange={setIsViewDialogOpen}>
-        <DialogContent className="w-[95vw] max-w-2xl border-2 border-[#000000]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[85vh] flex flex-col overflow-hidden border-2 border-[#000000]">
+          <DialogHeader className="shrink-0 min-w-0">
+            <DialogTitle className="flex items-center gap-3 min-w-0">
+              <div className="h-10 w-10 shrink-0 rounded-lg bg-blue-600 dark:bg-blue-500 flex items-center justify-center">
                 <Building2 className="h-5 w-5 text-white" />
               </div>
-              <div>
+              <div className="min-w-0 flex-1">
                 <span>Department Details</span>
                 <p className="text-sm text-slate-500 dark:text-slate-400 font-normal mt-1">
                   Complete information about this department
@@ -1280,28 +1280,31 @@ export default function BranchManagement() {
             </DialogTitle>
           </DialogHeader>
           {viewBranch && (
-            <div className="space-y-6 py-4">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-4">
-                  <div>
+            <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden space-y-6 py-4 pr-1">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0 max-w-full">
+                <div className="space-y-4 min-w-0 max-w-full">
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Name
                     </Label>
-                    <p className="text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="w-full min-w-0 max-w-full text-base font-semibold text-slate-900 dark:text-white mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {viewBranch.name}
                     </p>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Department Code
                     </Label>
-                    <div className="mt-1">
-                      <Badge variant="outline" className="font-mono font-bold">
+                    <div className="mt-1 min-w-0 max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="font-mono font-bold max-w-full min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]"
+                      >
                         {viewBranch.code}
                       </Badge>
                     </div>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Status
                     </Label>
@@ -1319,39 +1322,39 @@ export default function BranchManagement() {
                     </div>
                   </div>
                 </div>
-                <div className="space-y-4">
-                  <div>
+                <div className="space-y-4 min-w-0 max-w-full">
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Employee Count
                     </Label>
-                    <div className="flex items-center gap-2 mt-1">
-                      <Users className="h-4 w-4 text-slate-500" />
-                      <span className="text-base font-medium text-slate-900 dark:text-white">
+                    <div className="flex items-center gap-2 mt-1 min-w-0 max-w-full">
+                      <Users className="h-4 w-4 shrink-0 text-slate-500" />
+                      <span className="min-w-0 text-base font-medium text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
                         {viewBranch.employeeCount || 0} employees
                       </span>
                     </div>
                   </div>
-                  <div>
+                  <div className="min-w-0 max-w-full">
                     <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                       Location
                     </Label>
-                    <p className="text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700">
+                    <p className="w-full min-w-0 max-w-full text-base text-slate-700 dark:text-slate-300 mt-1 bg-slate-50 dark:bg-slate-800 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                       {viewBranch.location || "Not specified"}
                     </p>
                   </div>
                 </div>
               </div>
               {viewBranch.description && (
-                <div>
+                <div className="min-w-0 max-w-full">
                   <Label className="text-sm font-medium text-slate-600 dark:text-slate-400">
                     Description
                   </Label>
-                  <div className="text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1">
+                  <div className="w-full min-w-0 max-w-full text-sm text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 p-3 rounded border border-slate-200 dark:border-slate-700 mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                     {viewBranch.description}
                   </div>
                 </div>
               )}
-              <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-700">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200 dark:border-slate-700 min-w-0 max-w-full">
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   Created:{" "}
                   {viewBranch.created_at
@@ -1367,7 +1370,7 @@ export default function BranchManagement() {
               </div>
             </div>
           )}
-          <DialogFooter>
+          <DialogFooter className="shrink-0 gap-2">
             <Button
               variant="outline"
               onClick={() => setIsViewDialogOpen(false)}
