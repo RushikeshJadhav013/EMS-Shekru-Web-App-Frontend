@@ -7,6 +7,8 @@ import { useAuth } from '@/contexts/AuthContext';
 import { apiService } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
 import { nowIST } from '@/utils/timezone';
+import { SalarySlipPdfPreviewModal } from '@/components/salary/SalarySlipPdfPreviewModal';
+import type { SalarySlipPreviewTarget } from '@/utils/salarySlipPreview';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -133,12 +135,6 @@ interface EmployeeProfileSummary {
     phone?: string;
 }
 
-interface SalarySlipViewDetail {
-    slip: SalarySlipHistoryItem;
-    salaryDetails: SalaryStructure | null;
-    rawSalaryDetails: Record<string, unknown> | null;
-}
-
 const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -162,8 +158,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const [salarySlipHistory, setSalarySlipHistory] = useState<SalarySlipHistoryItem[]>([]);
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
     const historyRequestIdRef = React.useRef(0);
-    const [viewingSlipDetail, setViewingSlipDetail] = useState<SalarySlipViewDetail | null>(null);
-    const [isLoadingSlipDetail, setIsLoadingSlipDetail] = useState(false);
+    const [previewSlipTarget, setPreviewSlipTarget] = useState<SalarySlipPreviewTarget | null>(null);
     const [isOfferLetterDialogOpen, setIsOfferLetterDialogOpen] = useState(false);
     const [offerLetterForm, setOfferLetterForm] = useState({
         letter_date: '',
@@ -735,76 +730,31 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
         return '*'.repeat(len - visibleChars) + value.slice(-visibleChars);
     };
 
-    const handleViewSlip = async (slip: SalarySlipHistoryItem) => {
-        setViewingSlipDetail({
-            slip,
-            salaryDetails: salaryData,
-            rawSalaryDetails: (salaryData as unknown as Record<string, unknown>) || null,
-        });
+    useEffect(() => {
+        setPreviewSlipTarget(null);
+    }, [targetUserId]);
 
-        if (!targetUserId) return;
-        setIsLoadingSlipDetail(true);
-        try {
-            const [monthSalaryRes, empRes] = await Promise.all([
-                apiService
-                    .getSalaryDetails(targetUserId, slip.month, slip.year)
-                    .catch(() => null),
-                employeeProfile
-                    ? Promise.resolve(employeeProfile)
-                    : apiService.getEmployeeWithPAN(targetUserId).catch(() => null),
-            ]);
-
-            if (empRes && !employeeProfile) {
-                setEmployeeProfile(empRes);
-            }
-
-            if (monthSalaryRes && typeof monthSalaryRes === 'object') {
-                const mappedMonthSalary: SalaryStructure = {
-                    ...(salaryData || ({} as SalaryStructure)),
-                    id: monthSalaryRes.id || salaryData?.id || `sal_${targetUserId}`,
-                    userId: String(monthSalaryRes.user_id || monthSalaryRes.userId || targetUserId),
-                    annualCtc: monthSalaryRes.display_ctc_annual ?? monthSalaryRes.package_ctc_annual ?? monthSalaryRes.annualCtc ?? salaryData?.annualCtc ?? 0,
-                    variablePayType: monthSalaryRes.variable_pay_type || monthSalaryRes.variablePayType || salaryData?.variablePayType || 'none',
-                    variablePayValue: monthSalaryRes.variable_pay_value ?? monthSalaryRes.variablePayValue ?? salaryData?.variablePayValue ?? 0,
-                    paymentMode: monthSalaryRes.payment_mode || monthSalaryRes.paymentMode || salaryData?.paymentMode || 'bank_transfer',
-                    bankName: monthSalaryRes.bank_name || monthSalaryRes.bankName || salaryData?.bankName || '',
-                    accountNumber: monthSalaryRes.bank_account || monthSalaryRes.accountNumber || salaryData?.accountNumber || '',
-                    ifscCode: monthSalaryRes.ifsc_code || monthSalaryRes.ifscCode || salaryData?.ifscCode || '',
-                    panNumber: monthSalaryRes.pan_number || monthSalaryRes.panNumber || salaryData?.panNumber || '',
-                    uanNumber: monthSalaryRes.uan_number || monthSalaryRes.uanNumber || salaryData?.uanNumber || '',
-                    pfNumber: monthSalaryRes.pf_no || monthSalaryRes.pfNumber || salaryData?.pfNumber || '',
-                    workingDays: monthSalaryRes.working_days_per_month ?? monthSalaryRes.workingDays ?? salaryData?.workingDays ?? 26,
-                    monthlyBasic: monthSalaryRes.monthlyBasic ?? ((monthSalaryRes.basic_annual ?? 0) / 12),
-                    hra: monthSalaryRes.hra ?? ((monthSalaryRes.hra_annual ?? 0) / 12),
-                    specialAllowance: monthSalaryRes.specialAllowance ?? ((monthSalaryRes.special_allowance_annual ?? 0) / 12),
-                    medicalAllowance: monthSalaryRes.medicalAllowance ?? ((monthSalaryRes.medical_allowance_annual ?? 0) / 12),
-                    conveyanceAllowance: monthSalaryRes.conveyanceAllowance ?? ((monthSalaryRes.conveyance_annual ?? 0) / 12),
-                    otherAllowance: monthSalaryRes.otherAllowance ?? ((monthSalaryRes.other_allowance_annual ?? 0) / 12),
-                    pfEmployee: monthSalaryRes.pfEmployee ?? ((monthSalaryRes.pf_annual ?? 0) / 12),
-                    pfEmployer: monthSalaryRes.pfEmployer ?? ((monthSalaryRes.pf_annual ?? 0) / 12),
-                    professionalTax: monthSalaryRes.professionalTax ?? monthSalaryRes.monthly_professional_tax ?? 0,
-                    otherDeduction: monthSalaryRes.otherDeduction ?? ((monthSalaryRes.other_deduction_annual ?? 0) / 12),
-                    variablePay: monthSalaryRes.variable_pay ?? monthSalaryRes.variablePay ?? 0,
-                    monthlyGross: monthSalaryRes.display_monthly_ctc ?? monthSalaryRes.monthly_ctc ?? monthSalaryRes.monthlyGross ?? 0,
-                    monthlyDeductions: monthSalaryRes.total_deductions_annual != null
-                        ? monthSalaryRes.total_deductions_annual / 12
-                        : (monthSalaryRes.monthlyDeductions ?? 0),
-                    monthlyInHand: monthSalaryRes.monthly_in_hand ?? monthSalaryRes.monthlyInHand ?? 0,
-                    effectiveDate: monthSalaryRes.created_at || salaryData?.effectiveDate || '',
-                    createdAt: monthSalaryRes.created_at || salaryData?.createdAt || '',
-                    updatedAt: monthSalaryRes.updated_at || salaryData?.updatedAt || '',
-                    is_active: monthSalaryRes.is_active ?? salaryData?.is_active ?? true,
-                };
-
-                setViewingSlipDetail({
-                    slip,
-                    salaryDetails: mappedMonthSalary,
-                    rawSalaryDetails: monthSalaryRes as Record<string, unknown>,
-                });
-            }
-        } finally {
-            setIsLoadingSlipDetail(false);
+    const handleViewSlip = (slip: SalarySlipHistoryItem) => {
+        const resolvedUserId = String(slip.user_id ?? targetUserId ?? '').trim();
+        if (!resolvedUserId) {
+            toast({
+                title: 'Preview Unavailable',
+                description: 'Unable to identify the employee for this salary slip.',
+                variant: 'destructive',
+            });
+            return;
         }
+        const resolvedName = String(
+            slip.employee_name ?? employeeProfile?.name ?? userName ?? 'Employee'
+        ).trim() || 'Employee';
+
+        setPreviewSlipTarget({
+            slipId: slip.id,
+            userId: resolvedUserId,
+            month: slip.month,
+            year: slip.year,
+            employeeName: resolvedName,
+        });
     };
 
     const handleDownloadSlip = async (month: number, year: number) => {
@@ -1467,7 +1417,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                         size="sm"
                                                                         onClick={() => handleViewSlip(slip)}
                                                                         className="h-8 w-8 p-0 rounded-lg border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white transition-all active:scale-95"
-                                                                        title="View Salary Slip Details"
+                                                                        title="View Salary Slip PDF"
+                                                                        aria-label={`View Salary Slip PDF for ${months[(Number(slip.month) || 1) - 1] || slip.month} ${slip.year}`}
                                                                     >
                                                                         <EyeIcon className="h-4 w-4" />
                                                                     </Button>
@@ -2888,324 +2839,11 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             </Dialog>
             {/* Send Salary Slip Dialog removed — email is sent directly on button click */}
 
-            {/* View Salary Slip Details Modal */}
-            <Dialog open={Boolean(viewingSlipDetail)} onOpenChange={(open) => { if (!open) setViewingSlipDetail(null); }}>
-                <DialogContent className="sm:max-w-[740px] w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden !border-2 !border-[#000000] !rounded-3xl shadow-2xl bg-white dark:bg-slate-900 [&>button]:text-slate-900">
-                    {viewingSlipDetail && (() => {
-                        const { slip, salaryDetails: slipSalary, rawSalaryDetails } = viewingSlipDetail;
-                        const safeText = (value: unknown, fallback = 'N/A'): string => {
-                            if (value === null || value === undefined) return fallback;
-                            const str = String(value).trim();
-                            if (!str || str.toLowerCase() === 'null' || str.toLowerCase() === 'undefined') return fallback;
-                            return str;
-                        };
-                        const formatSlipDateSafe = (value: unknown, fallback = 'N/A'): string => {
-                            if (!value) return fallback;
-                            const parsed = new Date(String(value));
-                            if (isNaN(parsed.getTime())) return fallback;
-                            return parsed.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-                        };
-
-                        const periodLabel = `${months[(Number(slip.month) || 1) - 1] || `Month ${slip.month}`} ${slip.year}`;
-                        const empName = safeText(slip.employee_name ?? employeeProfile?.name ?? userName);
-                        const empId = safeText(slip.employee_id ?? employeeProfile?.employee_id ?? employeeProfile?.employeeId);
-                        const empDesignation = safeText(slip.designation ?? employeeProfile?.designation);
-                        const empDepartment = safeText(slip.department ?? employeeProfile?.department);
-                        const empEmail = safeText(employeeProfile?.email ?? userEmail, '');
-
-                        const rawAnnualCtc = slip.annual_ctc ?? rawSalaryDetails?.display_ctc_annual ?? slipSalary?.annualCtc ?? salaryData?.annualCtc ?? 0;
-                        const grossEarnings = Number(slip.gross_salary ?? slipSalary?.monthlyGross ?? 0);
-                        const netSelection = Number(slip.net_salary ?? 0);
-                        const computedDeductions = grossEarnings > 0 && netSelection >= 0
-                            ? Math.max(0, grossEarnings - netSelection)
-                            : Number(slipSalary?.monthlyDeductions ?? 0);
-                        const totalDeductions = Number(slip.total_deductions ?? computedDeductions);
-                        const paymentModeDisplay = safeText(
-                            slip.payment_mode ?? rawSalaryDetails?.payment_mode ?? slipSalary?.paymentMode ?? salaryData?.paymentMode,
-                            'Bank Transfer'
-                        ).replace(/_/g, ' ');
-
-                        const earningsItems: Array<{ label: string; amount: number }> = Array.isArray(slip.earnings) && slip.earnings.length > 0
-                            ? slip.earnings.map((e) => ({
-                                label: safeText(e.name ?? e.label, 'Earning'),
-                                amount: Number(e.amount ?? 0),
-                            }))
-                            : [
-                                { label: 'Basic Salary', amount: Number(slip.basic_salary ?? slipSalary?.monthlyBasic ?? 0) },
-                                { label: 'HRA', amount: Number(slip.hra ?? slipSalary?.hra ?? 0) },
-                                { label: 'Special Allowance', amount: Number(slip.special_allowance ?? slipSalary?.specialAllowance ?? 0) },
-                                { label: 'Medical Allowance', amount: Number(slip.medical_allowance ?? slipSalary?.medicalAllowance ?? 0) },
-                                { label: 'Conveyance Allowance', amount: Number(slip.conveyance_allowance ?? slipSalary?.conveyanceAllowance ?? 0) },
-                                { label: 'Other Allowance', amount: Number(slip.other_allowance ?? slipSalary?.otherAllowance ?? 0) },
-                                { label: 'Variable Pay', amount: Number(slipSalary?.variablePay ?? 0) },
-                            ].filter((item, idx) => idx < 3 || item.amount > 0);
-
-                        const optionalDeductions: Array<{ label: string; amount: number }> = [1, 2, 3, 4]
-                            .map((i) => ({
-                                label: safeText(slip[`optional_deduction_${i}_label`], `Optional Deduction ${i}`),
-                                amount: Number(slip[`optional_deduction_${i}_amount`] ?? 0),
-                            }))
-                            .filter((item) => item.amount > 0);
-
-                        const deductionsItems: Array<{ label: string; amount: number }> = Array.isArray(slip.deductions) && slip.deductions.length > 0
-                            ? slip.deductions.map((d) => ({
-                                label: safeText(d.name ?? d.label, 'Deduction'),
-                                amount: Number(d.amount ?? 0),
-                            }))
-                            : [
-                                { label: 'Professional Tax', amount: Number(slip.professional_tax ?? slipSalary?.professionalTax ?? 0) },
-                                { label: 'Provident Fund (EPF)', amount: Number(slip.pf_employee ?? slipSalary?.pfEmployee ?? 0) },
-                                ...(Number(slip.other_deduction ?? slipSalary?.otherDeduction ?? 0) > 0
-                                    ? [{ label: 'Other Deductions', amount: Number(slip.other_deduction ?? slipSalary?.otherDeduction ?? 0) }]
-                                    : []),
-                                ...(Number(slip.leave_deduction ?? 0) > 0
-                                    ? [{ label: 'Leave Deduction', amount: Number(slip.leave_deduction ?? 0) }]
-                                    : []),
-                                ...optionalDeductions,
-                            ];
-
-                        const paymentStatusText = safeText(
-                            slip.payment_status,
-                            slip.email_sent ? 'Email Sent' : 'Ready'
-                        );
-                        const paymentReferenceText = safeText(
-                            slip.payment_reference ?? slip.reference_number ?? slip.utr_number ?? slip.transaction_id ?? slip.ref_no,
-                            'N/A'
-                        );
-                        const paymentDateText = formatSlipDateSafe(
-                            slip.payment_date ?? slip.paid_at ?? slip.email_sent_at
-                        );
-                        const workingDaysVal = slip.working_days ?? slipSalary?.workingDays ?? salaryData?.workingDays;
-                        const paidDaysVal = slip.paid_days;
-
-                        return (
-                            <>
-                                <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !pr-14 !border-b-2 !border-[#000000] !w-full relative shrink-0">
-                                    <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <DialogTitle className="text-xl font-bold tracking-tight flex items-center gap-2.5 !text-slate-900">
-                                            <FileText className="h-5 w-5 text-indigo-600 shrink-0" />
-                                            Salary Slip Details
-                                        </DialogTitle>
-                                        <Badge className="bg-indigo-600 text-white font-bold px-3 py-1 rounded-full">
-                                            {periodLabel}
-                                        </Badge>
-                                    </div>
-                                    <DialogDescription className="text-slate-700 font-semibold text-xs mt-1">
-                                        Slip ID: #{slip.id} • Generated on {formatSlipDateSafe(slip.generated_at)}
-                                    </DialogDescription>
-                                </DialogHeader>
-
-                                <div className="p-5 sm:p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 bg-white dark:bg-slate-900">
-                                    {isLoadingSlipDetail && (
-                                        <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800">
-                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                            Loading latest salary breakdown...
-                                        </div>
-                                    )}
-
-                                    {/* A. Employee Information */}
-                                    <div className="rounded-2xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
-                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                                            Employee Information
-                                        </h4>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
-                                            <div className="min-w-0">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Employee Name</span>
-                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empName}</span>
-                                            </div>
-                                            <div className="min-w-0">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Employee ID</span>
-                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empId}</span>
-                                            </div>
-                                            <div className="min-w-0">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Designation</span>
-                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empDesignation}</span>
-                                            </div>
-                                            <div className="min-w-0">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Department</span>
-                                                <span className="font-bold text-slate-900 dark:text-white break-words">{empDepartment}</span>
-                                            </div>
-                                            {empEmail && (
-                                                <div className="min-w-0 sm:col-span-2">
-                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Email</span>
-                                                    <span className="font-semibold text-slate-800 dark:text-slate-200 break-all">{empEmail}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {/* B. Salary Information */}
-                                    <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 space-y-3">
-                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                                            Salary Information
-                                        </h4>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Annual CTC</span>
-                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(Number(rawAnnualCtc || 0))}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Monthly Gross Earnings</span>
-                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Net Selection</span>
-                                                <span className="font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(netSelection)}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Mode</span>
-                                                <span className="font-bold text-slate-900 dark:text-white capitalize">{paymentModeDisplay}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Salary Period</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">{periodLabel}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Generated Date</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">{formatSlipDateSafe(slip.generated_at)}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Salary Slip ID</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">#{slip.id}</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* C. Payment Summary */}
-                                    <div className="rounded-2xl border-2 border-[#000000] bg-emerald-50/50 dark:bg-emerald-950/20 p-4 space-y-3">
-                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                                            Payment Summary
-                                        </h4>
-                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Gross Earnings</span>
-                                                <span className="text-base font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
-                                            </div>
-                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-3">
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Total Deductions</span>
-                                                <span className="text-base font-black text-rose-600 dark:text-rose-400 tabular-nums">{formatCurrency(totalDeductions)}</span>
-                                            </div>
-                                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 p-3">
-                                                <span className="text-[11px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block">Net Selection</span>
-                                                <span className="text-base font-black text-emerald-700 dark:text-emerald-400 tabular-nums">{formatCurrency(netSelection)}</span>
-                                            </div>
-                                        </div>
-                                        {(workingDaysVal !== undefined || paidDaysVal !== undefined) && (
-                                            <div className="flex flex-wrap gap-4 pt-1 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                                                {workingDaysVal !== undefined && <span>Working Days: <strong>{String(workingDaysVal)}</strong></span>}
-                                                {paidDaysVal !== undefined && <span>Paid Days: <strong>{String(paidDaysVal)}</strong></span>}
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    {/* D & E. Earnings & Deductions Details */}
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
-                                        <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 flex flex-col justify-between">
-                                            <div>
-                                                <h4 className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-3">
-                                                    Earnings Details
-                                                </h4>
-                                                <div className="space-y-2 text-sm">
-                                                    {earningsItems.map((item, idx) => (
-                                                        <div key={idx} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800 last:border-0">
-                                                            <span className="font-semibold text-slate-700 dark:text-slate-300">{item.label}</span>
-                                                            <span className="font-bold text-slate-900 dark:text-white tabular-nums">{formatCurrency(item.amount)}</span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
-                                                <span className="font-black uppercase text-xs text-slate-700 dark:text-slate-200">Gross Earnings</span>
-                                                <span className="font-black text-slate-900 dark:text-white tabular-nums">{formatCurrency(grossEarnings)}</span>
-                                            </div>
-                                        </div>
-
-                                        <div className="rounded-2xl border-2 border-[#000000] bg-white dark:bg-slate-900 p-4 flex flex-col justify-between">
-                                            <div>
-                                                <h4 className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-400 mb-3">
-                                                    Deductions Details
-                                                </h4>
-                                                <div className="space-y-2 text-sm">
-                                                    {deductionsItems.map((item, idx) => (
-                                                        <div key={idx} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 dark:border-slate-800 last:border-0">
-                                                            <span className="font-semibold text-slate-700 dark:text-slate-300">{item.label}</span>
-                                                            <span className="font-bold text-rose-700 dark:text-rose-400 tabular-nums">-{formatCurrency(item.amount)}</span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                            <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-200 dark:border-slate-700 text-sm">
-                                                <span className="font-black uppercase text-xs text-slate-700 dark:text-slate-200">Total Deductions</span>
-                                                <span className="font-black text-rose-700 dark:text-rose-400 tabular-nums">-{formatCurrency(totalDeductions)}</span>
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* F. Payment Information */}
-                                    <div className="rounded-2xl border-2 border-[#000000] bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-3">
-                                        <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                                            Payment Information
-                                        </h4>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Status</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">{paymentStatusText}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Reference No.</span>
-                                                <span className="font-bold text-slate-900 dark:text-white break-all">{paymentReferenceText}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Payment Date</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">{paymentDateText}</span>
-                                            </div>
-                                            <div>
-                                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Email Status</span>
-                                                <span className="font-bold text-slate-900 dark:text-white">
-                                                    {slip.email_sent
-                                                        ? `Sent${slip.email_sent_at ? ` (${formatSlipDateSafe(slip.email_sent_at)})` : ''}`
-                                                        : 'Not sent'}
-                                                </span>
-                                            </div>
-                                            {slipSalary?.bankName && (
-                                                <div>
-                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Bank Name</span>
-                                                    <span className="font-bold text-slate-900 dark:text-white">{slipSalary.bankName}</span>
-                                                </div>
-                                            )}
-                                            {slipSalary?.accountNumber && (
-                                                <div>
-                                                    <span className="text-[11px] font-bold uppercase text-slate-500 block">Account Number</span>
-                                                    <span className="font-bold text-slate-900 dark:text-white">{maskData(slipSalary.accountNumber, 4)}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div className="dialog-footer !px-6 !py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-900/50 shrink-0">
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        onClick={() => handleDownloadSlip(slip.month, slip.year)}
-                                        className="rounded-xl border-emerald-300 text-emerald-700 hover:bg-emerald-50 font-bold h-10 px-5"
-                                    >
-                                        <Download className="h-4 w-4 mr-2" />
-                                        Download PDF
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        onClick={() => setViewingSlipDetail(null)}
-                                        className="min-w-[120px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold h-10 shadow-md transition-all border-none"
-                                    >
-                                        Close
-                                    </Button>
-                                </div>
-                            </>
-                        );
-                    })()}
-                </DialogContent>
-            </Dialog>
+            {/* View Salary Slip PDF Preview Modal */}
+            <SalarySlipPdfPreviewModal
+                target={previewSlipTarget}
+                onClose={() => setPreviewSlipTarget(null)}
+            />
         </div>
     );
 };

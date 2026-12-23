@@ -3520,10 +3520,13 @@ class ApiService {
       optional_deduction_2_amount?: number;
       optional_deduction_3_label?: string;
       optional_deduction_3_amount?: number;
+      optional_deduction_4_label?: string;
+      optional_deduction_4_amount?: number;
       manual_leave_days?: number;
       inline?: boolean;
       preview?: boolean;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<Blob> {
     const query = new URLSearchParams({
       month: String(month),
@@ -3536,7 +3539,10 @@ class ApiService {
         }
       });
     }
-    return this.download(`/salary/slip/download/${userId}?${query.toString()}`);
+    return this.download(
+      `/salary/slip/download/${userId}?${query.toString()}`,
+      signal ? { signal } : undefined
+    );
   }
 
   async sendSalarySlip(
