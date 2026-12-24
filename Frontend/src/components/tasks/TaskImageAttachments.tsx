@@ -13,15 +13,19 @@ import {
 import {
   Download,
   Eye,
+  File as FileIcon,
+  FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
   ImageOff,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Upload,
   AlertCircle,
 } from 'lucide-react';
-import { apiService } from '@/lib/api';
+import { apiService, MAX_TASK_ATTACHMENTS_PER_REQUEST } from '@/lib/api';
 
 export interface TemporaryTaskImage {
   id: string;
@@ -34,11 +38,13 @@ export interface TemporaryTaskImage {
 export interface TaskAttachmentItem {
   id: string;
   taskId?: number;
+  attachmentId?: number;
   name: string;
   size?: number | null;
   mimeType?: string | null;
   previewUrl: string;
   source: 'local' | 'backend';
+  storageType?: 'dedicated' | 'comment' | 'legacy';
   file?: File;
   commentId?: number;
   uploadedBy?: string;
@@ -48,6 +54,8 @@ export interface TaskAttachmentItem {
   isUnavailable?: boolean;
   unavailableReason?: string;
 }
+
+export { MAX_TASK_ATTACHMENTS_PER_REQUEST };
 
 export const ALLOWED_TASK_IMAGE_TYPES = [
   'image/jpeg',
@@ -60,6 +68,43 @@ export const ALLOWED_TASK_IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] 
 export const ALLOWED_TASK_IMAGE_ACCEPT =
   '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp';
 export const MAX_TASK_IMAGE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export function isAttachmentImageFile(
+  mimeType?: string | null,
+  fileName?: string | null,
+  url?: string | null,
+): boolean {
+  const mime = (mimeType || '').toLowerCase().trim();
+  if (mime.startsWith('image/')) return true;
+  const target = (fileName || url || '').toLowerCase().split('?')[0];
+  return ['.jpg', '.jpeg', '.png', '.webp', '.gif'].some((ext) => target.endsWith(ext));
+}
+
+function renderDocumentThumbnailIcon(
+  mimeType?: string | null,
+  fileName?: string | null,
+  large = false,
+): React.ReactNode {
+  const mime = (mimeType || '').toLowerCase();
+  const lower = (fileName || '').toLowerCase();
+  const sizeClass = large ? 'h-12 w-12' : 'h-8 w-8';
+  if (mime.includes('pdf') || lower.endsWith('.pdf')) {
+    return <FileText className={`${sizeClass} text-red-500`} />;
+  }
+  if (
+    mime.includes('spreadsheet') ||
+    mime.includes('excel') ||
+    lower.endsWith('.csv') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.xlsx')
+  ) {
+    return <FileSpreadsheet className={`${sizeClass} text-emerald-600`} />;
+  }
+  if (mime.includes('word') || lower.endsWith('.doc') || lower.endsWith('.docx')) {
+    return <FileText className={`${sizeClass} text-blue-600`} />;
+  }
+  return <FileIcon className={`${sizeClass} text-slate-500 dark:text-slate-400`} />;
+}
 
 export function formatFileSize(bytes?: number | null): string {
   if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes < 0) return '';
@@ -95,10 +140,13 @@ export function getTaskImageValidationError(file: File): string | null {
 export function validateTaskImageFiles(
   incomingFiles: FileList | File[],
   existingFiles: Array<Pick<File, 'name' | 'size' | 'lastModified'>> = [],
+  options?: { maxBatchCount?: number },
 ): { validFiles: File[]; errors: string[] } {
+  const maxBatchCount = options?.maxBatchCount ?? MAX_TASK_ATTACHMENTS_PER_REQUEST;
   const filesArray = Array.from(incomingFiles);
   const validFiles: File[] = [];
   const errors: string[] = [];
+  let hitBatchLimit = false;
 
   filesArray.forEach((file) => {
     const validationError = getTaskImageValidationError(file);
@@ -126,8 +174,19 @@ export function validateTaskImageFiles(
       return;
     }
 
+    if (existingFiles.length + validFiles.length >= maxBatchCount) {
+      hitBatchLimit = true;
+      return;
+    }
+
     validFiles.push(file);
   });
+
+  if (hitBatchLimit) {
+    errors.push(
+      `Maximum ${maxBatchCount} files can be uploaded per request.`,
+    );
+  }
 
   return { validFiles, errors };
 }
@@ -212,23 +271,50 @@ export async function fetchAuthenticatedTaskCommentBlob(
   }
 }
 
+export async function fetchAuthenticatedTaskAttachmentBlob(
+  taskId: number,
+  attachmentId: number,
+  fallbackUrl?: string | null,
+  fallbackMime?: string | null,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const blob = await apiService.getTaskAttachmentFile(
+    taskId,
+    attachmentId,
+    fallbackUrl,
+    signal,
+  );
+  return normalizeBlobMimeType(blob, fallbackMime);
+}
+
 export async function downloadTaskAttachment(
   image: TaskAttachmentItem | TemporaryTaskImage,
 ): Promise<void> {
   if ('file' in image && image.file instanceof File) {
-    triggerBlobDownload(image.file, image.name || 'task-image');
+    triggerBlobDownload(image.file, image.name || 'task-attachment');
     return;
   }
 
   if ('isUnavailable' in image && image.isUnavailable) {
     throw new Error(
       image.unavailableReason ||
-        'Original image file is unavailable. Please ask the task creator to re-upload it.',
+        'Original file is unavailable. Please ask the task creator to re-upload it.',
     );
   }
 
   if (!('source' in image)) {
     throw new Error('Unable to download unsaved attachment without a local file reference.');
+  }
+
+  if (image.source === 'backend' && image.taskId && image.attachmentId) {
+    const blob = await fetchAuthenticatedTaskAttachmentBlob(
+      image.taskId,
+      image.attachmentId,
+      image.previewUrl,
+      image.mimeType,
+    );
+    triggerBlobDownload(blob, image.name || 'task-attachment');
+    return;
   }
 
   if (image.source === 'backend' && image.taskId && image.commentId) {
@@ -245,12 +331,15 @@ export async function downloadTaskAttachment(
   const blob = await apiService.fetchTaskAttachmentBlob(image.previewUrl);
   triggerBlobDownload(
     normalizeBlobMimeType(blob, image.mimeType),
-    image.name || 'task-image',
+    image.name || 'task-attachment',
   );
 }
 
 function isLegacyOrMissingBackendSource(image: TaskAttachmentItem): boolean {
   if (image.isUnavailable) return true;
+  if (image.source === 'backend' && image.taskId && image.attachmentId) {
+    return Boolean(image.previewUrl?.trim().startsWith('blob:'));
+  }
   if (image.source === 'backend' && image.taskId && image.commentId) {
     return Boolean(image.previewUrl?.trim().startsWith('blob:'));
   }
@@ -270,8 +359,8 @@ interface TaskAttachmentImageProps {
 
 /**
  * Loads task attachment images with spinner state, authenticated blob fetching
- * for comment-backed files (never exposing JWT tokens in URLs),
- * and a clean unavailable placeholder so broken native image icons never appear.
+ * for dedicated and legacy comment-backed files (never exposing JWT tokens in URLs),
+ * document icons for non-image files, and an unavailable fallback placeholder.
  */
 export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   image,
@@ -282,6 +371,7 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   const [src, setSrc] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const imgElementRef = useRef<HTMLImageElement | null>(null);
   const attemptedAuthFetchRef = useRef<boolean>(false);
   const blobUrlRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -289,8 +379,17 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   onUnavailableRef.current = onUnavailable;
 
   const isMissingSource = isLegacyOrMissingBackendSource(image);
+  const isImage = isAttachmentImageFile(image.mimeType, image.name, image.previewUrl);
+  const shouldFetchDedicatedFileAuth = Boolean(
+    isImage && image.source === 'backend' && image.taskId && image.attachmentId && !isMissingSource,
+  );
   const shouldFetchCommentFileAuth = Boolean(
-    image.source === 'backend' && image.taskId && image.commentId && !isMissingSource,
+    isImage &&
+      !shouldFetchDedicatedFileAuth &&
+      image.source === 'backend' &&
+      image.taskId &&
+      image.commentId &&
+      !isMissingSource,
   );
 
   useEffect(() => {
@@ -300,6 +399,13 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
       blobUrlRef.current = null;
     }
     attemptedAuthFetchRef.current = false;
+
+    if (!isImage) {
+      setSrc('');
+      setIsLoading(false);
+      setErrorText(null);
+      return;
+    }
 
     if (isMissingSource) {
       const reason =
@@ -313,10 +419,66 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
     }
 
     if (image.source === 'local') {
+      if (!image.previewUrl || !image.previewUrl.trim()) {
+        const reason = 'Local preview URL is unavailable.';
+        setSrc('');
+        setIsLoading(false);
+        setErrorText(reason);
+        onUnavailableRef.current?.(reason);
+        return;
+      }
       setSrc(image.previewUrl);
       setIsLoading(true);
       setErrorText(null);
       return;
+    }
+
+    if (shouldFetchDedicatedFileAuth && image.taskId && image.attachmentId) {
+      attemptedAuthFetchRef.current = true;
+      setSrc('');
+      setIsLoading(true);
+      setErrorText(null);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      fetchAuthenticatedTaskAttachmentBlob(
+        image.taskId,
+        image.attachmentId,
+        image.previewUrl,
+        image.mimeType,
+        controller.signal,
+      )
+        .then((blob) => {
+          if (controller.signal.aborted) return;
+          const resolvedMime = (blob.type || image.mimeType || '').toLowerCase();
+          if (resolvedMime && !resolvedMime.startsWith('image/')) {
+            throw new Error('Attachment preview is only supported for image formats.');
+          }
+          const objectUrl = URL.createObjectURL(blob);
+          blobUrlRef.current = objectUrl;
+          setSrc(objectUrl);
+          setErrorText(null);
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          const reason =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Unable to load attachment image.';
+          setIsLoading(false);
+          setErrorText(reason);
+          setSrc('');
+          onUnavailableRef.current?.(reason);
+        });
+
+      return () => {
+        controller.abort();
+        if (blobUrlRef.current) {
+          URL.revokeObjectURL(blobUrlRef.current);
+          blobUrlRef.current = null;
+        }
+      };
     }
 
     if (shouldFetchCommentFileAuth && image.taskId && image.commentId) {
@@ -382,6 +544,7 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
   }, [
     image.id,
     image.taskId,
+    image.attachmentId,
     image.commentId,
     image.previewUrl,
     image.mimeType,
@@ -389,7 +552,9 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
     image.name,
     image.cacheVersion,
     image.source,
+    isImage,
     isMissingSource,
+    shouldFetchDedicatedFileAuth,
     shouldFetchCommentFileAuth,
     image.unavailableReason,
   ]);
@@ -438,6 +603,38 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
     }
   };
 
+  useEffect(() => {
+    const el = imgElementRef.current;
+    if (src && el && el.complete && el.naturalWidth > 0) {
+      setIsLoading(false);
+    }
+  }, [src]);
+
+  if (!isImage) {
+    const extLabel = image.name.includes('.')
+      ? image.name.split('.').pop()?.toUpperCase() || 'FILE'
+      : 'FILE';
+    return (
+      <div
+        className={`flex flex-col items-center justify-center text-center bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 ${
+          compactFallback
+            ? 'h-full w-full p-2 gap-1.5'
+            : 'w-full min-h-[220px] p-6 gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800'
+        }`}
+      >
+        {renderDocumentThumbnailIcon(image.mimeType, image.name, !compactFallback)}
+        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700">
+          {extLabel}
+        </span>
+        {!compactFallback && (
+          <p className="text-xs text-muted-foreground max-w-md">
+            Preview is only available for image attachments. Use Download to open this file.
+          </p>
+        )}
+      </div>
+    );
+  }
+
   if (errorText || !src) {
     return (
       <div
@@ -464,6 +661,7 @@ export const TaskAttachmentImage: React.FC<TaskAttachmentImageProps> = ({
         </div>
       )}
       <img
+        ref={imgElementRef}
         src={src}
         alt={image.name}
         onLoad={() => setIsLoading(false)}
@@ -492,6 +690,7 @@ interface TaskImageUploadSectionProps {
   pendingDeleteIds?: string[];
   downloadingImageId?: string | null;
   uploadProgress?: { completed: number; total: number; phaseLabel?: string } | null;
+  reloadAction?: { label: string; onClick: () => void; isLoading?: boolean } | null;
   onPreviewExisting?: (image: TaskAttachmentItem) => void;
   onDownloadExisting?: (image: TaskAttachmentItem) => void;
   onRequestDeleteExisting?: (image: TaskAttachmentItem) => void;
@@ -506,7 +705,7 @@ export const TaskImageUploadSection: React.FC<TaskImageUploadSectionProps> = ({
   errorMessage,
   inputId = 'task-image-upload',
   title = 'Attachments / Upload Images',
-  hintText = 'Supports JPG, JPEG, PNG, WEBP (max 5 MB per image · uploaded to task storage on creation)',
+  hintText = 'Supports JPG, JPEG, PNG, WEBP (max 15 files per request · 5 MB per file)',
   showUploadButton = false,
   disabled = false,
   existingImages = [],
@@ -514,6 +713,7 @@ export const TaskImageUploadSection: React.FC<TaskImageUploadSectionProps> = ({
   pendingDeleteIds = [],
   downloadingImageId = null,
   uploadProgress = null,
+  reloadAction = null,
   onPreviewExisting,
   onDownloadExisting,
   onRequestDeleteExisting,
@@ -676,10 +876,27 @@ export const TaskImageUploadSection: React.FC<TaskImageUploadSectionProps> = ({
       {errorMessage && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/80 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300"
+          className="flex items-start justify-between gap-2 rounded-lg border border-red-200 dark:border-red-900 bg-red-50/80 dark:bg-red-950/30 px-3 py-2 text-xs text-red-700 dark:text-red-300"
         >
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-          <span className="min-w-0 break-words">{errorMessage}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{errorMessage}</span>
+          </div>
+          {reloadAction && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={reloadAction.isLoading}
+              onClick={reloadAction.onClick}
+              className="h-7 px-2 text-[11px] shrink-0 gap-1 border-red-300 dark:border-red-800"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${reloadAction.isLoading ? 'animate-spin' : ''}`}
+              />
+              {reloadAction.label}
+            </Button>
+          )}
         </div>
       )}
 
@@ -830,10 +1047,10 @@ export const TaskImageUploadSection: React.FC<TaskImageUploadSectionProps> = ({
                 className="relative aspect-square w-full bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
                 onClick={() => onPreviewImage(img)}
               >
-                <img
-                  src={img.previewUrl}
-                  alt={img.name}
-                  className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                <TaskAttachmentImage
+                  image={toTaskAttachmentItem(img)}
+                  compactFallback
+                  imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                 />
                 {existingImages.length > 0 && (
                   <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-emerald-600 text-white shadow-sm">
@@ -901,6 +1118,11 @@ interface TaskDetailsImagesSectionProps {
   isLoading?: boolean;
   isUploading?: boolean;
   errorMessage?: string | null;
+  retryNotice?: {
+    message: string;
+    isRetrying?: boolean;
+    onRetry: () => void;
+  } | null;
   canUpload?: boolean;
   deletingImageId?: string | null;
   downloadingImageId?: string | null;
@@ -915,6 +1137,7 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
   isLoading = false,
   isUploading = false,
   errorMessage = null,
+  retryNotice = null,
   canUpload = false,
   deletingImageId = null,
   downloadingImageId = null,
@@ -926,7 +1149,7 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
   const detailsUploadInputRef = useRef<HTMLInputElement | null>(null);
   const [unavailableMap, setUnavailableMap] = useState<Record<string, string>>({});
 
-  if (images.length === 0 && !isLoading && !errorMessage && !canUpload) {
+  if (images.length === 0 && !isLoading && !errorMessage && !retryNotice && !canUpload) {
     return null;
   }
 
@@ -994,6 +1217,33 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
         </div>
       </div>
 
+      {retryNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span className="min-w-0 break-words">{retryNotice.message}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={retryNotice.isRetrying}
+            onClick={retryNotice.onRetry}
+            className="h-7 px-2.5 text-[11px] shrink-0 gap-1.5 border-amber-400 dark:border-amber-700"
+          >
+            {retryNotice.isRetrying ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3 w-3" />
+            )}
+            {retryNotice.isRetrying ? 'Retrying...' : 'Retry Upload'}
+          </Button>
+        </div>
+      )}
+
       {errorMessage && (
         <div
           role="alert"
@@ -1031,13 +1281,16 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
               ? { ...img, isUnavailable: true, unavailableReason }
               : img;
 
+            const isLegacyRecord =
+              img.storageType === 'comment' || img.storageType === 'legacy';
+
             return (
               <div
                 key={img.id}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden shadow-sm flex flex-col min-w-0"
               >
                 <div
-                  className="aspect-video w-full bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
+                  className="relative aspect-video w-full bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-pointer"
                   onClick={() => onPreviewImage(enrichedImg)}
                 >
                   <TaskAttachmentImage
@@ -1052,6 +1305,11 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
                       )
                     }
                   />
+                  {isLegacyRecord && (
+                    <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-slate-900/75 text-white shadow-sm">
+                      Legacy
+                    </span>
+                  )}
                 </div>
                 <div className="p-2.5 flex items-center justify-between gap-2 min-w-0">
                   <div className="min-w-0 flex-1">
@@ -1064,7 +1322,7 @@ export const TaskDetailsImagesSection: React.FC<TaskDetailsImagesSectionProps> =
                     <p className="text-[10px] text-muted-foreground truncate">
                       {isUnavailable
                         ? 'File unavailable'
-                        : sizeText || img.uploadedBy || 'Task image'}
+                        : [sizeText, img.uploadedBy].filter(Boolean).join(' · ') || 'Task attachment'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">

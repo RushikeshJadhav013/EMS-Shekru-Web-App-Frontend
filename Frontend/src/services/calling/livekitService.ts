@@ -9,11 +9,13 @@ import {
 } from 'livekit-client';
 import { normalizeMediaError } from '@/services/calling/callMediaService';
 import { normalizeScreenShareError } from '@/services/calling/screenShareService';
+import { logCallDiagnostic } from '@/services/calling/callDiagnostics';
 import type { CallType, RemoteScreenShareInfo } from '@/types/calling';
 
 export interface LiveKitRemoteParticipantSnapshot {
   identity: string;
-  name: string;
+  name?: string;
+  metadata?: string;
   isMuted: boolean;
   isCameraOn: boolean;
   isScreenSharing: boolean;
@@ -40,6 +42,11 @@ export interface LiveKitRoomSnapshot {
 type SnapshotListener = (snapshot: LiveKitRoomSnapshot) => void;
 type ScreenShareEndedListener = () => void;
 
+interface CachedMediaStream {
+  trackIdsKey: string;
+  stream: MediaStream;
+}
+
 const EMPTY_SNAPSHOT: LiveKitRoomSnapshot = {
   connectionState: ConnectionState.Disconnected,
   isRoomConnected: false,
@@ -56,7 +63,36 @@ const EMPTY_SNAPSHOT: LiveKitRoomSnapshot = {
   disconnectReason: undefined,
 };
 
-function buildParticipantAVStream(participant: Participant): {
+function getStableMediaStream(
+  cache: Map<string, CachedMediaStream>,
+  cacheKey: string,
+  tracks: MediaStreamTrack[],
+): MediaStream | null {
+  if (tracks.length === 0) {
+    cache.delete(cacheKey);
+    return null;
+  }
+
+  const trackIdsKey = tracks
+    .map((t) => `${t.kind}:${t.id}`)
+    .sort()
+    .join('|');
+  const existing = cache.get(cacheKey);
+  if (existing && existing.trackIdsKey === trackIdsKey) {
+    return existing.stream;
+  }
+
+  const nextStream = new MediaStream(tracks);
+  cache.set(cacheKey, { trackIdsKey, stream: nextStream });
+  return nextStream;
+}
+
+function buildParticipantAVState(
+  participant: Participant,
+  cacheKey: string,
+  avStreamCache: Map<string, CachedMediaStream>,
+  screenStreamCache: Map<string, CachedMediaStream>,
+): {
   avStream: MediaStream | null;
   isMuted: boolean;
   isCameraOn: boolean;
@@ -97,11 +133,11 @@ function buildParticipantAVStream(participant: Participant): {
   }
 
   return {
-    avStream: avTracks.length > 0 ? new MediaStream(avTracks) : null,
+    avStream: getStableMediaStream(avStreamCache, cacheKey, avTracks),
     isMuted: !micPub || micPub.isMuted || !micPub.track,
     isCameraOn: Boolean(camPub?.track && !camPub.isMuted),
     isScreenSharing: Boolean(screenPub?.track && !screenPub.isMuted),
-    screenStream: screenTracks.length > 0 ? new MediaStream(screenTracks) : null,
+    screenStream: getStableMediaStream(screenStreamCache, `${cacheKey}:screen`, screenTracks),
     screenDisplaySurface,
     hasScreenAudio: screenTracks.some((t) => t.kind === 'audio'),
   };
@@ -110,8 +146,10 @@ function buildParticipantAVStream(participant: Participant): {
 /**
  * LiveKit Room Transport Service
  * ------------------------------
- * Replaces native RTCPeerConnection SDP/ICE transport with `livekit-client`.
  * Connects exclusively using backend-provided `livekit_url` and short-lived room tokens.
+ * Disables AdaptiveStream background pausing and stabilizes MediaStream object references
+ * across snapshots so minimizing Chrome, switching tabs, and active-speaker updates do not
+ * reset `<video>` / `<audio>` decoders or prematurely drop active calls.
  */
 class LiveKitRoomService {
   private room: Room | null = null;
@@ -121,6 +159,8 @@ class LiveKitRoomService {
   private activeSpeakers = new Set<string>();
   private lastDisconnectReason: DisconnectReason | undefined = undefined;
   private currentVideoDeviceId: string | undefined = undefined;
+  private avStreamCache = new Map<string, CachedMediaStream>();
+  private screenStreamCache = new Map<string, CachedMediaStream>();
 
   subscribe(listener: SnapshotListener): () => void {
     this.listeners.add(listener);
@@ -149,17 +189,20 @@ class LiveKitRoomService {
     livekitUrl: string,
     token: string,
     options: { callType: CallType; videoDeviceId?: string },
-  ): Promise<void> {
+  ): Promise<{ mediaWarnings: string[] }> {
     if (!livekitUrl || !token) {
       throw new Error('LiveKit URL and participant token are required.');
     }
 
     await this.disconnect();
 
+    // adaptiveStream defaults to pauseVideoInBackground=true and requires track.attach(),
+    // so disabling it keeps srcObject streams active across tab switches and Chrome minimize.
     const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
+      adaptiveStream: false,
+      dynacast: false,
       stopLocalTrackOnUnpublish: true,
+      disconnectOnPageLeave: true,
     });
 
     this.room = room;
@@ -169,18 +212,27 @@ class LiveKitRoomService {
 
     this.attachRoomListeners(room);
 
-    await room.connect(livekitUrl, token);
+    await room.connect(livekitUrl, token, {
+      autoSubscribe: true,
+      maxRetries: 3,
+    });
     this.syncSnapshot();
 
-    // Enable microphone (required for both audio & video calls)
+    const mediaWarnings: string[] = [];
+
+    // Enable microphone (allow listen-only fallback if hardware mic is absent, block only on permission denial)
     try {
       await room.localParticipant.setMicrophoneEnabled(true);
     } catch (err) {
       const normalized = normalizeMediaError(err, options.callType);
-      throw new Error(normalized.message);
+      if (normalized.code === 'DEVICE_NOT_FOUND') {
+        mediaWarnings.push('No microphone found — joined in listen-only mode.');
+      } else {
+        throw new Error(normalized.message);
+      }
     }
 
-    // Enable camera for video calls (degrade gracefully to audio-only if camera hardware missing)
+    // Enable camera for video calls (degrade cleanly to audio-only if camera is missing or held by another app)
     if (options.callType === 'video') {
       try {
         await room.localParticipant.setCameraEnabled(
@@ -189,12 +241,39 @@ class LiveKitRoomService {
         );
       } catch (err) {
         const normalized = normalizeMediaError(err, 'video');
-        if (normalized.code !== 'DEVICE_NOT_FOUND' && normalized.code !== 'OVERCONSTRAINED') {
+        if (
+          normalized.code === 'DEVICE_NOT_FOUND' ||
+          normalized.code === 'OVERCONSTRAINED' ||
+          normalized.code === 'IN_USE'
+        ) {
+          mediaWarnings.push(normalized.message);
+        } else {
           throw new Error(normalized.message);
         }
       }
     }
 
+    this.syncSnapshot();
+    return { mediaWarnings };
+  }
+
+  async resumePlaybackAndSync(): Promise<void> {
+    const room = this.room;
+    if (!room) return;
+    try {
+      if (!room.canPlaybackAudio) {
+        await room.startAudio();
+      }
+    } catch {
+      // Browser may require user gesture if autoplay blocked
+    }
+    try {
+      if (!room.canPlaybackVideo) {
+        await room.startVideo();
+      }
+    } catch {
+      // Ignore video playback resume errors
+    }
     this.syncSnapshot();
   }
 
@@ -202,7 +281,8 @@ class LiveKitRoomService {
     const existing = this.room;
     this.room = null;
     this.activeSpeakers.clear();
-    this.lastDisconnectReason = undefined;
+    this.avStreamCache.clear();
+    this.screenStreamCache.clear();
 
     if (existing) {
       existing.removeAllListeners();
@@ -211,17 +291,31 @@ class LiveKitRoomService {
       } catch {
         // Ignore teardown errors during disconnect
       }
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit client-initiated disconnect completed',
+      });
     }
 
-    this.snapshot = EMPTY_SNAPSHOT;
+    // Mark client-initiated so snapshot subscribers never treat intentional teardown as a background drop
+    this.lastDisconnectReason = DisconnectReason.CLIENT_INITIATED;
+    this.snapshot = {
+      ...EMPTY_SNAPSHOT,
+      disconnectReason: DisconnectReason.CLIENT_INITIATED,
+    };
     this.emitSnapshot();
   }
 
   async setMicrophoneEnabled(enabled: boolean): Promise<boolean> {
     if (!this.room) return false;
-    await this.room.localParticipant.setMicrophoneEnabled(enabled);
-    this.syncSnapshot();
-    return !this.snapshot.isMuted;
+    try {
+      await this.room.localParticipant.setMicrophoneEnabled(enabled);
+      this.syncSnapshot();
+      return !this.snapshot.isMuted;
+    } catch (err) {
+      const normalized = normalizeMediaError(err, 'audio');
+      throw new Error(normalized.message);
+    }
   }
 
   async setCameraEnabled(enabled: boolean): Promise<boolean> {
@@ -321,9 +415,53 @@ class LiveKitRoomService {
   private attachRoomListeners(room: Room): void {
     const sync = () => this.syncSnapshot();
 
-    room.on(RoomEvent.ConnectionStateChanged, sync);
-    room.on(RoomEvent.ParticipantConnected, sync);
-    room.on(RoomEvent.ParticipantDisconnected, sync);
+    room.on(RoomEvent.ConnectionStateChanged, (state) => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit ConnectionStateChanged',
+        nextState: state,
+      });
+      sync();
+    });
+    room.on(RoomEvent.Reconnecting, () => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit Reconnecting',
+      });
+      sync();
+    });
+    room.on(RoomEvent.Reconnected, () => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit Reconnected',
+      });
+      sync();
+    });
+    room.on(RoomEvent.SignalReconnecting, () => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit SignalReconnecting',
+      });
+      sync();
+    });
+    room.on(RoomEvent.ParticipantConnected, (remote) => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit ParticipantConnected',
+        detail: { remoteCount: room.remoteParticipants.size, remoteId: remote.identity },
+      });
+      sync();
+    });
+    room.on(RoomEvent.ParticipantDisconnected, (remote) => {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit ParticipantDisconnected',
+        detail: { remoteCount: room.remoteParticipants.size, remoteId: remote.identity },
+      });
+      this.avStreamCache.delete(`remote:${remote.identity}`);
+      this.screenStreamCache.delete(`remote:${remote.identity}:screen`);
+      sync();
+    });
     room.on(RoomEvent.TrackSubscribed, sync);
     room.on(RoomEvent.TrackUnsubscribed, sync);
     room.on(RoomEvent.TrackPublished, sync);
@@ -343,6 +481,15 @@ class LiveKitRoomService {
     });
     room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
       this.lastDisconnectReason = reason;
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit RoomEvent.Disconnected',
+        detail: {
+          disconnectReasonCode: reason,
+          disconnectReasonName:
+            reason !== undefined ? DisconnectReason[reason] : 'UNKNOWN',
+        },
+      });
       sync();
     });
   }
@@ -355,15 +502,31 @@ class LiveKitRoomService {
       return;
     }
 
-    const localMedia = buildParticipantAVStream(room.localParticipant);
+    const localMedia = buildParticipantAVState(
+      room.localParticipant,
+      'local',
+      this.avStreamCache,
+      this.screenStreamCache,
+    );
     const remoteParticipants: LiveKitRemoteParticipantSnapshot[] = [];
     let remoteScreenShare: RemoteScreenShareInfo | null = null;
 
     room.remoteParticipants.forEach((remote: RemoteParticipant) => {
-      const media = buildParticipantAVStream(remote);
+      const media = buildParticipantAVState(
+        remote,
+        `remote:${remote.identity}`,
+        this.avStreamCache,
+        this.screenStreamCache,
+      );
+      const cleanRemoteName =
+        remote.name && remote.name.trim() && remote.name.trim() !== remote.identity
+          ? remote.name.trim()
+          : undefined;
+
       remoteParticipants.push({
         identity: remote.identity,
-        name: remote.name || remote.identity,
+        name: cleanRemoteName,
+        metadata: remote.metadata,
         isMuted: media.isMuted,
         isCameraOn: media.isCameraOn,
         isScreenSharing: media.isScreenSharing,
@@ -374,15 +537,19 @@ class LiveKitRoomService {
       if (!remoteScreenShare && media.isScreenSharing && media.screenStream) {
         remoteScreenShare = {
           presenterId: remote.identity,
-          presenterName: remote.name || remote.identity,
+          presenterName: cleanRemoteName || remote.identity,
           stream: media.screenStream,
         };
       }
     });
 
+    const isConnectedOrRecovering =
+      room.state === ConnectionState.Connected ||
+      room.state === ConnectionState.SignalReconnecting;
+
     this.snapshot = {
       connectionState: room.state,
-      isRoomConnected: room.state === ConnectionState.Connected,
+      isRoomConnected: isConnectedOrRecovering,
       hasRemoteParticipants: remoteParticipants.length > 0,
       localStream: localMedia.avStream,
       isMuted: localMedia.isMuted,

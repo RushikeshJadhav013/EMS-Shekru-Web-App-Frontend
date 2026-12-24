@@ -30,6 +30,7 @@ import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCall } from '@/contexts/CallContext';
 import { CallButton } from '@/components/chat/calling/CallButton';
+import { derivePeerIdsFromIndividualChatId } from '@/services/calling/participantResolution';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -601,12 +602,16 @@ const ChatBox: React.FC = () => {
         />
       )}
 
-      {/* Dynamic Background Patterns (WhatsApp Style) */}
+      {/* Dynamic Background Patterns (WhatsApp Style - Pure CSS CSP-safe pattern) */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        <div className={cn(
-          "absolute inset-0 opacity-[0.06] dark:opacity-[0.03] transition-opacity duration-700",
-          "bg-[url('https://w0.peakpx.com/wallpaper/580/650/HD-wallpaper-whatsapp-bg-doodles-pattern-whatsapp.jpg')] bg-repeat bg-center mix-blend-multiply dark:mix-blend-overlay"
-        )} style={{ backgroundSize: '400px' }} />
+        <div
+          className="absolute inset-0 opacity-[0.06] dark:opacity-[0.04] transition-opacity duration-700"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 1px 1px, currentColor 1px, transparent 0)',
+            backgroundSize: '20px 20px',
+          }}
+        />
         <div className="absolute inset-0 bg-gradient-to-b from-transparent via-transparent to-black/5 dark:to-white/5" />
       </div>
 
@@ -670,26 +675,35 @@ const ChatBox: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1 flex-shrink-0">
-          <CallButton
-            callType="audio"
-            isGroup={displayedChat.type === 'group'}
-            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'audio' && activeCall.status === 'requesting_media')}
-            disabled={
-              Boolean(activeCall) ||
-              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
-            }
-            onClick={() => startCall(displayedChat, 'audio')}
-          />
-          <CallButton
-            callType="video"
-            isGroup={displayedChat.type === 'group'}
-            isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'video' && activeCall.status === 'requesting_media')}
-            disabled={
-              Boolean(activeCall) ||
-              !(displayedChat.participants || []).some((p: { userId?: string | number }) => String(p.userId) !== String(user?.id))
-            }
-            onClick={() => startCall(displayedChat, 'video')}
-          />
+          {(() => {
+            const hasBlockingCall = Boolean(
+              activeCall && !['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
+            );
+            const hasCallablePeer =
+              (displayedChat.participants || []).some(
+                (p: { userId?: string | number }) => String(p.userId) !== String(user?.id),
+              ) ||
+              (displayedChat.type === 'individual' &&
+                derivePeerIdsFromIndividualChatId(String(displayedChat.id), user?.id).length > 0);
+            return (
+              <>
+                <CallButton
+                  callType="audio"
+                  isGroup={displayedChat.type === 'group'}
+                  isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'audio' && activeCall.status === 'requesting_media')}
+                  disabled={hasBlockingCall || !hasCallablePeer}
+                  onClick={() => startCall(displayedChat, 'audio')}
+                />
+                <CallButton
+                  callType="video"
+                  isGroup={displayedChat.type === 'group'}
+                  isLoading={Boolean(activeCall && activeCall.chatId === String(displayedChat.id) && activeCall.callType === 'video' && activeCall.status === 'requesting_media')}
+                  disabled={hasBlockingCall || !hasCallablePeer}
+                  onClick={() => startCall(displayedChat, 'video')}
+                />
+              </>
+            );
+          })()}
           <DropdownMenu open={isOptionsMenuOpen} onOpenChange={setIsOptionsMenuOpen}>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" className="h-9 w-9 rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors">

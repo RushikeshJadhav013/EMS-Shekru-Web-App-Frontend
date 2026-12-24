@@ -5,6 +5,26 @@ import {
   isISTWeekend,
   WEEKEND_RESTRICTION_MESSAGE,
 } from "@/utils/attendanceDateRestriction";
+import {
+  getEmployeeLookupScopeKey,
+  normalizeValidEmployeeId,
+} from "@/utils/employeeLookup";
+import type { CallStartRequest, CallTokenResponse } from "@/types/calling";
+import {
+  buildTaskExportEndpoint,
+  normalizeTaskExportFormat,
+  validateTaskReportBlobResponse,
+  type TaskReportExportParams,
+} from "@/utils/taskReportExport";
+
+export type {
+  TaskReportExportFormat,
+  BackendTaskReportRole,
+  BackendTaskReportStatus,
+  BackendTaskReportPriority,
+  TaskReportExportParams,
+  TaskReportFilterInput,
+} from "@/utils/taskReportExport";
 
 export type ExpenseDocumentFileMode = "view" | "download";
 
@@ -203,11 +223,51 @@ export interface WorkingHoursSummaryResponse {
   attendances: WorkingHoursAttendanceSummary[];
 }
 
+export interface TaskCommentOut {
+  id: number;
+  task_id: number;
+  user_id: number;
+  user_name: string;
+  user_role: string;
+  comment?: string | null;
+  file_url?: string | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface TaskAttachmentOut {
+  id: number;
+  task_id?: number;
+  file_name: string;
+  file_type?: string | null;
+  file_size?: number | null;
+  file_url?: string | null;
+  created_at?: string | null;
+  uploaded_at?: string | null;
+  uploaded_by?: number | string | null;
+  uploaded_by_name?: string | null;
+  user_id?: number | string | null;
+  user_name?: string | null;
+}
+
+export const MAX_TASK_ATTACHMENTS_PER_REQUEST = 15;
+
 class ApiService {
   private baseURL: string;
+  private employeeLookupCache = new Map<string, unknown>();
+  private employeeLookupInFlight = new Map<string, Promise<unknown>>();
+  private employeeLookupFailed = new Map<string, { status: number; message: string }>();
 
   constructor(baseURL: string) {
     this.baseURL = baseURL;
+  }
+
+  public clearEmployeeLookupCache(): void {
+    this.employeeLookupCache.clear();
+    this.employeeLookupFailed.clear();
   }
 
   public getBaseURL(): string {
@@ -282,12 +342,171 @@ class ApiService {
     return headers;
   }
 
+  private formatApiErrorMessage(
+    errorData: unknown,
+    fallbackMessage: string,
+  ): string {
+    if (!errorData || typeof errorData !== "object") {
+      return typeof errorData === "string" && errorData.trim()
+        ? errorData
+        : fallbackMessage;
+    }
+
+    const payload = errorData as {
+      detail?: unknown;
+      message?: unknown;
+      error?: unknown;
+    };
+
+    const formatDetailItem = (item: unknown): string => {
+      if (typeof item === "string") return item;
+      if (!item || typeof item !== "object") return String(item ?? "");
+
+      const obj = item as { loc?: unknown; msg?: unknown; message?: unknown };
+      const rawMsg = String(
+        obj.msg ?? obj.message ?? JSON.stringify(item),
+      ).replace(/^Value error,\s*/i, "");
+
+      if (Array.isArray(obj.loc) && obj.loc.length > 0) {
+        const fieldKey = String(obj.loc[obj.loc.length - 1]);
+        if (fieldKey && !["body", "query", "path"].includes(fieldKey)) {
+          const fieldLabel = fieldKey
+            .replace(/_/g, " ")
+            .replace(/\b\w/g, (ch) => ch.toUpperCase());
+          return `${fieldLabel}: ${rawMsg}`;
+        }
+      }
+      return rawMsg;
+    };
+
+    if (payload.detail !== undefined && payload.detail !== null) {
+      if (Array.isArray(payload.detail)) {
+        const messages = payload.detail
+          .map(formatDetailItem)
+          .filter((msg) => msg.trim().length > 0);
+        if (messages.length > 0) {
+          return Array.from(new Set(messages)).join("; ");
+        }
+      } else if (typeof payload.detail === "string") {
+        if (payload.detail.trim()) return payload.detail;
+      } else if (typeof payload.detail === "object") {
+        const detailObj = payload.detail as { message?: unknown; error?: unknown };
+        if (typeof detailObj.message === "string" && detailObj.message.trim()) {
+          return detailObj.message;
+        }
+        if (typeof detailObj.error === "string" && detailObj.error.trim()) {
+          return detailObj.error;
+        }
+        return JSON.stringify(payload.detail);
+      }
+    }
+
+    if (typeof payload.message === "string" && payload.message.trim()) {
+      return payload.message;
+    }
+    if (payload.message && typeof payload.message === "object") {
+      return JSON.stringify(payload.message);
+    }
+    if (typeof payload.error === "string" && payload.error.trim()) {
+      return payload.error;
+    }
+    if (payload.error && typeof payload.error === "object") {
+      return JSON.stringify(payload.error);
+    }
+
+    return fallbackMessage;
+  }
+
+  private isScopeConflictError(status?: number, message?: string): boolean {
+    return (
+      status === 409 ||
+      status === 403 ||
+      Boolean(message?.includes("409")) ||
+      Boolean(message?.includes("403")) ||
+      Boolean(message?.includes("Scope conflict")) ||
+      Boolean(message?.includes("Multiple company"))
+    );
+  }
+
+  private resolveScopeFallbackHeaders(): Record<string, string> | null {
+    try {
+      const storedUser = localStorage.getItem("user");
+      if (!storedUser) return null;
+      const user = JSON.parse(storedUser);
+      const fallbackBranchId = user.branch_id || user.branchId;
+      const fallbackCompanyId = user.company_id || user.companyId;
+      if (!fallbackBranchId) return null;
+
+      console.log(
+        `Setting automatic scope fallback -> Branch: ${fallbackBranchId}, Company: ${fallbackCompanyId}`,
+      );
+      localStorage.setItem("branchId", String(fallbackBranchId));
+      if (fallbackCompanyId) {
+        localStorage.setItem("companyId", String(fallbackCompanyId));
+      }
+
+      return {
+        "X-Branch-Id": String(fallbackBranchId),
+        "X-Company-Id": fallbackCompanyId ? String(fallbackCompanyId) : "",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private getValidCompanySlug(): string | null {
+    const raw = localStorage.getItem("company_slug")?.trim();
+    if (!raw || raw === "null" || raw === "undefined") {
+      return null;
+    }
+    return raw;
+  }
+
+  private requireCompanySlug(): string {
+    const slug = this.getValidCompanySlug();
+    if (!slug) {
+      throw new Error("Company context is missing. Please log in or select a company again.");
+    }
+    return slug;
+  }
+
+  private buildNetworkFailureError(
+    error: unknown,
+    method: string,
+    targetUrl: string,
+    isMultipart: boolean,
+  ): Error {
+    const rawMsg = error instanceof Error && error.message ? error.message : "Failed to fetch";
+    const isLocal8000 =
+      /^https?:\/\/(localhost|127\.0\.0\.1):8000(\/|$)/i.test(this.baseURL);
+
+    let friendlyMessage: string;
+    if (isLocal8000) {
+      friendlyMessage = `Cannot connect to local backend server at ${this.baseURL} during ${method} ${targetUrl} (${rawMsg}). Ensure the backend is running on port 8000.`;
+    } else if (isMultipart) {
+      friendlyMessage = `Network or proxy error during multipart upload (${method} ${targetUrl}: ${rawMsg}). Verify the upload route is deployed on the backend and not reset by proxy/nginx size or route limits.`;
+    } else {
+      friendlyMessage = `Network or proxy error for ${method} ${targetUrl} via ${this.baseURL} (${rawMsg}).`;
+    }
+
+    const networkError = new Error(friendlyMessage) as Error & {
+      cause?: unknown;
+      requestMethod?: string;
+      requestUrl?: string;
+    };
+    networkError.name = "NetworkError";
+    networkError.cause = error;
+    networkError.requestMethod = method;
+    networkError.requestUrl = targetUrl;
+    return networkError;
+  }
+
   public async request(endpoint: string, options: RequestInit = {}) {
     let url = `${this.baseURL}${endpoint}`;
 
     // If company_slug is available and the endpoint doesn't already start with it,
     // inject it into the path (except for auth endpoints)
-    const companySlug = localStorage.getItem("company_slug");
+    const companySlug = this.getValidCompanySlug();
     if (companySlug &&
       !endpoint.startsWith("/auth/") &&
       !endpoint.startsWith(`/${companySlug}/`) &&
@@ -309,10 +528,25 @@ class ApiService {
       headers["Content-Type"] = "application/json";
     }
 
+    const method = (options.method || "GET").toUpperCase();
+    const isMultipart = options.body instanceof FormData;
+    const isTaskAttachmentRoute = endpoint.includes("/attachments");
+
     const config: RequestInit = {
       ...options,
       headers,
     };
+
+    if (import.meta.env.DEV && isTaskAttachmentRoute) {
+      console.debug("[TaskAttachments API] Request", {
+        method,
+        url,
+        isMultipart,
+        fileFieldCount: isMultipart
+          ? (options.body as FormData).getAll("files").length
+          : 0,
+      });
+    }
 
     try {
       const response = await fetch(url, config);
@@ -322,35 +556,20 @@ class ApiService {
         let errorMessage = `HTTP error! status: ${response.status}`;
         try {
           const errorData = await response.json();
-          if (errorData.detail) {
-            if (Array.isArray(errorData.detail)) {
-              const formattedMessages = errorData.detail.map((item: any) => {
-                if (typeof item === "string") return item;
-                const rawMsg = String(item?.msg || JSON.stringify(item)).replace(/^Value error,\s*/i, "");
-                if (Array.isArray(item?.loc) && item.loc.length > 0) {
-                  const fieldKey = String(item.loc[item.loc.length - 1]);
-                  if (fieldKey && !["body", "query", "path"].includes(fieldKey)) {
-                    const fieldLabel = fieldKey
-                      .replace(/_/g, " ")
-                      .replace(/\b\w/g, (ch) => ch.toUpperCase());
-                    return `${fieldLabel}: ${rawMsg}`;
-                  }
-                }
-                return rawMsg;
-              });
-              errorMessage = Array.from(new Set(formattedMessages)).join("; ");
-            } else if (typeof errorData.detail === "string") {
-              errorMessage = errorData.detail;
-            } else {
-              errorMessage = JSON.stringify(errorData.detail);
-            }
-          } else if (errorData.message) {
-            errorMessage = errorData.message;
-          }
+          errorMessage = this.formatApiErrorMessage(errorData, errorMessage);
         } catch (parseError) {
           // If JSON parsing fails, use status text
           errorMessage =
             response.statusText || `HTTP error! status: ${response.status}`;
+        }
+
+        if (import.meta.env.DEV && isTaskAttachmentRoute) {
+          console.warn("[TaskAttachments API] HTTP Error", {
+            method,
+            url,
+            status: response.status,
+            errorMessage,
+          });
         }
 
         const error = new Error(errorMessage || `HTTP error! status: ${response.status}`);
@@ -393,29 +612,42 @@ class ApiService {
       // If not JSON, return the text as-is
       return text || null;
     } catch (error: any) {
-      // Handle network errors specifically
+      // Handle network/proxy connection drops cleanly while preserving root error & request target
       if (
         error instanceof TypeError &&
         (error.message.includes("fetch") ||
           error.message.includes("NetworkError"))
       ) {
-        const networkError = new Error(
-          `Cannot connect to backend server at ${this.baseURL}. Please ensure the backend is running on port 8000.`,
+        const networkError = this.buildNetworkFailureError(
+          error,
+          method,
+          url,
+          isMultipart,
         );
-        networkError.name = "NetworkError";
-        // Only log network errors in development, suppress in production
         if (import.meta.env.DEV) {
-          console.warn(
-            "Network error (backend may be down):",
-            networkError.message,
-          );
+          console.warn("[ApiService] Network/proxy failure:", {
+            method,
+            url,
+            isMultipart,
+            originalMessage: error.message,
+            formattedMessage: networkError.message,
+          });
         }
         throw networkError;
       }
 
-      // Log other errors normally — suppress expected 401/403/409 to keep console clean
+      // Log unexpected errors only — suppress expected 401/403/404/409 and AbortError noise
+      const errStatus =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined;
       if (
         import.meta.env.DEV &&
+        error?.name !== "AbortError" &&
+        errStatus !== 401 &&
+        errStatus !== 403 &&
+        errStatus !== 404 &&
+        errStatus !== 409 &&
         error.message !== "Access denied" &&
         !error.message.includes("403") &&
         !error.message.includes("409") &&
@@ -437,7 +669,7 @@ class ApiService {
     let url = `${this.baseURL}${endpoint}`;
 
     // If company_slug is available, inject it into the path
-    const companySlug = localStorage.getItem("company_slug");
+    const companySlug = this.getValidCompanySlug();
     if (companySlug && !endpoint.startsWith(`/${companySlug}/`)) {
       url = `${this.baseURL}/${companySlug}${endpoint}`;
       console.debug(`Tenant download path adjusted: ${url}`);
@@ -456,23 +688,68 @@ class ApiService {
 
       if (!response.ok) {
         let errorMessage = `HTTP error! status: ${response.status}`;
-        try {
-          const errorData = await response.json();
-          errorMessage = errorData.detail || errorData.message || errorMessage;
-        } catch {
-          errorMessage = response.statusText || errorMessage;
+        const rawText = await response.text().catch(() => "");
+        if (rawText.trim()) {
+          try {
+            const errorData = JSON.parse(rawText);
+            errorMessage = this.formatApiErrorMessage(errorData, errorMessage);
+          } catch {
+            errorMessage = rawText.trim();
+          }
+        } else if (response.statusText) {
+          errorMessage = response.statusText;
         }
-        throw new Error(errorMessage);
+
+        const error = new Error(errorMessage) as Error & { status?: number };
+        error.status = response.status;
+
+        if (
+          response.status === 409 ||
+          errorMessage.includes("Scope conflict") ||
+          errorMessage.includes("Multiple company")
+        ) {
+          window.dispatchEvent(new CustomEvent("scope-conflict"));
+        }
+
+        throw error;
       }
 
-      return await response.blob();
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (contentType.includes("application/json")) {
+        const rawText = await response.text().catch(() => "");
+        if (rawText.trim()) {
+          try {
+            const jsonPayload = JSON.parse(rawText);
+            throw new Error(
+              this.formatApiErrorMessage(
+                jsonPayload,
+                "Unexpected JSON response while downloading file",
+              ),
+            );
+          } catch (parsedOrThrown) {
+            if (parsedOrThrown instanceof Error && !(parsedOrThrown instanceof SyntaxError)) {
+              throw parsedOrThrown;
+            }
+          }
+        }
+      }
+
+      if (contentType.includes("text/html")) {
+        throw new Error("Server returned an unexpected HTML response instead of the requested file.");
+      }
+
+      const blob = await response.blob();
+      if (!blob || blob.size === 0) {
+        throw new Error("Downloaded file is empty.");
+      }
+      return blob;
     } catch (error: any) {
       if (
         error instanceof TypeError &&
         (error.message.includes("fetch") ||
           error.message.includes("NetworkError"))
       ) {
-        throw new Error(`Cannot connect to backend server at ${this.baseURL}.`);
+        throw this.buildNetworkFailureError(error, "GET", url, false);
       }
       throw error;
     }
@@ -516,40 +793,16 @@ class ApiService {
       });
       return Array.isArray(data) ? data : data?.employees || [];
     } catch (error: any) {
-      const isScopeConflict =
-        error.status === 409 ||
-        error.status === 403 ||
-        error.message?.includes("409") ||
-        error.message?.includes("403") ||
-        error.message?.includes("Scope conflict") ||
-        error.message?.includes("Multiple company");
-
-      if (isScopeConflict) {
+      if (this.isScopeConflictError(error.status, error.message)) {
         console.warn("Scope conflict/forbidden detected. Attempting to sync branch/company assignment from user profile...");
         try {
-          const storedUser = localStorage.getItem("user");
-          if (storedUser) {
-            const user = JSON.parse(storedUser);
-            // If the user already has a branch_id in their profile, use it as fallback
-            const fallbackBranchId = user.branch_id || user.branchId;
-            const fallbackCompanyId = user.company_id || user.companyId;
-
-            if (fallbackBranchId) {
-              console.log(`Setting automatic scope fallback -> Branch: ${fallbackBranchId}, Company: ${fallbackCompanyId}`);
-              localStorage.setItem("branchId", String(fallbackBranchId));
-              if (fallbackCompanyId) {
-                localStorage.setItem("companyId", String(fallbackCompanyId));
-              }
-
-              // Retry the request ONCE with the new stored IDs
-              const retryData = await this.request(queryString ? `/employees/${queryString}` : `/employees/`, {
-                headers: {
-                  "X-Branch-Id": String(fallbackBranchId),
-                  "X-Company-Id": fallbackCompanyId ? String(fallbackCompanyId) : ""
-                }
-              });
-              return Array.isArray(retryData) ? retryData : retryData?.employees || [];
-            }
+          const fallbackHeaders = this.resolveScopeFallbackHeaders();
+          if (fallbackHeaders) {
+            // Retry the request ONCE with the new stored IDs
+            const retryData = await this.request(queryString ? `/employees/${queryString}` : `/employees/`, {
+              headers: fallbackHeaders,
+            });
+            return Array.isArray(retryData) ? retryData : retryData?.employees || [];
           }
         } catch (retryError) {
           console.error("Automatic scope resolution failed:", retryError);
@@ -572,6 +825,76 @@ class ApiService {
   }
 
 
+  private async downloadEmployeeExport(
+    format: "pdf" | "csv",
+    params?: {
+      department?: string;
+      role?: string;
+      designation?: string;
+      status?: boolean | string;
+      is_active?: boolean | string;
+      branch_id?: number | string;
+      company_id?: number | string;
+    },
+  ): Promise<Blob> {
+    const queryParams = new URLSearchParams();
+    const extraHeaders: Record<string, string> = {};
+
+    if (params) {
+      if (params.department && params.department !== "all") {
+        queryParams.append("department", params.department);
+      }
+      if (params.role && params.role !== "all") {
+        queryParams.append("role", params.role);
+      }
+      if (params.designation && params.designation !== "all") {
+        queryParams.append("designation", params.designation);
+      }
+
+      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
+      if (activeStatus !== undefined && activeStatus !== "all") {
+        queryParams.append(
+          "is_active",
+          String(
+            activeStatus === "active"
+              ? "true"
+              : activeStatus === "inactive"
+                ? "false"
+                : activeStatus,
+          ),
+        );
+      }
+
+      if (params.branch_id) extraHeaders["X-Branch-Id"] = String(params.branch_id);
+      if (params.company_id) extraHeaders["X-Company-Id"] = String(params.company_id);
+    }
+
+    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
+    const endpoint = `/employees/export/${format}${queryString}`;
+
+    try {
+      return await this.download(endpoint, { headers: extraHeaders });
+    } catch (error: unknown) {
+      const errorStatus =
+        error && typeof error === "object" && "status" in error
+          ? Number((error as { status?: unknown }).status)
+          : undefined;
+      const errorMessage = error instanceof Error ? error.message : undefined;
+      if (this.isScopeConflictError(errorStatus, errorMessage)) {
+        const fallbackHeaders = this.resolveScopeFallbackHeaders();
+        if (fallbackHeaders) {
+          return await this.download(endpoint, {
+            headers: {
+              ...extraHeaders,
+              ...fallbackHeaders,
+            },
+          });
+        }
+      }
+      throw error;
+    }
+  }
+
   // Export all employees to PDF
   async exportEmployeesPDF(params?: {
     department?: string;
@@ -582,27 +905,7 @@ class ApiService {
     branch_id?: number | string;
     company_id?: number | string;
   }): Promise<Blob> {
-    const queryParams = new URLSearchParams();
-    const extraHeaders: Record<string, string> = {};
-
-    if (params) {
-      if (params.department && params.department !== "all") queryParams.append("department", params.department);
-      if (params.role && params.role !== "all") queryParams.append("role", params.role);
-      if (params.designation && params.designation !== "all") queryParams.append("designation", params.designation);
-
-      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
-      if (activeStatus !== undefined && activeStatus !== "all") {
-        queryParams.append("is_active", String(activeStatus === 'active' ? 'true' : activeStatus === 'inactive' ? 'false' : activeStatus));
-      }
-
-      if (params.branch_id) extraHeaders['X-Branch-Id'] = String(params.branch_id);
-      if (params.company_id) extraHeaders['X-Company-Id'] = String(params.company_id);
-    }
-
-    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
-    return this.download(`/employees/export/pdf${queryString}`, {
-      headers: extraHeaders
-    });
+    return this.downloadEmployeeExport("pdf", params);
   }
 
   // Export all employees to CSV
@@ -615,27 +918,7 @@ class ApiService {
     branch_id?: number | string;
     company_id?: number | string;
   }): Promise<Blob> {
-    const queryParams = new URLSearchParams();
-    const extraHeaders: Record<string, string> = {};
-
-    if (params) {
-      if (params.department && params.department !== "all") queryParams.append("department", params.department);
-      if (params.role && params.role !== "all") queryParams.append("role", params.role);
-      if (params.designation && params.designation !== "all") queryParams.append("designation", params.designation);
-
-      const activeStatus = params.is_active !== undefined ? params.is_active : params.status;
-      if (activeStatus !== undefined && activeStatus !== "all") {
-        queryParams.append("is_active", String(activeStatus === 'active' ? 'true' : activeStatus === 'inactive' ? 'false' : activeStatus));
-      }
-
-      if (params.branch_id) extraHeaders['X-Branch-Id'] = String(params.branch_id);
-      if (params.company_id) extraHeaders['X-Company-Id'] = String(params.company_id);
-    }
-
-    const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
-    return this.download(`/employees/export/csv${queryString}`, {
-      headers: extraHeaders
-    });
+    return this.downloadEmployeeExport("csv", params);
   }
 
   // Alias for getEmployees to satisfy various component imports
@@ -648,9 +931,74 @@ class ApiService {
     return this.getEmployees(branch);
   }
 
-  // Get employee by ID
-  async getEmployeeById(userId: string | number) {
-    return this.request(`/employees/${userId}`);
+  // Get employee by ID with strict numeric validation, company/user cache isolation, and in-flight deduplication
+  async getEmployeeById(
+    userId: string | number,
+    options?: { forceRefresh?: boolean; signal?: AbortSignal },
+  ) {
+    const normalizedId = normalizeValidEmployeeId(userId);
+    if (!normalizedId) {
+      const validationError = new Error(
+        `Invalid employee identifier "${String(userId)}". Expected a positive numeric user ID.`,
+      ) as Error & { status?: number };
+      validationError.status = 422;
+      throw validationError;
+    }
+
+    const scopeKey = getEmployeeLookupScopeKey(
+      this.getValidCompanySlug(),
+      localStorage.getItem("userId"),
+    );
+    const cacheKey = `${scopeKey}:${normalizedId}`;
+
+    if (!options?.forceRefresh) {
+      if (this.employeeLookupCache.has(cacheKey)) {
+        return this.employeeLookupCache.get(cacheKey);
+      }
+      const prevFailure = this.employeeLookupFailed.get(cacheKey);
+      if (prevFailure) {
+        const cachedErr = new Error(prevFailure.message) as Error & {
+          status?: number;
+        };
+        cachedErr.status = prevFailure.status;
+        throw cachedErr;
+      }
+      const existingInFlight = this.employeeLookupInFlight.get(cacheKey);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+    }
+
+    const lookupPromise = this.request(`/employees/${normalizedId}`, {
+      signal: options?.signal,
+    })
+      .then((result) => {
+        this.employeeLookupFailed.delete(cacheKey);
+        this.employeeLookupCache.set(cacheKey, result);
+        return result;
+      })
+      .catch((err: unknown) => {
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
+        if (status === 403 || status === 404 || status === 422) {
+          this.employeeLookupFailed.set(cacheKey, {
+            status,
+            message:
+              err instanceof Error && err.message
+                ? err.message
+                : `Employee lookup failed (${status})`,
+          });
+        }
+        throw err;
+      })
+      .finally(() => {
+        this.employeeLookupInFlight.delete(cacheKey);
+      });
+
+    this.employeeLookupInFlight.set(cacheKey, lookupPromise);
+    return lookupPromise;
   }
 
   // Get employee with PAN details (enhanced version)
@@ -1942,19 +2290,81 @@ class ApiService {
     return this.download(`/reports/task-management?${query.toString()}`);
   }
 
-  // Task Comments
-  async getTaskComments(taskId: number) {
-    return this.request(`/tasks/${taskId}/comments`);
+  private validateTaskCommentUploadFiles(files: File[]): void {
+    const allowedExtensions = [".jpg", ".jpeg", ".png", ".webp"];
+    const allowedMimeTypes = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
+    const maxBytes = 5 * 1024 * 1024;
+
+    for (const file of files) {
+      const lowerName = (file.name || "").toLowerCase();
+      const mime = (file.type || "").toLowerCase();
+      const hasAllowedExt = allowedExtensions.some((ext) => lowerName.endsWith(ext));
+      const hasAllowedMime = !mime || allowedMimeTypes.includes(mime);
+
+      if (!hasAllowedExt || !hasAllowedMime) {
+        throw new Error(`"${file.name}" is not a supported format (allowed: JPG, JPEG, PNG, WEBP).`);
+      }
+      if (file.size <= 0) {
+        throw new Error(`"${file.name}" is empty and cannot be uploaded.`);
+      }
+      if (file.size > maxBytes) {
+        throw new Error(`"${file.name}" exceeds the 5 MB per-image limit.`);
+      }
+    }
   }
 
-  async addTaskComment(taskId: number, comment?: string, file?: File) {
-    const formData = new FormData();
-
-    if (comment) {
-      formData.append("comment", comment);
+  // Task Comments
+  async getTaskComments(taskId: number, signal?: AbortSignal): Promise<TaskCommentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return [];
     }
-    if (file) {
-      formData.append("file", file);
+    const response = await this.request(`/tasks/${taskId}/comments`, {
+      signal,
+    });
+    if (Array.isArray(response)) {
+      return response as TaskCommentOut[];
+    }
+    if (response && typeof response === "object") {
+      const payload = response as { comments?: unknown; data?: unknown };
+      if (Array.isArray(payload.comments)) return payload.comments as TaskCommentOut[];
+      if (Array.isArray(payload.data)) return payload.data as TaskCommentOut[];
+    }
+    return [];
+  }
+
+  async addTaskComment(
+    taskId: number,
+    comment?: string,
+    fileOrFiles?: File | File[],
+  ): Promise<TaskCommentOut[]> {
+    this.requireCompanySlug();
+    const formData = new FormData();
+    const hasComment = typeof comment === "string" && comment.trim().length > 0;
+    const filesList = Array.isArray(fileOrFiles)
+      ? fileOrFiles.filter((f): f is File => f instanceof File)
+      : fileOrFiles instanceof File
+        ? [fileOrFiles]
+        : [];
+
+    if (!hasComment && filesList.length === 0) {
+      throw new Error("Please enter a comment or attach at least one image.");
+    }
+
+    if (filesList.length > 0) {
+      this.validateTaskCommentUploadFiles(filesList);
+    }
+
+    if (hasComment) {
+      formData.append("comment", comment.trim());
+    }
+
+    if (Array.isArray(fileOrFiles)) {
+      filesList.forEach((f) => {
+        formData.append("files", f);
+      });
+    } else if (fileOrFiles instanceof File) {
+      formData.append("file", fileOrFiles);
     }
 
     const response = await this.request(`/tasks/${taskId}/comments`, {
@@ -1962,13 +2372,407 @@ class ApiService {
       body: formData,
     });
 
-    return response;
+    if (Array.isArray(response)) {
+      return response as TaskCommentOut[];
+    }
+    if (response && typeof response === "object") {
+      return [response as TaskCommentOut];
+    }
+    return [];
   }
 
-  async deleteTaskComment(taskId: number, commentId: number) {
-    return this.request(`/tasks/${taskId}/comments/${commentId}`, {
+  async updateTaskComment(
+    taskId: number,
+    commentId: number,
+    comment?: string | null,
+    file?: File | null,
+  ): Promise<TaskCommentOut> {
+    this.requireCompanySlug();
+    const formData = new FormData();
+    const hasComment = typeof comment === "string" && comment.trim().length > 0;
+    const hasFile = file instanceof File;
+
+    if (!hasComment && !hasFile) {
+      throw new Error("Please enter comment text or select a replacement image.");
+    }
+
+    if (hasFile) {
+      this.validateTaskCommentUploadFiles([file]);
+    }
+
+    if (hasComment) {
+      formData.append("comment", comment.trim());
+    }
+    if (hasFile) {
+      formData.append("file", file);
+    }
+
+    return (await this.request(`/tasks/${taskId}/comments/${commentId}`, {
+      method: "PUT",
+      body: formData,
+    })) as TaskCommentOut;
+  }
+
+  async deleteTaskComment(taskId: number, commentId: number): Promise<void> {
+    this.requireCompanySlug();
+    await this.request(`/tasks/${taskId}/comments/${commentId}`, {
       method: "DELETE",
     });
+  }
+
+  async getTaskCommentFile(
+    taskId: number,
+    commentId: number,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    this.requireCompanySlug();
+    return this.download(`/tasks/${taskId}/comments/${commentId}/file`, {
+      signal,
+    });
+  }
+
+  private normalizeTaskAttachmentsResponse(rawResponse: unknown): TaskAttachmentOut[] {
+    let rawList: unknown[] = [];
+    if (Array.isArray(rawResponse)) {
+      rawList = rawResponse;
+    } else if (rawResponse && typeof rawResponse === "object") {
+      const payload = rawResponse as {
+        attachments?: unknown;
+        data?: unknown;
+        items?: unknown;
+      };
+      if (Array.isArray(payload.attachments)) rawList = payload.attachments;
+      else if (Array.isArray(payload.data)) rawList = payload.data;
+      else if (Array.isArray(payload.items)) rawList = payload.items;
+    }
+
+    return rawList.reduce<TaskAttachmentOut[]>((acc, item) => {
+      if (!item || typeof item !== "object") return acc;
+      const obj = item as Record<string, unknown>;
+      const rawId = obj.id ?? obj.attachment_id;
+      const numericId = typeof rawId === "number" ? rawId : Number(rawId);
+      if (!Number.isInteger(numericId) || numericId <= 0) {
+        return acc;
+      }
+
+      const rawTaskId = obj.task_id;
+      const numericTaskId =
+        typeof rawTaskId === "number"
+          ? rawTaskId
+          : rawTaskId !== undefined && rawTaskId !== null
+            ? Number(rawTaskId)
+            : undefined;
+
+      const rawFileName =
+        typeof obj.file_name === "string" && obj.file_name.trim()
+          ? obj.file_name.trim()
+          : typeof obj.name === "string" && obj.name.trim()
+            ? obj.name.trim()
+            : `attachment-${numericId}`;
+
+      const rawFileUrl =
+        typeof obj.file_url === "string" && obj.file_url.trim()
+          ? obj.file_url.trim()
+          : typeof obj.url === "string" && obj.url.trim()
+            ? obj.url.trim()
+            : null;
+
+      const rawSize = obj.file_size ?? obj.size;
+      const parsedSize =
+        typeof rawSize === "number" && Number.isFinite(rawSize)
+          ? rawSize
+          : null;
+
+      acc.push({
+        id: numericId,
+        task_id:
+          numericTaskId !== undefined && Number.isInteger(numericTaskId) && numericTaskId > 0
+            ? numericTaskId
+            : undefined,
+        file_name: rawFileName,
+        file_type:
+          typeof obj.file_type === "string"
+            ? obj.file_type
+            : typeof obj.mime_type === "string"
+              ? obj.mime_type
+              : null,
+        file_size: parsedSize,
+        file_url: rawFileUrl,
+        created_at: typeof obj.created_at === "string" ? obj.created_at : null,
+        uploaded_at:
+          typeof obj.uploaded_at === "string"
+            ? obj.uploaded_at
+            : typeof obj.created_at === "string"
+              ? obj.created_at
+              : null,
+        uploaded_by:
+          typeof obj.uploaded_by === "number" || typeof obj.uploaded_by === "string"
+            ? obj.uploaded_by
+            : null,
+        uploaded_by_name:
+          typeof obj.uploaded_by_name === "string"
+            ? obj.uploaded_by_name
+            : typeof obj.user_name === "string"
+              ? obj.user_name
+              : null,
+        user_id:
+          typeof obj.user_id === "number" || typeof obj.user_id === "string"
+            ? obj.user_id
+            : null,
+        user_name: typeof obj.user_name === "string" ? obj.user_name : null,
+      });
+      return acc;
+    }, []);
+  }
+
+  private validateDedicatedAttachmentFiles(files: File[]): void {
+    if (files.length > MAX_TASK_ATTACHMENTS_PER_REQUEST) {
+      throw new Error(
+        `Maximum ${MAX_TASK_ATTACHMENTS_PER_REQUEST} files can be uploaded per request.`,
+      );
+    }
+    this.validateTaskCommentUploadFiles(files);
+  }
+
+  // Dedicated Task Attachments APIs
+  async uploadTaskAttachments(taskId: number, files: File[]): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to upload task attachments.");
+    }
+    const validFiles = files.filter((f): f is File => f instanceof File);
+    if (validFiles.length === 0) {
+      throw new Error("Please select at least one valid attachment file.");
+    }
+    this.validateDedicatedAttachmentFiles(validFiles);
+
+    const formData = new FormData();
+    validFiles.forEach((file) => {
+      formData.append("files", file);
+    });
+
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      method: "POST",
+      body: formData,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async getTaskAttachments(
+    taskId: number,
+    signal?: AbortSignal,
+  ): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      return [];
+    }
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      signal,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async updateTaskAttachments(
+    taskId: number,
+    keepAttachmentIds: number[],
+    newFiles: File[] = [],
+  ): Promise<TaskAttachmentOut[]> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to update task attachments.");
+    }
+
+    const sanitizedKeepIds = Array.from(
+      new Set(
+        keepAttachmentIds.map((id) => {
+          if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) {
+            throw new Error("Invalid attachment ID in keep_attachment_ids.");
+          }
+          return id;
+        }),
+      ),
+    );
+
+    const validNewFiles = newFiles.filter((f): f is File => f instanceof File);
+    if (validNewFiles.length > 0) {
+      this.validateDedicatedAttachmentFiles(validNewFiles);
+    }
+
+    const formData = new FormData();
+    // Always append keep_attachment_ids (empty string "" intentionally clears all existing attachments)
+    formData.append("keep_attachment_ids", sanitizedKeepIds.join(","));
+    validNewFiles.forEach((file) => {
+      formData.append("files", file);
+    });
+
+    const response = await this.request(`/tasks/${taskId}/attachments`, {
+      method: "PUT",
+      body: formData,
+    });
+    return this.normalizeTaskAttachmentsResponse(response);
+  }
+
+  async getTaskAttachmentFile(
+    taskId: number,
+    attachmentId: number,
+    fileUrl?: string | null,
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    const companySlug = this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to access task attachment.");
+    }
+    if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+      throw new Error("Valid attachment ID is required to access task attachment.");
+    }
+
+    const canonicalEndpoint = `/tasks/${taskId}/attachments/${attachmentId}/file`;
+    const trimmedUrl = (fileUrl || "").trim();
+
+    if (trimmedUrl) {
+      const resolvedUrl = this.resolveFileUrl(trimmedUrl);
+      if (this.isTrustedBackendUrl(trimmedUrl, resolvedUrl)) {
+        try {
+          const originBase =
+            typeof window !== "undefined" ? window.location.origin : "http://localhost";
+          const parsedResolved = new URL(resolvedUrl, originBase);
+          const expectedSuffix = `/tasks/${taskId}/attachments/${attachmentId}/file`;
+          const expectedTenantPath = `/${companySlug}${expectedSuffix}`;
+          if (
+            parsedResolved.pathname.endsWith(expectedTenantPath) ||
+            parsedResolved.pathname.endsWith(expectedSuffix)
+          ) {
+            const normalizedBasePath = new URL(
+              this.baseURL.replace(/\/+$/, "") || "/",
+              originBase,
+            ).pathname.replace(/\/+$/, "");
+            let relativeEndpoint = parsedResolved.pathname;
+            if (normalizedBasePath && relativeEndpoint.startsWith(normalizedBasePath)) {
+              relativeEndpoint = relativeEndpoint.slice(normalizedBasePath.length) || "/";
+            }
+            if (!relativeEndpoint.startsWith("/")) {
+              relativeEndpoint = `/${relativeEndpoint}`;
+            }
+            return this.download(`${relativeEndpoint}${parsedResolved.search}`, { signal });
+          }
+        } catch {
+          // Fallback safely to canonical endpoint
+        }
+      }
+    }
+
+    return this.download(canonicalEndpoint, { signal });
+  }
+
+  async deleteTaskAttachment(taskId: number, attachmentId: number): Promise<void> {
+    this.requireCompanySlug();
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new Error("Valid task ID is required to delete task attachment.");
+    }
+    if (!Number.isInteger(attachmentId) || attachmentId <= 0) {
+      throw new Error("Valid attachment ID is required to delete task attachment.");
+    }
+    await this.request(`/tasks/${taskId}/attachments/${attachmentId}`, {
+      method: "DELETE",
+    });
+  }
+
+  /**
+   * Resolves a backend-returned file path (e.g. `/uploads/...`, `uploads/...`, or `https://...`)
+   * without double-prefixing `/api` or `/{company_slug}`.
+   */
+  resolveFileUrl(rawUrl: string): string {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed) return "";
+    if (/^(https?:|blob:|data:)/i.test(trimmed) || trimmed.startsWith("//")) {
+      return trimmed;
+    }
+    const base = this.baseURL.replace(/\/+$/, "");
+    let normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+    const companySlug = this.getValidCompanySlug();
+    if (
+      companySlug &&
+      normalizedPath.startsWith("/tasks/") &&
+      !normalizedPath.startsWith(`/${companySlug}/`)
+    ) {
+      normalizedPath = `/${companySlug}${normalizedPath}`;
+    }
+    if (base.endsWith("/api") && (normalizedPath === "/api" || normalizedPath.startsWith("/api/"))) {
+      return normalizedPath;
+    }
+    return `${base}${normalizedPath}`;
+  }
+
+  private isTrustedBackendUrl(rawUrl: string, resolvedUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith("//") || /^(blob:|data:)/i.test(trimmed)) {
+      return false;
+    }
+    try {
+      const originBase = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+      const parsedResolved = new URL(resolvedUrl, originBase);
+      if (parsedResolved.protocol !== "http:" && parsedResolved.protocol !== "https:") {
+        return false;
+      }
+      const normalizedBase = this.baseURL.replace(/\/+$/, "");
+      const parsedBase = new URL(normalizedBase || "/", originBase);
+      if (parsedResolved.origin !== parsedBase.origin) {
+        return false;
+      }
+      if (normalizedBase.startsWith("/")) {
+        return (
+          parsedResolved.pathname === normalizedBase ||
+          parsedResolved.pathname.startsWith(`${normalizedBase}/`)
+        );
+      }
+      const basePath = parsedBase.pathname.replace(/\/+$/, "");
+      if (basePath && basePath !== "/") {
+        return (
+          parsedResolved.pathname === basePath ||
+          parsedResolved.pathname.startsWith(`${basePath}/`)
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Fetches a persisted task attachment binary via the backend/storage URL,
+   * attaching auth & tenant headers only for verified Staffly backend URLs and rejecting
+   * missing/unauthorized/HTML/JSON error payloads cleanly.
+   */
+  async fetchTaskAttachmentBlob(rawUrl: string, signal?: AbortSignal): Promise<Blob> {
+    const resolvedUrl = this.resolveFileUrl(rawUrl);
+    if (!resolvedUrl || resolvedUrl.startsWith("blob:")) {
+      throw new Error("This attachment has no persisted server URL. Please ask the task creator to re-upload the image.");
+    }
+
+    const isInternalBackend = this.isTrustedBackendUrl(rawUrl, resolvedUrl);
+    const headers: Record<string, string> = isInternalBackend ? this.getAuthHeader() : {};
+    const response = await fetch(resolvedUrl, { headers, signal });
+
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("You are not authorized to access this task attachment.");
+    }
+    if (response.status === 404) {
+      throw new Error("Attachment file is no longer available on the server. Ask the task creator to re-upload it.");
+    }
+    if (!response.ok) {
+      throw new Error(`Failed to load attachment (HTTP ${response.status}).`);
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("application/json") || contentType.includes("text/html")) {
+      throw new Error("Server returned an unexpected response instead of an image file.");
+    }
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+      throw new Error("Attachment file is empty.");
+    }
+    return blob;
   }
 
   // Work From Home (WFH) APIs
@@ -3314,6 +4118,21 @@ class ApiService {
     return this.download(endpoint);
   }
 
+  async exportTaskReport(
+    params: TaskReportExportParams = {},
+    signal?: AbortSignal,
+  ): Promise<Blob> {
+    this.requireCompanySlug();
+    const expectedFormat = normalizeTaskExportFormat(params.format);
+    const endpoint = buildTaskExportEndpoint({
+      ...params,
+      format: expectedFormat,
+    });
+    const blob = await this.download(endpoint, signal ? { signal } : {});
+    validateTaskReportBlobResponse(blob, expectedFormat);
+    return blob;
+  }
+
   async getAccessibleCompanies(): Promise<any[]> {
     return this.request("/auth/me/companies");
   }
@@ -3322,59 +4141,59 @@ class ApiService {
     return this.request("/auth/me");
   }
 
-  async getTaskNotifications(slug?: string) {
+  async getTaskNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/tasks/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getLeaveNotifications(slug?: string) {
+  async getLeaveNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/leave/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getShiftNotifications(slug?: string) {
+  async getShiftNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/shift/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getWFHNotifications(slug?: string) {
+  async getWFHNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/wfh/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getMeetingNotifications(slug?: string) {
+  async getMeetingNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/meetings/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getSalaryNotifications(slug?: string) {
+  async getSalaryNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/salary/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getProjectNotifications(slug?: string) {
+  async getProjectNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/projects/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getChatNotifications(slug?: string) {
+  async getChatNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/chats/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getAttendanceNotifications(slug?: string) {
+  async getAttendanceNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/attendance/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getHiringNotifications(slug?: string) {
+  async getHiringNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/hiring/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async getExpenseNotifications(slug?: string) {
+  async getExpenseNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/expenses/notifications";
-    return this.request(slug ? `/${slug}${endpoint}` : endpoint);
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
   async markNotificationAsRead(type: string, notificationId: number) {
@@ -3422,6 +4241,62 @@ class ApiService {
       method: "POST",
       body: JSON.stringify(data),
     });
+  }
+
+  // Calls Module APIs
+  async startCall(payload: CallStartRequest): Promise<CallTokenResponse> {
+    this.requireCompanySlug();
+    return (await this.request("/calls/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })) as CallTokenResponse;
+  }
+
+  async acceptCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/accept`, {
+      method: "PUT",
+    });
+  }
+
+  async rejectCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/reject`, {
+      method: "PUT",
+    });
+  }
+
+  async joinCall(callId: number): Promise<CallTokenResponse> {
+    this.requireCompanySlug();
+    return (await this.request(`/calls/${callId}/join`, {
+      method: "POST",
+    })) as CallTokenResponse;
+  }
+
+  async leaveCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/leave`, {
+      method: "PUT",
+    });
+  }
+
+  async endCall(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/end`, {
+      method: "PUT",
+    });
+  }
+
+  async markCallMissed(callId: number): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/missed`, {
+      method: "PUT",
+    });
+  }
+
+  async getCallHistory(): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request("/calls/history");
   }
 }
 

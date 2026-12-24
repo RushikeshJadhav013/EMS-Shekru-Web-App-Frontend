@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { logCallDiagnostic } from './callDiagnostics';
 import type { CallSignalingEvent, CallType, SignalingCapabilities } from '@/types/calling';
 
 type SignalingListener = (payload: CallSignalingEvent) => void;
@@ -305,6 +306,10 @@ class CallSignalingService {
       socket.on('connect', () => {
         const isReconnect = this.hasConnectedOnce;
         this.hasConnectedOnce = true;
+        logCallDiagnostic({
+          side: 'system',
+          event: isReconnect ? 'Socket.IO reconnected' : 'Socket.IO connected',
+        });
         this.updateCapabilities({
           configured: true,
           connected: true,
@@ -314,15 +319,25 @@ class CallSignalingService {
         }
       });
 
-      socket.on('disconnect', () => {
+      socket.on('disconnect', (reason: Socket.DisconnectReason) => {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Socket.IO disconnected',
+          detail: { socketDisconnectReason: reason },
+        });
         this.updateCapabilities({
           configured: true,
           connected: false,
-          reason: 'Call signaling disconnected. Attempting to reconnect...',
+          reason: `Call signaling disconnected (${reason}). Attempting to reconnect...`,
         });
       });
 
       socket.on('connect_error', (err: Error) => {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Socket.IO connect_error',
+          detail: { message: err?.message || 'unknown' },
+        });
         this.updateCapabilities({
           configured: true,
           connected: false,
@@ -334,6 +349,12 @@ class CallSignalingService {
         socket.on(eventName, (rawPayload: unknown) => {
           const parsed = parseBackendCallSocketEvent(eventName, rawPayload);
           if (parsed) {
+            logCallDiagnostic({
+              callId: parsed.callId,
+              side: 'system',
+              event: `Socket.IO event: ${parsed.event}`,
+              detail: { status: parsed.status },
+            });
             this.listeners.forEach((cb) => cb(parsed));
           }
         });
