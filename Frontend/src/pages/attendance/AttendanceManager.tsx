@@ -94,10 +94,65 @@ interface EmployeeAttendance extends AttendanceRecord {
   scheduledEnd?: string | null;
   workSummary?: string | null;
   workReport?: string | null;
+  offlineReason?: string | null;
   workLocation?: string;
   checkInLocationLabel?: string | null;
   checkOutLocationLabel?: string | null;
 }
+
+const normalizeOfflineReason = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "null" || lower === "undefined" || lower === "-") return null;
+  return trimmed;
+};
+
+const extractOfflineReasonFromHistory = (history: unknown): string | null => {
+  if (!Array.isArray(history) || history.length === 0) return null;
+
+  const offlineEntries = history
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => {
+      if (!item || typeof item !== "object") return false;
+      const entry = item as { is_online?: unknown; reason?: unknown };
+      return entry.is_online === false && normalizeOfflineReason(entry.reason) !== null;
+    });
+
+  if (offlineEntries.length === 0) return null;
+
+  offlineEntries.sort((a, b) => {
+    const aEntry = a.item as { timestamp?: unknown; id?: unknown };
+    const bEntry = b.item as { timestamp?: unknown; id?: unknown };
+    const aTime = typeof aEntry.timestamp === "string" ? Date.parse(aEntry.timestamp) : NaN;
+    const bTime = typeof bEntry.timestamp === "string" ? Date.parse(bEntry.timestamp) : NaN;
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && bTime !== aTime) {
+      return bTime - aTime;
+    }
+    const aId = Number(aEntry.id);
+    const bId = Number(bEntry.id);
+    if (Number.isFinite(aId) && Number.isFinite(bId) && bId !== aId) {
+      return bId - aId;
+    }
+    return b.idx - a.idx;
+  });
+
+  return normalizeOfflineReason((offlineEntries[0].item as { reason?: unknown }).reason);
+};
+
+const extractOfflineReasonFromRecord = (rec: any): string | null => {
+  if (!rec || typeof rec !== "object") return null;
+  const direct =
+    normalizeOfflineReason(rec.offline_reason) ||
+    normalizeOfflineReason(rec.offlineReason) ||
+    normalizeOfflineReason(rec.go_offline_reason) ||
+    normalizeOfflineReason(rec.goOfflineReason) ||
+    normalizeOfflineReason(rec.last_offline_reason) ||
+    normalizeOfflineReason(rec.lastOfflineReason);
+  if (direct) return direct;
+  return extractOfflineReasonFromHistory(rec.status_history ?? rec.online_status_history);
+};
 
 interface OfficeTiming {
   id: number;
@@ -272,6 +327,19 @@ const AttendanceManager: React.FC = () => {
   const [onlineStatusMap, setOnlineStatusMap] = useState<
     Record<number, boolean>
   >({});
+  const [onlineStatusReasonMap, setOnlineStatusReasonMap] = useState<
+    Record<number, string>
+  >({});
+  const prevOnlineStatusMapRef = useRef<Record<number, boolean>>({});
+  const [offlineReasonByAttendanceId, setOfflineReasonByAttendanceId] = useState<
+    Record<number, string | null>
+  >({});
+  const offlineReasonHistoryCacheRef = useRef<Map<number, string | null>>(
+    new Map(),
+  );
+  const offlineReasonInFlightRef = useRef<Set<number>>(new Set());
+  const attendanceRecordsRef = useRef<EmployeeAttendance[]>([]);
+  attendanceRecordsRef.current = attendanceRecords;
 
   // WFH Requests state (Admin only sees HR and Manager requests)
   const [allWfhRequests, setAllWfhRequests] = useState<any[]>([]);
@@ -623,12 +691,50 @@ const AttendanceManager: React.FC = () => {
   const fetchAllOnlineStatus = async () => {
     try {
       const data = await apiService.getCurrentOnlineStatus();
-      if (data) {
+      if (data && typeof data === "object") {
         const statusMap: Record<number, boolean> = {};
+        const reasonMap: Record<number, string> = {};
+        const changedOfflineUserIds = new Set<string>();
+        const todayStr = todayIST();
+
         Object.keys(data).forEach((userId) => {
-          statusMap[parseInt(userId)] = data[userId].is_online;
+          const parsedUserId = parseInt(userId, 10);
+          const entry = data[userId];
+          if (!Number.isFinite(parsedUserId) || !entry || typeof entry !== "object") {
+            return;
+          }
+          const isOnlineNow = Boolean(entry.is_online);
+          const prevOnline = prevOnlineStatusMapRef.current[parsedUserId];
+          statusMap[parsedUserId] = isOnlineNow;
+
+          const directReason =
+            normalizeOfflineReason(entry.offline_reason) ||
+            normalizeOfflineReason(entry.offlineReason) ||
+            (!isOnlineNow ? normalizeOfflineReason(entry.reason) : null);
+          if (directReason) {
+            reasonMap[parsedUserId] = directReason;
+          }
+
+          if (prevOnline !== undefined && prevOnline !== isOnlineNow && !isOnlineNow) {
+            changedOfflineUserIds.add(String(parsedUserId));
+          }
         });
+
+        // Invalidate cached offline history for today's records whose user just switched offline
+        if (changedOfflineUserIds.size > 0) {
+          attendanceRecordsRef.current.forEach((rec) => {
+            if (rec.date === todayStr && changedOfflineUserIds.has(String(rec.userId))) {
+              const attId = Number(rec.id);
+              if (Number.isInteger(attId) && attId > 0) {
+                offlineReasonHistoryCacheRef.current.delete(attId);
+              }
+            }
+          });
+        }
+
+        prevOnlineStatusMapRef.current = statusMap;
         setOnlineStatusMap(statusMap);
+        setOnlineStatusReasonMap(reasonMap);
       }
     } catch (error) {
       console.error("Failed to fetch online status:", error);
@@ -733,6 +839,97 @@ const AttendanceManager: React.FC = () => {
       showAbsent: false,
     };
   };
+
+  const paginatedAttendanceRecords = useMemo(() => {
+    const start = (currentPage - 1) * itemsPerPage;
+    return filteredRecords.slice(start, start + itemsPerPage);
+  }, [filteredRecords, currentPage, itemsPerPage]);
+
+  const getOfflineReasonForRecord = (
+    record: EmployeeAttendance,
+  ): string | null => {
+    const direct = normalizeOfflineReason(record.offlineReason);
+    if (direct) return direct;
+
+    const statusInfo = getOnlineStatusForDisplay(record);
+    const parsedUserId = Number(record.userId);
+    if (
+      record.date === todayIST() &&
+      !statusInfo.isOnline &&
+      statusInfo.label === "Offline" &&
+      Number.isFinite(parsedUserId)
+    ) {
+      const liveReason = normalizeOfflineReason(
+        onlineStatusReasonMap[parsedUserId],
+      );
+      if (liveReason) return liveReason;
+    }
+
+    const attId = Number(record.id);
+    if (Number.isInteger(attId) && attId > 0) {
+      const cachedHistoryReason = offlineReasonByAttendanceId[attId];
+      if (cachedHistoryReason) {
+        return normalizeOfflineReason(cachedHistoryReason);
+      }
+    }
+
+    return null;
+  };
+
+  // Resolve offline reasons from status history for visible checked-in rows when not directly embedded in /attendance/all
+  useEffect(() => {
+    let cancelled = false;
+    const pendingIds: number[] = [];
+
+    paginatedAttendanceRecords.forEach((record) => {
+      if (!record.checkInTime) return;
+      if (normalizeOfflineReason(record.offlineReason)) return;
+      const attId = Number(record.id);
+      if (!Number.isInteger(attId) || attId <= 0) return;
+      if (
+        offlineReasonHistoryCacheRef.current.has(attId) ||
+        offlineReasonInFlightRef.current.has(attId)
+      ) {
+        return;
+      }
+      pendingIds.push(attId);
+      offlineReasonInFlightRef.current.add(attId);
+    });
+
+    if (pendingIds.length === 0) return;
+
+    Promise.allSettled(
+      pendingIds.map(async (attId) => {
+        try {
+          const historyData = await apiService.getOnlineStatusHistory(attId);
+          return {
+            attId,
+            reason: extractOfflineReasonFromHistory(historyData?.status_history),
+          };
+        } catch {
+          return { attId, reason: null };
+        }
+      }),
+    ).then((results) => {
+      const updates: Record<number, string | null> = {};
+      results.forEach((res, idx) => {
+        const attId = pendingIds[idx];
+        offlineReasonInFlightRef.current.delete(attId);
+        const resolved =
+          res.status === "fulfilled" ? res.value.reason : null;
+        offlineReasonHistoryCacheRef.current.set(attId, resolved);
+        updates[attId] = resolved;
+      });
+
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setOfflineReasonByAttendanceId((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [paginatedAttendanceRecords, onlineStatusMap]);
 
   useEffect(() => {
     loadAllAttendance();
@@ -1234,6 +1431,10 @@ const AttendanceManager: React.FC = () => {
 
 
 
+        offlineReasonHistoryCacheRef.current.clear();
+        offlineReasonInFlightRef.current.clear();
+        setOfflineReasonByAttendanceId({});
+
         let [data, employeesRaw] = await Promise.all([
           apiService.getAttendanceRecords(params),
           apiService.getEmployees(),
@@ -1349,6 +1550,7 @@ const AttendanceManager: React.FC = () => {
               scheduledEnd: scheduledEnd || undefined,
               workSummary: rec.workSummary || rec.work_summary || null,
               workReport: resolveMediaUrl(rec.workReport || rec.work_report),
+              offlineReason: extractOfflineReasonFromRecord(rec),
               taskDeadlineReason:
                 rec.overdue_reason ||
                 rec.task_overdue_reason ||
@@ -2340,7 +2542,7 @@ const AttendanceManager: React.FC = () => {
 
           <div className="rounded-2xl border-2 border-black overflow-hidden bg-white dark:bg-slate-900 shadow-lg">
             <div className="overflow-x-auto">
-              <table className="w-full table-auto border-collapse min-w-[1400px]">
+              <table className="w-full table-auto border-collapse min-w-[1600px]">
                 <thead className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black sticky top-0 z-20">
                   <tr className="hover:bg-transparent">
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-900 dark:border-slate-800">
@@ -2375,6 +2577,9 @@ const AttendanceManager: React.FC = () => {
                       {t.common.status}
                     </th>
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap w-[200px] min-w-[200px] max-w-[200px]">
+                      Offline Reason
+                    </th>
+                    <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap w-[200px] min-w-[200px] max-w-[200px]">
                       {t.attendance.workSummary}
                     </th>
                     <th className="text-center p-4 font-black text-[12px] text-black dark:text-white uppercase tracking-widest font-outfit border-r border-slate-200 dark:border-slate-800 whitespace-nowrap">
@@ -2384,13 +2589,8 @@ const AttendanceManager: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRecords.length > 0 ? (
-                    filteredRecords
-                      .slice(
-                        (currentPage - 1) * itemsPerPage,
-                        (currentPage - 1) * itemsPerPage + itemsPerPage,
-                      )
-                      .map((record) => (
+                  {paginatedAttendanceRecords.length > 0 ? (
+                    paginatedAttendanceRecords.map((record) => (
                         <tr
                           key={record.id}
                           className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors group"
@@ -2546,6 +2746,24 @@ const AttendanceManager: React.FC = () => {
                             </div>
                           </td>
                           <td className="p-4 w-[200px] min-w-[200px] max-w-[200px] align-top">
+                            {(() => {
+                              const resolvedOfflineReason = getOfflineReasonForRecord(record);
+                              return resolvedOfflineReason ? (
+                                <div className="w-[168px] max-w-[168px] min-w-0 overflow-hidden">
+                                  <AttendanceExpandableText
+                                    text={resolvedOfflineReason}
+                                    maxLength={50}
+                                    maxLines={2}
+                                    showToggle={true}
+                                    textClassName="text-[11px] font-bold text-slate-600 dark:text-slate-400"
+                                  />
+                                </div>
+                              ) : (
+                                <span className="text-slate-300">-</span>
+                              );
+                            })()}
+                          </td>
+                          <td className="p-4 w-[200px] min-w-[200px] max-w-[200px] align-top">
                             {record.workSummary ? (
                               <div className="w-[168px] max-w-[168px] min-w-0 overflow-hidden">
                                 <AttendanceExpandableText
@@ -2594,7 +2812,7 @@ const AttendanceManager: React.FC = () => {
                       ))
                   ) : (
                     <tr>
-                      <td colSpan={14} className="h-64 text-center">
+                      <td colSpan={15} className="h-64 text-center">
                         <div className="flex flex-col items-center justify-center space-y-3">
                           <div className="h-16 w-16 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
                             <Search className="h-8 w-8 text-slate-400" />
