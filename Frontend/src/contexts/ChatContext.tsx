@@ -6,6 +6,7 @@ import { useToast } from '@/hooks/use-toast';
 import { playNotificationChime } from '@/utils/notificationSound';
 import { areAppNotificationsEnabled, showNativeDesktopNotification } from '@/utils/desktopNotifications';
 import { getChatNavigationUrl } from '@/utils/navigation';
+import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
 
 interface ChatContextType {
   chats: Chat[];
@@ -189,8 +190,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return fetchedChats.map(fc => {
           const localMatch = prev.find(p => String(p.id) === String(fc.id));
           if (localMatch && localMatch.lastMessage && fc.lastMessage) {
-            const localTime = new Date(localMatch.lastMessage.timestamp).getTime();
-            const fetchedTime = new Date(fc.lastMessage.timestamp).getTime();
+            const localTime = parseISTInstant(localMatch.lastMessage.timestamp)?.getTime() ?? 0;
+            const fetchedTime = parseISTInstant(fc.lastMessage.timestamp)?.getTime() ?? 0;
 
             if (localTime > fetchedTime) {
               return {
@@ -210,8 +211,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!c.lastMessage.content) return true;
         if (!silent) return true;
         const prevMatch = prevChats.find(p => String(p.id) === String(c.id));
-        const prevTime = prevMatch?.lastMessage?.timestamp ? new Date(prevMatch.lastMessage.timestamp).getTime() : 0;
-        const currTime = new Date(c.lastMessage.timestamp).getTime();
+        const prevTime = prevMatch?.lastMessage?.timestamp
+          ? (parseISTInstant(prevMatch.lastMessage.timestamp)?.getTime() ?? 0)
+          : 0;
+        const currTime = parseISTInstant(c.lastMessage.timestamp)?.getTime() ?? 0;
         return currTime > prevTime;
       });
       if (chatsToSync.length > 0) {
@@ -279,20 +282,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
 
         const localOnly = sameChatPrev.filter(m => typeof m.id === 'string' && m.id.startsWith('local_'));
-        const unsyncedLocals = localOnly.filter(lm =>
-          !mergedServerMessages.some(sm =>
-            sm.senderId === lm.senderId &&
-            sm.messageType === lm.messageType &&
-            Math.abs(new Date(sm.timestamp).getTime() - new Date(lm.timestamp).getTime()) < 120_000 &&
-            (lm.messageType === 'text' ? sm.content === lm.content : true)
-          )
-        );
+        const unsyncedLocals = localOnly.filter(lm => {
+          const lmMs = parseISTInstant(lm.timestamp)?.getTime() ?? 0;
+          return !mergedServerMessages.some(sm => {
+            if (sm.senderId !== lm.senderId || sm.messageType !== lm.messageType) return false;
+            const sameContent = lm.messageType === 'text' ? sm.content === lm.content : true;
+            if (!sameContent) return false;
+            const smMs = parseISTInstant(sm.timestamp)?.getTime();
+            return smMs !== undefined ? Math.abs(smMs - lmMs) < 120_000 : true;
+          });
+        });
 
         const existingIds = new Set(mergedServerMessages.map(m => m.id));
-        const missingButRecent = sameChatPrev.filter(m =>
-          typeof m.id === 'string' && !m.id.startsWith('local_') && !existingIds.has(m.id) &&
-          Math.abs(Date.now() - new Date(m.timestamp).getTime()) < 15000
-        );
+        const missingButRecent = sameChatPrev.filter(m => {
+          if (typeof m.id !== 'string' || m.id.startsWith('local_') || existingIds.has(m.id)) return false;
+          const msgMs = parseISTInstant(m.timestamp)?.getTime();
+          return msgMs !== undefined && Math.abs(Date.now() - msgMs) < 15000;
+        });
 
         return [...mergedServerMessages, ...unsyncedLocals, ...missingButRecent];
       });
@@ -343,7 +349,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       senderRole: user.role,
       content,
       messageType,
-      timestamp: new Date().toISOString(),
+      timestamp: toISTDateTimeISO(new Date()),
       isRead: false,
       replyTo,
     };
@@ -358,6 +364,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const newMessage = await chatService.sendMessage(activeChat.id, activeChat.type, content, messageType, replyTo);
+      if (!newMessage.timestamp) {
+        newMessage.timestamp = optimisticMessage.timestamp;
+      }
 
       // If server version is truncated, keep local version
       if ((messageType === 'image' || messageType === 'file') && newMessage.content.length < content.length) {
@@ -405,7 +414,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       senderRole: user.role,
       content: localContent,
       messageType,
-      timestamp: new Date().toISOString(),
+      timestamp: toISTDateTimeISO(new Date()),
       isRead: false,
       replyTo,
     };
@@ -461,6 +470,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const newMessage = await chatService.sendMessageWithFile(activeChat.id, activeChat.type, fileToSend, content, replyTo);
+      if (!newMessage.timestamp) {
+        newMessage.timestamp = optimisticMessage.timestamp;
+      }
 
       // Replace optimistic message with server-confirmed one
       setMessages(prev => prev.map(m => m.id === optimisticId ? newMessage : m));
@@ -619,7 +631,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await chatService.editMessage(activeChat.id, activeChat.type, messageId, newContent);
       setMessages(prev => prev.map(message =>
-        message.id === messageId ? { ...message, content: newContent, editedAt: new Date().toISOString() } : message
+        message.id === messageId ? { ...message, content: newContent, editedAt: toISTDateTimeISO(new Date()) } : message
       ));
 
       toast({

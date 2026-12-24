@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiService, Employee } from '@/lib/api';
+import { formatCalendarYMD, getISTYearMonthDay, getTodayISTYMD } from '@/utils/istCalendar';
 import { SalaryStructure, SalaryPreview } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
@@ -555,13 +556,13 @@ const AddEditSalary = () => {
                 const conveyance = Math.round(parseNumber(values.conveyanceAnnual || 0) / 12);
                 const other = Math.round(parseNumber(values.otherAllowanceAnnual || 0) / 12);
 
-                // Professional Tax (PT): Use standard 200/month, 300 in Feb
+                // Professional Tax (PT): Use standard 200/month, 300 in Feb (Asia/Kolkata)
                 const ptAnnual = parseNumber(values.professionalTaxAnnual || 0);
-                const currentMonth = new Date().getMonth(); // 0-indexed
+                const currentMonth = getISTYearMonthDay().month; // 1-indexed IST
                 let pt: number;
                 if (ptAnnual >= 2400 && ptAnnual <= 2500) {
                     // Standard PT: 200/month except February = 300
-                    pt = (currentMonth === 1) ? 300 : 200;
+                    pt = (currentMonth === 2) ? 300 : 200;
                 } else {
                     pt = Math.round(ptAnnual / 12);
                 }
@@ -679,8 +680,8 @@ const AddEditSalary = () => {
                         pfEmployer = pfEmployee;
                     }
 
-                    const currentMonth = new Date().getMonth(); // 0-indexed, Jan=0, Feb=1
-                    const professionalTax = currentMonth === 1
+                    const currentMonth = getISTYearMonthDay().month; // 1-indexed IST, Jan=1, Feb=2
+                    const professionalTax = currentMonth === 2
                         ? (data.feb_monthly_prof_tax || data.feb_monthly_professional_tax || 300)
                         : (data.other_monthly_prof_tax || data.other_monthly_professional_tax || data.monthly_professional_tax || data.professionalTax || 200);
                     const otherDeduction = data.other_deduction || data.otherDeduction || (data.other_deduction_annual ? data.other_deduction_annual / 12 : 0);
@@ -727,9 +728,9 @@ const AddEditSalary = () => {
                     });
                 } catch (error) {
                     console.warn('API calculation failed, using fallback:', error);
-                    // Get current month to handle Feb PT exception
-                    const currentMonth = new Date().getMonth(); // 0-indexed, Jan=0, Feb=1
-                    const monthlyPt = currentMonth === 1 ? 300 : 200;
+                    // Get current IST month to handle Feb PT exception
+                    const currentMonth = getISTYearMonthDay().month; // 1-indexed IST, Jan=1, Feb=2
+                    const monthlyPt = currentMonth === 2 ? 300 : 200;
                     const annualPt = 2500; // Total per year (200 * 11 + 300)
 
                     const monthlyCtc = Math.round(ctcVal / 12);
@@ -1799,7 +1800,7 @@ const AddEditSalary = () => {
                                         <div className="flex items-center justify-between mb-4">
                                             <Badge variant="outline" className="rounded-full" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#2563EB", fontSize: "12px", border: "1px solid #BFDBFE", backgroundColor: "#EFF6FF" }}>Live Preview</Badge>
                                             <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>
-                                                {new Date().toLocaleDateString('default', { month: 'short', day: 'numeric' })}
+                                                {formatCalendarYMD(getTodayISTYMD(), 'MMM d', '')}
                                             </span>
                                         </div>
                                         <div className="mb-4">
@@ -1852,7 +1853,7 @@ const AddEditSalary = () => {
                                                 <Calendar className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                                                 <div>
                                                     <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Effective Date</p>
-                                                    <p className="mt-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>Starting {new Date().toLocaleDateString('default', { month: 'long', year: 'numeric' })}</p>
+                                                    <p className="mt-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>Starting {formatCalendarYMD(getTodayISTYMD(), 'MMMM yyyy', '')}</p>
                                                 </div>
                                             </div>
                                         </div>

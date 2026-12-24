@@ -1,4 +1,10 @@
 import { ExpenseDocumentResponse } from '@/services/expensesService';
+import {
+  extractCalendarYMD,
+  getTodayISTYMD,
+  isYMDInISTMonth,
+  shiftISTMonthsYMD,
+} from '@/utils/istCalendar';
 
 export type ExpenseCategory =
   | 'travel_conveyance'
@@ -119,60 +125,16 @@ export interface ExpenseItem {
 
 /**
  * Helper to determine if an expense transaction date is on or after 19 November 2026.
- * All transactions before 19 November 2026 must be hidden from the Transactions list.
+ * Intentional business cutoff preserved; dates are evaluated cleanly in Asia/Kolkata.
  */
 export const isExpenseOnOrAfter19Nov2026 = (item: { expenseDate?: string; date?: string; createdAt?: string }): boolean => {
   if (!item) return false;
 
-  // 1. Try actual API expense date / ISO date field
   const candidateDates = [item.expenseDate, item.date, item.createdAt];
   for (const rawDate of candidateDates) {
-    if (!rawDate || typeof rawDate !== 'string') continue;
-    const trimmed = rawDate.trim();
-    if (!trimmed) continue;
-
-    // Direct check for YYYY-MM-DD
-    const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (isoMatch) {
-      const year = parseInt(isoMatch[1], 10);
-      const month = parseInt(isoMatch[2], 10);
-      const day = parseInt(isoMatch[3], 10);
-      if (year > 2026) return true;
-      if (year < 2026) return false;
-      if (month > 11) return true;
-      if (month < 11) return false;
-      return day >= 19;
-    }
-
-    // Direct check for "DD Mon YYYY" e.g., "19 Nov 2026", "18 Nov 2026", "09 Nov 2026"
-    const textMatch = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
-    if (textMatch) {
-      const day = parseInt(textMatch[1], 10);
-      const monthStr = textMatch[2].substring(0, 3).toLowerCase();
-      const year = parseInt(textMatch[3], 10);
-      const monthMap: Record<string, number> = {
-        jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
-        jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
-      };
-      const month = monthMap[monthStr] || 0;
-      if (year > 2026) return true;
-      if (year < 2026) return false;
-      if (month > 11) return true;
-      if (month < 11) return false;
-      return day >= 19;
-    }
-
-    // General Date parsing fallback
-    const parsed = new Date(trimmed);
-    if (!isNaN(parsed.getTime())) {
-      const year = parsed.getFullYear();
-      const month = parsed.getMonth() + 1; // 1-12
-      const day = parsed.getDate();
-      if (year > 2026) return true;
-      if (year < 2026) return false;
-      if (month > 11) return true;
-      if (month < 11) return false;
-      return day >= 19;
+    const ymd = extractCalendarYMD(rawDate);
+    if (ymd) {
+      return ymd >= '2026-11-19';
     }
   }
 
@@ -180,45 +142,11 @@ export const isExpenseOnOrAfter19Nov2026 = (item: { expenseDate?: string; date?:
 };
 
 /**
- * Normalizes an expense date candidate string into YYYY-MM-DD
- * Handles ISO strings (2026-11-28), formatted text (28 Nov 2026, 01 Sep 2026), and ISO timestamps.
- * Eliminates timezone shifts.
+ * Normalizes an expense date candidate string into YYYY-MM-DD in IST
+ * without browser-local or UTC-midnight timezone shifts.
  */
 export const normalizeToYMD = (rawDate: string | undefined | null): string | null => {
-  if (!rawDate || typeof rawDate !== 'string') return null;
-  const trimmed = rawDate.trim();
-  if (!trimmed) return null;
-
-  // Check for YYYY-MM-DD (or starting with YYYY-MM-DD)
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-  }
-
-  // Check for "DD Mon YYYY" (e.g. "28 Nov 2026", "1 Sep 2026", "01 Sep 2026")
-  const textMatch = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
-  if (textMatch) {
-    const day = textMatch[1].padStart(2, '0');
-    const monthStr = textMatch[2].substring(0, 3).toLowerCase();
-    const year = textMatch[3];
-    const monthMap: Record<string, string> = {
-      jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
-      jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
-    };
-    const month = monthMap[monthStr];
-    if (month) return `${year}-${month}-${day}`;
-  }
-
-  // General Date parsing fallback
-  const parsed = new Date(trimmed);
-  if (!isNaN(parsed.getTime())) {
-    const y = parsed.getFullYear();
-    const m = String(parsed.getMonth() + 1).padStart(2, '0');
-    const d = String(parsed.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  return null;
+  return extractCalendarYMD(rawDate);
 };
 
 /**
@@ -230,24 +158,26 @@ export const getExpenseDateYMD = (item: { expenseDate?: string; date?: string; c
 };
 
 /**
- * Gets today's date formatted as YYYY-MM-DD in local time
+ * Returns whether an expense belongs to the active Asia/Kolkata calendar month.
  */
-export const getTodayYMD = (): string => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+export const isExpenseInCurrentISTMonth = (
+  item: { expenseDate?: string; date?: string; createdAt?: string },
+  referenceDate: Date = new Date(),
+): boolean => {
+  const ymd = getExpenseDateYMD(item);
+  return isYMDInISTMonth(ymd, referenceDate);
 };
 
 /**
- * Gets date X calendar months prior to today formatted as YYYY-MM-DD
+ * Gets today's date formatted as YYYY-MM-DD in Asia/Kolkata (IST)
+ */
+export const getTodayYMD = (): string => {
+  return getTodayISTYMD();
+};
+
+/**
+ * Gets date X calendar months prior to today in IST (YYYY-MM-DD), clamping month-ends safely.
  */
 export const getPastMonthsYMD = (monthsAgo: number): string => {
-  const d = new Date();
-  d.setMonth(d.getMonth() - monthsAgo);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return shiftISTMonthsYMD(monthsAgo);
 };

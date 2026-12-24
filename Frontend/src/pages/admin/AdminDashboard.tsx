@@ -22,7 +22,8 @@ import {
   Building2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, formatDateTimeIST, formatTimeIST, todayIST, parseToIST, nowIST } from '@/utils/timezone';
+import { formatIST, formatDateTimeIST, formatTimeIST, todayIST, parseToIST } from '@/utils/timezone';
+import { getISTYearMonthDay } from '@/utils/istCalendar';
 import { apiService } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 
@@ -94,12 +95,12 @@ const AdminDashboard: React.FC = () => {
           branches: data.departments || 0
         });
 
-        // Fetch detailed department metrics for performance
+        // Fetch detailed department metrics for performance (API expects 1-indexed month 1..12)
         try {
-          const now = nowIST();
+          const { month: istMonth, year: istYear } = getISTYearMonthDay();
           const metricsData = await apiService.getDepartmentMetrics({
-            month: now.getMonth(),
-            year: now.getFullYear()
+            month: istMonth,
+            year: istYear,
           });
 
           if (metricsData && metricsData.departments && Array.isArray(metricsData.departments)) {
@@ -277,7 +278,7 @@ const AdminDashboard: React.FC = () => {
             </h1>
             <p className="font-medium text-[13px] sm:text-[14px] mt-0.5 flex items-center gap-1.5 text-black">
               <CalendarDays className="h-3.5 w-3.5 text-black flex-shrink-0" />
-              {formatIST(nowIST(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
             </p>
           </div>
         </div>

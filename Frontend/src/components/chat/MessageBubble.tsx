@@ -3,7 +3,7 @@ import { Reply, Edit, Trash2, Copy, Check, CheckCheck, Download, FileText, ZoomI
 import { ChatMessage } from '@/types';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { formatTimeIST } from '@/utils/timezone';
+import { formatInstantInIST } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
@@ -460,7 +460,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     setShowActions(false);
   };
 
-  const formatTime = (timestamp: string) => formatTimeIST(timestamp, 'h:mm a');
+  const formatTime = (timestamp: string) => formatInstantInIST(timestamp, 'h:mm a', '—');
 
   const getUserAvatar = () => isOwn ? user?.profilePhoto || '' : message.senderAvatar || '';
 

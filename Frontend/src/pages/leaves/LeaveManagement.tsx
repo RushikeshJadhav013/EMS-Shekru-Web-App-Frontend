@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useSearchParams, useLocation, useNavigate } from "react-router-dom";
 import TruncatedText from "@/components/ui/TruncatedText";
-import { LeavePagination } from "@/components/leaves/LeavePagination";
+import { Pagination } from "@/components/ui/pagination";
 import { useLeaveBalance } from "@/contexts/LeaveBalanceContext";
 import { useHolidays } from "@/contexts/HolidayContext";
 import { useNotifications } from "@/contexts/NotificationContext";
 import {
   calculateLeaveDays,
+  calculateInclusiveLeaveDays,
+  adjustLeaveBalanceForEdit,
+  isSupportedUnpaidHalfDaySession,
   getLeaveDeductionTypes,
   isLeaveTypeDisabled,
   getAvailableLeaveTypes,
@@ -64,6 +67,17 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatLocalPickerDateToYMD,
+  getISTMonthRangeYMD,
+  getISTTodayAsLocalPickerDate,
+  getISTYearMonthDay,
+  getTodayISTYMD,
+  parseYMDToLocalPickerDate,
+  shiftISTMonthsYMD,
+} from "@/utils/istCalendar";
 import LeaveBalanceHistoryTab from "@/components/leaves/LeaveBalanceHistoryTab";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService } from "@/lib/api";
@@ -127,9 +141,11 @@ export default function LeaveManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
   const locationState = useLocation();
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(
-    new Date(),
+    () => getISTTodayAsLocalPickerDate(),
   );
-  const [displayedMonth, setDisplayedMonth] = useState<Date>(new Date());
+  const [displayedMonth, setDisplayedMonth] = useState<Date>(
+    () => getISTTodayAsLocalPickerDate(),
+  );
 
   // Refresh holidays on mount to ensure we have the latest data
   useEffect(() => {
@@ -145,9 +161,9 @@ export default function LeaveManagement() {
         // Convert date strings back to Date objects
         return parsed.map((req) => ({
           ...req,
-          startDate: new Date(req.startDate),
-          endDate: new Date(req.endDate),
-          requestDate: new Date(req.requestDate),
+          startDate: parseYMDToLocalPickerDate(req.startDate) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.endDate) || getISTTodayAsLocalPickerDate(),
+          requestDate: parseYMDToLocalPickerDate(req.requestDate) || getISTTodayAsLocalPickerDate(),
         }));
       } catch (error) {
         console.error("Error parsing leave requests:", error);
@@ -209,8 +225,8 @@ export default function LeaveManagement() {
 
   const [formData, setFormData] = useState({
     type: "sick",
-    startDate: new Date(),
-    endDate: new Date(),
+    startDate: getISTTodayAsLocalPickerDate(),
+    endDate: getISTTodayAsLocalPickerDate(),
     reason: "",
     unpaidSubType: "full_day" as "full_day" | "half_day_before_lunch" | "half_day_after_lunch",
   });
@@ -259,13 +275,13 @@ export default function LeaveManagement() {
           type: (
             req.leave_type || "annual"
           ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
+          startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
           reason: req.reason,
           status: String(
             req.status || "pending",
           ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
+          requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
           isWFH: false,
         }));
 
@@ -310,13 +326,13 @@ export default function LeaveManagement() {
           type: (
             req.leave_type || "annual"
           ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
+          startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
           reason: req.reason,
           status: String(
             req.status || "approved",
           ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
+          requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
           isWFH: false,
         }));
 
@@ -356,31 +372,25 @@ export default function LeaveManagement() {
 
   // Pagination states for approval requests
   const [approvalCurrentPage, setApprovalCurrentPage] = useState(1);
-  const [approvalItemsPerPage, setApprovalItemsPerPage] = useState(5);
+  const [approvalItemsPerPage, setApprovalItemsPerPage] = useState(10);
   const [expandedReasons, setExpandedReasons] = useState<Set<string>>(
     new Set(),
   );
 
   // Pagination states for approval history
   const [historyCurrentPage, setHistoryCurrentPage] = useState(1);
-  const [historyItemsPerPage, setHistoryItemsPerPage] = useState(5);
+  const [historyItemsPerPage, setHistoryItemsPerPage] = useState(20);
 
   // Pagination states for My Leave History
   const [myLeaveCurrentPage, setMyLeaveCurrentPage] = useState(1);
-  const [myLeaveItemsPerPage, setMyLeaveItemsPerPage] = useState(5);
+  const [myLeaveItemsPerPage, setMyLeaveItemsPerPage] = useState(10);
 
-  // Leave export states
+  // Leave export states (IST month bounds without double-shifting)
   const [leaveStartDate, setLeaveStartDate] = useState(
-    formatIST(
-      new Date(nowIST().getFullYear(), nowIST().getMonth(), 1),
-      "yyyy-MM-dd",
-    ),
+    () => getISTMonthRangeYMD().startYMD,
   );
   const [leaveEndDate, setLeaveEndDate] = useState(
-    formatIST(
-      new Date(nowIST().getFullYear(), nowIST().getMonth() + 1, 0),
-      "yyyy-MM-dd",
-    ),
+    () => getISTMonthRangeYMD().endYMD,
   );
   const [leaveDepartment, setLeaveDepartment] = useState("all");
   const [leaveFormat, setLeaveFormat] = useState<"pdf" | "csv">("pdf");
@@ -434,14 +444,11 @@ export default function LeaveManagement() {
       return;
     }
 
-    // Check if any date is in the past
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Check if any date is in the past (Asia/Kolkata calendar date)
+    const todayYmd = getTodayISTYMD();
 
     const hasPastDates = holidayForm.dates.some((d) => {
-      const selected = new Date(d);
-      selected.setHours(0, 0, 0, 0);
-      return selected < today;
+      return formatLocalPickerDateToYMD(d) < todayYmd;
     });
 
     if (hasPastDates) {
@@ -458,10 +465,11 @@ export default function LeaveManagement() {
       // Use Promise.all to add multiple holidays concurrently
       await Promise.all(
         holidayForm.dates.map(async (d) => {
-          // Use local date handling to avoid timezone shifts
-          const dateStr = format(d, "yyyy-MM-dd");
-          // Create date at noon to avoid boundary issues
-          const normalizedDate = new Date(dateStr + "T12:00:00");
+          const dateStr = formatLocalPickerDateToYMD(d);
+          const normalizedDate = parseYMDToLocalPickerDate(dateStr);
+          if (!normalizedDate) {
+            throw new Error("Invalid holiday date selected.");
+          }
 
           await addHoliday({
             date: normalizedDate,
@@ -495,7 +503,8 @@ export default function LeaveManagement() {
   const handleDayClick = (date: Date | undefined) => {
     if (!date) return;
 
-    const holiday = holidays.find((h) => isSameDay(h.date, date));
+    const targetYmd = formatLocalPickerDateToYMD(date);
+    const holiday = holidays.find((h) => extractCalendarYMD(h.date) === targetYmd);
     if (holiday) {
       // If clicking on a holiday, show the dialog but don't change selected date
       setSelectedHoliday(holiday);
@@ -1102,12 +1111,12 @@ export default function LeaveManagement() {
             employeeName: user?.name || String(req.user_id),
             department: user?.department || "",
             type: leaveType,
-            startDate: new Date(req.start_date),
-            endDate: new Date(req.end_date),
+            startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+            endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
             reason: req.reason,
             status,
-            requestDate: new Date(req.start_date),
-            duration_days: 1,
+            requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+            duration_days: Number(req.duration_days) || 1,
             leave_session: req.leave_session,
           };
         });
@@ -1350,16 +1359,32 @@ export default function LeaveManagement() {
       return;
     }
 
+    // Map unpaidSubType to session before validateLeaveRequest so multi-day half-day is rejected before API submission
+    const pendingLeaveSession =
+      formData.type === "unpaid"
+        ? formData.unpaidSubType === "half_day_before_lunch"
+          ? "before_lunch"
+          : formData.unpaidSubType === "half_day_after_lunch"
+            ? "after_lunch"
+            : null
+        : null;
+
     const validation = validateLeaveRequest(
       formData.type,
       formData.startDate,
       formData.endDate,
       leaveBalance,
       formData.reason,
-      { officeStartTime: resolveLoginStartTimeForDate(formData.startDate) },
+      {
+        officeStartTime: resolveLoginStartTimeForDate(formData.startDate),
+        leaveSession: pendingLeaveSession,
+      },
     );
 
     if (!validation.valid) {
+      if (validation.error && validation.error.toLowerCase().includes("half-day")) {
+        setDurationError(validation.error);
+      }
       toast({
         title: "Request Invalid",
         description: validation.error,
@@ -1384,16 +1409,12 @@ export default function LeaveManagement() {
           ? `[${unpaidSubTypeLabel}] ${formData.reason}`
           : formData.reason;
 
-      // Map unpaidSubType to session and duration as per API spec
-      let leaveSession: string | null = null;
+      // Map unpaidSubType to session and per-day duration unit (1 full-day, 0.5 unpaid half-day)
+      const leaveSession: string | null = pendingLeaveSession;
       let durationDays = calculateLeaveDays(formData.startDate, formData.endDate);
 
       if (formData.type === "unpaid") {
-        if (formData.unpaidSubType === "half_day_before_lunch") {
-          leaveSession = "before_lunch";
-          durationDays = 0.5;
-        } else if (formData.unpaidSubType === "half_day_after_lunch") {
-          leaveSession = "after_lunch";
+        if (leaveSession === "before_lunch" || leaveSession === "after_lunch") {
           durationDays = 0.5;
         } else {
           durationDays = 1;
@@ -1405,11 +1426,11 @@ export default function LeaveManagement() {
       // Only include the fields the API actually expects in the request body.
       const leaveRequestData = {
         user_id: String(user.id),
-        start_date: format(formData.startDate, "yyyy-MM-dd"),
-        end_date: format(formData.endDate, "yyyy-MM-dd"),
+        start_date: formatLocalPickerDateToYMD(formData.startDate),
+        end_date: formatLocalPickerDateToYMD(formData.endDate),
         reason: reasonWithSubType,
         leave_type: formData.type,
-        duration_days: 1,
+        duration_days: durationDays,
         leave_session: leaveSession,
       };
 
@@ -1446,7 +1467,7 @@ export default function LeaveManagement() {
           formData.type.charAt(0).toUpperCase() + formData.type.slice(1);
         addNotification({
           title: "Leave Request Submitted",
-          message: `Your ${leaveType} leave request from ${formatDateIST(formData.startDate)} to ${formatDateIST(formData.endDate)} has been submitted for approval`,
+          message: `Your ${leaveType} leave request from ${formatLocalPickerDateToYMD(formData.startDate)} to ${formatLocalPickerDateToYMD(formData.endDate)} has been submitted for approval`,
           type: "leave",
           metadata: {
             leaveId: String(response.leave_id),
@@ -1464,8 +1485,8 @@ export default function LeaveManagement() {
       // Reset form
       setFormData({
         type: "sick",
-        startDate: new Date(),
-        endDate: new Date(),
+        startDate: getISTTodayAsLocalPickerDate(),
+        endDate: getISTTodayAsLocalPickerDate(),
         reason: "",
         unpaidSubType: "full_day",
       });
@@ -1555,7 +1576,7 @@ export default function LeaveManagement() {
           request.type.charAt(0).toUpperCase() + request.type.slice(1);
         addNotification({
           title: `Leave ${status === "approved" ? "Approved" : "Rejected"}`,
-          message: `Your ${leaveType} leave request from ${formatDateIST(request.startDate)} to ${formatDateIST(request.endDate)} has been ${statusText} by ${user.name}`,
+          message: `Your ${leaveType} leave request from ${formatLocalPickerDateToYMD(request.startDate)} to ${formatLocalPickerDateToYMD(request.endDate)} has been ${statusText} by ${user.name}`,
           type: "leave",
           metadata: {
             leaveId: request.id,
@@ -1640,43 +1661,18 @@ export default function LeaveManagement() {
 
   const handleEditSubmit = async () => {
     if (!editingLeave) return;
-    // Adjust balance to account for the days currently locked by this pending request
-    // This allows users to reschedule leave even if they have 0 remaining balance (because this request is consuming it)
-    const adjustedBalance = { ...leaveBalance };
-
-    // Deep clone the specific balance objects we might modify to avoid mutating state
-    if (editingLeave.type !== "unpaid") {
-      const originalDays = calculateLeaveDays(
-        editingLeave.startDate,
-        editingLeave.endDate,
-      );
-
-      // Clone annual as it's always affected/checked
-      adjustedBalance.annual = { ...leaveBalance.annual };
-      adjustedBalance.annual.remaining += originalDays;
-
-      // Clone and update specific type if it exists
-      if (editingLeave.type === "sick") {
-        adjustedBalance.sick = { ...leaveBalance.sick };
-        adjustedBalance.sick.remaining += originalDays;
-      } else if (editingLeave.type === "casual") {
-        adjustedBalance.casual = { ...leaveBalance.casual };
-        adjustedBalance.casual.remaining += originalDays;
-      }
-    }
+    // Restore original days ONLY if editing an approved paid leave that was deducted
+    const adjustedBalance = adjustLeaveBalanceForEdit(leaveBalance, editingLeave);
 
     const trimmedEditReason = editFormData.reason.trim();
     let nextEditDurationError = "";
     if (!editFormData.startDate || !editFormData.endDate) {
       nextEditDurationError = "Start and end dates are required";
-    } else {
-      const s = new Date(editFormData.startDate);
-      s.setHours(0, 0, 0, 0);
-      const e = new Date(editFormData.endDate);
-      e.setHours(0, 0, 0, 0);
-      if (e < s) {
-        nextEditDurationError = "End date cannot be earlier than start date";
-      }
+    } else if (
+      formatLocalPickerDateToYMD(editFormData.endDate) <
+      formatLocalPickerDateToYMD(editFormData.startDate)
+    ) {
+      nextEditDurationError = "End date cannot be earlier than start date";
     }
 
     let nextEditReasonError = "";
@@ -1703,10 +1699,16 @@ export default function LeaveManagement() {
       editFormData.endDate,
       adjustedBalance,
       editFormData.reason,
-      { officeStartTime: resolveLoginStartTimeForDate(editFormData.startDate) },
+      {
+        officeStartTime: resolveLoginStartTimeForDate(editFormData.startDate),
+        leaveSession: editingLeave.leave_session,
+      },
     );
 
     if (!validation.valid) {
+      if (validation.error && validation.error.toLowerCase().includes("half-day")) {
+        setEditDurationError(validation.error);
+      }
       toast({
         title: "Update Invalid",
         description: validation.error,
@@ -1717,17 +1719,25 @@ export default function LeaveManagement() {
 
     setIsUpdatingLeave(true);
     try {
+      const editSpanDays = calculateInclusiveLeaveDays(
+        editFormData.startDate,
+        editFormData.endDate,
+      );
       let durationDays = calculateLeaveDays(editFormData.startDate, editFormData.endDate);
-      if (editingLeave.type === "unpaid" && editingLeave.leave_session) {
+      if (
+        editingLeave.type === "unpaid" &&
+        isSupportedUnpaidHalfDaySession(editingLeave.leave_session) &&
+        editSpanDays === 1
+      ) {
         durationDays = 0.5;
       }
 
       await apiService.updateLeaveRequest(editingLeave.id, {
-        start_date: format(editFormData.startDate, "yyyy-MM-dd"),
-        end_date: format(editFormData.endDate, "yyyy-MM-dd"),
+        start_date: formatLocalPickerDateToYMD(editFormData.startDate),
+        end_date: formatLocalPickerDateToYMD(editFormData.endDate),
         reason: editFormData.reason,
         leave_type: editingLeave.type,
-        duration_days: 1,
+        duration_days: durationDays,
         leave_session: editingLeave.leave_session,
       });
       await loadLeaveRequests(leaveHistoryPeriod);
@@ -1885,90 +1895,54 @@ export default function LeaveManagement() {
       return false;
     });
 
-    const now = new Date();
-    let startDate: Date;
-    let endDate: Date = new Date(now.getFullYear() + 2, 11, 31, 23, 59, 59);
+    const { year: istYear, month: istMonth } = getISTYearMonthDay();
+    const { endYMD: currentMonthEndYMD } = getISTMonthRangeYMD();
+    let startYMD: string | null = null;
+    let endYMD = `${String(istYear + 2).padStart(4, "0")}-12-31`;
 
     const period = String(historyFilter || "").toLowerCase();
 
     switch (period) {
       case "all":
-        startDate = new Date(0);
+        startYMD = null;
         break;
       case "current_month":
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = getISTMonthRangeYMD().startYMD;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_3_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(3).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_6_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(6).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_1_year":
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${String(istYear - 1).padStart(4, "0")}-${String(istMonth).padStart(2, "0")}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "custom":
         if (customHistoryStartDate && customHistoryEndDate) {
-          startDate = new Date(
-            customHistoryStartDate.getFullYear(),
-            customHistoryStartDate.getMonth(),
-            customHistoryStartDate.getDate(),
-            0,
-            0,
-            0,
-          );
-          endDate = new Date(
-            customHistoryEndDate.getFullYear(),
-            customHistoryEndDate.getMonth(),
-            customHistoryEndDate.getDate(),
-            23,
-            59,
-            59,
-          );
+          startYMD = formatLocalPickerDateToYMD(customHistoryStartDate);
+          endYMD = formatLocalPickerDateToYMD(customHistoryEndDate);
         } else {
-          startDate = new Date(0);
+          startYMD = null;
         }
         break;
       default:
-        startDate = new Date(0);
+        startYMD = null;
         break;
     }
 
     let filtered = visibleHistory.filter((request) => {
-      const requestDate = new Date(request.startDate);
-      return requestDate >= startDate && requestDate <= endDate;
+      if (!startYMD) return true;
+      const requestYMD =
+        request.startDate instanceof Date
+          ? formatLocalPickerDateToYMD(request.startDate)
+          : extractCalendarYMD(request.startDate);
+      if (!requestYMD) return false;
+      return requestYMD >= startYMD && requestYMD <= endYMD;
     });
 
     // 2. Apply Status Filter
@@ -2071,21 +2045,6 @@ export default function LeaveManagement() {
     getFilteredApprovalHistory.length / historyItemsPerPage,
   );
 
-  const handleApprovalItemsPerPageChange = useCallback((size: number) => {
-    setApprovalItemsPerPage(size);
-    setApprovalCurrentPage(1);
-  }, []);
-
-  const handleHistoryItemsPerPageChange = useCallback((size: number) => {
-    setHistoryItemsPerPage(size);
-    setHistoryCurrentPage(1);
-  }, []);
-
-  const handleMyLeaveItemsPerPageChange = useCallback((size: number) => {
-    setMyLeaveItemsPerPage(size);
-    setMyLeaveCurrentPage(1);
-  }, []);
-
   // Reset pagination when filters change
   useEffect(() => {
     setApprovalCurrentPage(1);
@@ -2113,57 +2072,30 @@ export default function LeaveManagement() {
     const userLeaves = leaveRequests.filter(
       (req) => String(req.employeeId) === String(user?.id),
     );
-    const now = new Date();
-    let startDate: Date;
-    let endDate: Date = new Date(now.getFullYear() + 2, 11, 31, 23, 59, 59); // default: 2 years in future
+    const { year: istYear, month: istMonth } = getISTYearMonthDay();
+    const { startYMD: currentMonthStartYMD, endYMD: currentMonthEndYMD } = getISTMonthRangeYMD();
+    let startYMD: string | null = null;
+    let endYMD = `${String(istYear + 2).padStart(4, "0")}-12-31`; // default: 2 years in future
 
     switch (leaveHistoryPeriod) {
       case "all":
-        startDate = new Date(0);
+        startYMD = null;
         break;
       case "current_month":
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = currentMonthStartYMD;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_3_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(3).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_6_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(6).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_1_year":
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${String(istYear - 1).padStart(4, "0")}-${String(istMonth).padStart(2, "0")}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "custom":
         if (!leaveHistoryCustomStartDate || !leaveHistoryCustomEndDate) {
@@ -2173,22 +2105,8 @@ export default function LeaveManagement() {
             return timeB - timeA;
           });
         }
-        startDate = new Date(
-          leaveHistoryCustomStartDate.getFullYear(),
-          leaveHistoryCustomStartDate.getMonth(),
-          leaveHistoryCustomStartDate.getDate(),
-          0,
-          0,
-          0,
-        );
-        endDate = new Date(
-          leaveHistoryCustomEndDate.getFullYear(),
-          leaveHistoryCustomEndDate.getMonth(),
-          leaveHistoryCustomEndDate.getDate(),
-          23,
-          59,
-          59,
-        );
+        startYMD = formatLocalPickerDateToYMD(leaveHistoryCustomStartDate);
+        endYMD = formatLocalPickerDateToYMD(leaveHistoryCustomEndDate);
         break;
       default:
         return userLeaves.sort((a, b) => {
@@ -2199,8 +2117,13 @@ export default function LeaveManagement() {
     }
 
     const filtered = userLeaves.filter((request) => {
-      const requestDate = new Date(request.startDate);
-      return requestDate >= startDate && requestDate <= endDate;
+      if (!startYMD) return true;
+      const requestYMD =
+        request.startDate instanceof Date
+          ? formatLocalPickerDateToYMD(request.startDate)
+          : extractCalendarYMD(request.startDate);
+      if (!requestYMD) return false;
+      return requestYMD >= startYMD && requestYMD <= endYMD;
     });
 
     return filtered.sort((a, b) => {
@@ -2230,7 +2153,12 @@ export default function LeaveManagement() {
         String(req.employeeId) === String(user?.id)
       )
       .reduce((acc, req) => {
-        return acc + calculateLeaveDays(new Date(req.startDate), new Date(req.endDate));
+        const spanDays = calculateInclusiveLeaveDays(req.startDate, req.endDate);
+        const session = (req.leave_session || "").toLowerCase();
+        const isHalfDay =
+          spanDays === 1 &&
+          (session === "before_lunch" || session === "after_lunch" || req.duration_days === 0.5);
+        return acc + (isHalfDay ? 0.5 : spanDays);
       }, 0);
   }, [leaveRequests, user?.id]);
 
@@ -2542,20 +2470,27 @@ export default function LeaveManagement() {
 
                 {/* Dynamic validation feedback */}
                 {(() => {
-                  const normalizedStart = new Date(formData.startDate);
-                  normalizedStart.setHours(0, 0, 0, 0);
-                  const normalizedEnd = new Date(formData.endDate);
-                  normalizedEnd.setHours(0, 0, 0, 0);
+                  const spanDays = calculateInclusiveLeaveDays(
+                    formData.startDate,
+                    formData.endDate,
+                  );
                   const leaveDays =
-                    Math.round(
-                      (normalizedEnd.getTime() - normalizedStart.getTime()) /
-                        (1000 * 60 * 60 * 24),
-                    ) + 1;
+                    formData.type === "unpaid" &&
+                      formData.unpaidSubType !== "full_day" &&
+                      spanDays === 1
+                      ? 0.5
+                      : spanDays;
 
                   const timingCheck = getLeaveTimingNotice(
                     formData.type,
                     formData.startDate,
-                    { officeStartTime: resolveLoginStartTimeForDate(formData.startDate) },
+                    {
+                      officeStartTime: resolveLoginStartTimeForDate(formData.startDate),
+                      leaveSession:
+                        formData.type === "unpaid" && formData.unpaidSubType !== "full_day"
+                          ? formData.unpaidSubType
+                          : null,
+                    },
                   );
 
                   const validationMessages: {
@@ -2563,7 +2498,17 @@ export default function LeaveManagement() {
                     message: string;
                   }[] = [];
 
-                  if (!timingCheck.valid && timingCheck.error) {
+                  if (
+                    formData.type === "unpaid" &&
+                    formData.unpaidSubType !== "full_day" &&
+                    spanDays > 1
+                  ) {
+                    validationMessages.push({
+                      type: "error",
+                      message:
+                        "Half-day leave is only allowed for a single day. Please select the same start and end date.",
+                    });
+                  } else if (!timingCheck.valid && timingCheck.error) {
                     validationMessages.push({
                       type: "error",
                       message: timingCheck.error,
@@ -2650,13 +2595,12 @@ export default function LeaveManagement() {
                     {!['sick', 'unpaid'].includes(formData.type) ? (
                       <>
                         <span
-                          className={`text-[12px] font-bold ${
-                            formData.reason.trim().length === 0 && !reasonError
-                              ? "text-slate-500"
-                              : formData.reason.trim().length < 10
-                                ? "text-[#EF4444]"
-                                : "text-[#16A34A]"
-                          }`}
+                          className={`text-[12px] font-bold ${formData.reason.trim().length === 0 && !reasonError
+                            ? "text-slate-500"
+                            : formData.reason.trim().length < 10
+                              ? "text-[#EF4444]"
+                              : "text-[#16A34A]"
+                            }`}
                         >
                           {formData.reason.trim().length < 10
                             ? `${formData.reason.trim().length}/10 characters (minimum required)`
@@ -2671,13 +2615,12 @@ export default function LeaveManagement() {
                     ) : (
                       <>
                         <span
-                          className={`text-[12px] font-bold ${
-                            reasonError
-                              ? "text-[#EF4444]"
-                              : formData.reason.trim().length > 0
-                                ? "text-[#16A34A]"
-                                : "text-slate-500"
-                          }`}
+                          className={`text-[12px] font-bold ${reasonError
+                            ? "text-[#EF4444]"
+                            : formData.reason.trim().length > 0
+                              ? "text-[#16A34A]"
+                              : "text-slate-500"
+                            }`}
                         >
                           {formData.reason.trim().length}/200 characters
                         </span>
@@ -2804,12 +2747,19 @@ export default function LeaveManagement() {
                         myLeaveCurrentPage * myLeaveItemsPerPage,
                       )
                       .map((request) => {
+                        const spanDays = calculateInclusiveLeaveDays(
+                          request.startDate,
+                          request.endDate,
+                        );
+                        const session = (request.leave_session || "").toLowerCase();
                         const daysCount =
-                          Math.ceil(
-                            (request.endDate.getTime() -
-                              request.startDate.getTime()) /
-                            (1000 * 60 * 60 * 24),
-                          ) + 1;
+                          request.type === "unpaid" &&
+                            spanDays === 1 &&
+                            (session === "before_lunch" ||
+                              session === "after_lunch" ||
+                              request.duration_days === 0.5)
+                            ? 0.5
+                            : spanDays;
                         const statusConfig = {
                           pending: {
                             bg: "bg-amber-50 dark:bg-amber-950",
@@ -2926,11 +2876,18 @@ export default function LeaveManagement() {
                       })}
                     {getFilteredLeaveRequests.length > 0 && (
                       <div className="mt-6 px-2">
-                        <LeavePagination
+                        <Pagination
                           currentPage={myLeaveCurrentPage}
+                          totalPages={Math.ceil(
+                            getFilteredLeaveRequests.length /
+                            myLeaveItemsPerPage,
+                          )}
                           totalItems={getFilteredLeaveRequests.length}
                           itemsPerPage={myLeaveItemsPerPage}
-                          onItemsPerPageChange={handleMyLeaveItemsPerPageChange}
+                          onPageChange={setMyLeaveCurrentPage}
+                          onItemsPerPageChange={setMyLeaveItemsPerPage}
+                          showItemsPerPage={true}
+                          showEntriesInfo={true}
                         />
                       </div>
                     )}
@@ -3189,7 +3146,7 @@ export default function LeaveManagement() {
                           <ul className="space-y-2.5 min-w-0">
                             {holidays.map((h) => (
                               <li
-                                key={h.id || h.date.toISOString()}
+                                key={h.id || extractCalendarYMD(h.date) || h.name}
                                 className="flex items-start sm:items-center justify-between gap-3 p-3 bg-white dark:bg-slate-800 rounded-xl border-2 border-[#000000] min-w-0 shadow-sm"
                               >
                                 <div className="flex-1 min-w-0 space-y-1">
@@ -3198,7 +3155,7 @@ export default function LeaveManagement() {
                                       {h.name}
                                     </span>
                                     <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 shrink-0">
-                                      {format(h.date, "MMMM dd, yyyy")}
+                                      {formatCalendarYMD(h.date, "MMMM dd, yyyy", "")}
                                     </span>
                                     {h.is_recurring && (
                                       <Badge
@@ -3421,18 +3378,18 @@ export default function LeaveManagement() {
                     }}
                     modifiers={{
                       holiday: holidays.flatMap((h) => {
-                        const dates: Date[] = [h.date];
+                        const basePickerDate = parseYMDToLocalPickerDate(extractCalendarYMD(h.date));
+                        if (!basePickerDate) return [];
+                        const dates: Date[] = [basePickerDate];
                         if (h.is_recurring) {
-                          // Add occurrence in the currently displayed year
                           const displayedYear = displayedMonth.getFullYear();
-                          const recurringDate = new Date(displayedYear, h.date.getMonth(), h.date.getDate());
-                          // Also add current calendar year if different
-                          const currentYear = new Date().getFullYear();
-                          if (displayedYear !== h.date.getFullYear()) {
+                          const recurringDate = new Date(displayedYear, basePickerDate.getMonth(), basePickerDate.getDate());
+                          const currentYear = getISTYearMonthDay().year;
+                          if (displayedYear !== basePickerDate.getFullYear()) {
                             dates.push(recurringDate);
                           }
-                          if (currentYear !== h.date.getFullYear() && currentYear !== displayedYear) {
-                            dates.push(new Date(currentYear, h.date.getMonth(), h.date.getDate()));
+                          if (currentYear !== basePickerDate.getFullYear() && currentYear !== displayedYear) {
+                            dates.push(new Date(currentYear, basePickerDate.getMonth(), basePickerDate.getDate()));
                           }
                         }
                         return dates;
@@ -3747,11 +3704,15 @@ export default function LeaveManagement() {
                     {/* Pagination for Approval Requests */}
                     {getFilteredApprovalRequests.length > 0 && (
                       <div className="mt-6 px-2">
-                        <LeavePagination
+                        <Pagination
                           currentPage={approvalCurrentPage}
+                          totalPages={approvalTotalPages}
                           totalItems={getFilteredApprovalRequests.length}
                           itemsPerPage={approvalItemsPerPage}
-                          onItemsPerPageChange={handleApprovalItemsPerPageChange}
+                          onPageChange={setApprovalCurrentPage}
+                          onItemsPerPageChange={setApprovalItemsPerPage}
+                          showItemsPerPage={true}
+                          showEntriesInfo={true}
                         />
                       </div>
                     )}
@@ -3899,11 +3860,14 @@ export default function LeaveManagement() {
                         {/* Pagination for Approval History */}
                         {getFilteredApprovalHistory.length > 0 && (
                           <div className="mt-6 px-2">
-                            <LeavePagination
+                            <Pagination
                               currentPage={historyCurrentPage}
+                              totalPages={historyTotalPages}
                               totalItems={getFilteredApprovalHistory.length}
                               itemsPerPage={historyItemsPerPage}
-                              onItemsPerPageChange={handleHistoryItemsPerPageChange}
+                              onPageChange={setHistoryCurrentPage}
+                              onItemsPerPageChange={setHistoryItemsPerPage}
+                              showItemsPerPage={true}
                             />
                           </div>
                         )}
@@ -4103,9 +4067,15 @@ export default function LeaveManagement() {
                 />
               </div>
             </div>
-            {editDurationError && (
+            {editDurationError ? (
               <p className="text-red-500 text-xs font-semibold -mt-2">{editDurationError}</p>
-            )}
+            ) : editingLeave?.type === "unpaid" &&
+              isSupportedUnpaidHalfDaySession(editingLeave.leave_session) &&
+              calculateInclusiveLeaveDays(editFormData.startDate, editFormData.endDate) > 1 ? (
+              <p className="text-red-500 text-xs font-semibold -mt-2">
+                Half-day leave is only allowed for a single day. Please select the same start and end date.
+              </p>
+            ) : null}
             <div>
               <Label htmlFor="edit-leave-reason">Reason <span className="text-red-500">*</span></Label>
               <Textarea
@@ -4292,7 +4262,7 @@ export default function LeaveManagement() {
                 <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3 min-w-0">
                   <CalendarDays className="h-4 w-4 shrink-0" />
                   <span className="font-semibold break-words [overflow-wrap:anywhere]">
-                    {format(selectedHoliday.date, "EEEE, MMMM dd, yyyy")}
+                    {formatCalendarYMD(selectedHoliday.date, "EEEE, MMMM dd, yyyy", "")}
                   </span>
                 </div>
                 {selectedHoliday.description && (

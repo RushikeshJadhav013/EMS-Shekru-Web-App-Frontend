@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
-import { formatChatTimestampIST } from '@/utils/timezone';
+import { formatISTChatSummaryTimestamp, parseISTInstant } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import AddChatModal from '@/components/chat/AddChatModal';
@@ -80,8 +80,8 @@ const ChatList: React.FC = () => {
   const filteredChats = useMemo(() => {
     // Sort chats by updatedAt (most recent first)
     const sortedChats = [...chats].sort((a, b) => {
-      const dateA = new Date(a.updatedAt || a.createdAt || 0).getTime() || 0;
-      const dateB = new Date(b.updatedAt || b.createdAt || 0).getTime() || 0;
+      const dateA = parseISTInstant(a.updatedAt || a.createdAt)?.getTime() ?? 0;
+      const dateB = parseISTInstant(b.updatedAt || b.createdAt)?.getTime() ?? 0;
       return dateB - dateA;
     });
 
@@ -338,7 +338,7 @@ const ChatList: React.FC = () => {
                     </h3>
                     {chat.lastMessage ? (
                       <span className={cn("text-[10px] font-medium flex-shrink-0 ml-1.5", themeClasses.textSecondary)}>
-                        {formatChatTimestampIST(chat.lastMessage.timestamp)}
+                        {formatISTChatSummaryTimestamp(chat.lastMessage.timestamp, { fallback: '' })}
                       </span>
                     ) : (
                       <span className="text-[10px] opacity-0 flex-shrink-0">Hidden</span>

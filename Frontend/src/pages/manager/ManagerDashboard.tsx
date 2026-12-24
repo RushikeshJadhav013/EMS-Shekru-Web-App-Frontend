@@ -345,7 +345,7 @@ const ManagerDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(nowIST(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
             </p>
           </div>
         </div>

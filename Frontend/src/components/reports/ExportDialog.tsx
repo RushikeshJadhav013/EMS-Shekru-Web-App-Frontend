@@ -10,6 +10,11 @@ import { format } from 'date-fns';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { apiService } from '@/lib/api';
+import {
+  formatLocalPickerDateToYMD,
+  getTodayISTYMD,
+  shiftISTMonthsYMD,
+} from '@/utils/istCalendar';
 
 interface ExportDialogProps {
   open: boolean;
@@ -32,26 +37,22 @@ export default function ExportDialog({ open, onOpenChange, selectedEmployee }: E
   const handleExport = async () => {
     setIsExporting(true);
     try {
-      // Calculate date range based on selection
-      let startDate: Date;
-      let endDate: Date = new Date();
+      // Calculate IST YYYY-MM-DD bounds (preventing browser-local shift and month-end/leap-year overflow)
+      let startDateYMD: string;
+      let endDateYMD = getTodayISTYMD();
 
       switch (timeRange) {
         case 'monthly':
-          startDate = new Date();
-          startDate.setMonth(startDate.getMonth() - 1);
+          startDateYMD = shiftISTMonthsYMD(1);
           break;
         case 'last3months':
-          startDate = new Date();
-          startDate.setMonth(startDate.getMonth() - 3);
+          startDateYMD = shiftISTMonthsYMD(3);
           break;
         case 'last6months':
-          startDate = new Date();
-          startDate.setMonth(startDate.getMonth() - 6);
+          startDateYMD = shiftISTMonthsYMD(6);
           break;
         case 'yearly':
-          startDate = new Date();
-          startDate.setFullYear(startDate.getFullYear() - 1);
+          startDateYMD = shiftISTMonthsYMD(12);
           break;
         case 'custom':
           if (!customStartDate || !customEndDate) {
@@ -63,12 +64,20 @@ export default function ExportDialog({ open, onOpenChange, selectedEmployee }: E
             setIsExporting(false);
             return;
           }
-          startDate = customStartDate;
-          endDate = customEndDate;
+          startDateYMD = formatLocalPickerDateToYMD(customStartDate);
+          endDateYMD = formatLocalPickerDateToYMD(customEndDate);
+          if (endDateYMD < startDateYMD) {
+            toast({
+              title: 'Error',
+              description: 'End date cannot be earlier than start date',
+              variant: 'destructive',
+            });
+            setIsExporting(false);
+            return;
+          }
           break;
         default:
-          startDate = new Date();
-          startDate.setMonth(startDate.getMonth() - 1);
+          startDateYMD = shiftISTMonthsYMD(1);
       }
 
       const employeeId = selectedEmployee?.employee_id ||
@@ -77,8 +86,8 @@ export default function ExportDialog({ open, onOpenChange, selectedEmployee }: E
 
       const blob = await apiService.exportPerformanceReport({
         format: exportFormat,
-        start_date: format(startDate, 'yyyy-MM-dd'),
-        end_date: format(endDate, 'yyyy-MM-dd'),
+        start_date: startDateYMD,
+        end_date: endDateYMD,
         employee_id: employeeId
       });
       const url = window.URL.createObjectURL(blob);
@@ -87,9 +96,9 @@ export default function ExportDialog({ open, onOpenChange, selectedEmployee }: E
 
       let filename = 'performance_report';
       if (selectedEmployee) {
-        filename = `performance_${selectedEmployee.name}_${format(startDate, 'yyyy-MM-dd')}_to_${format(endDate, 'yyyy-MM-dd')}`;
+        filename = `performance_${selectedEmployee.name}_${startDateYMD}_to_${endDateYMD}`;
       } else {
-        filename = `performance_all_employees_${format(startDate, 'yyyy-MM-dd')}_to_${format(endDate, 'yyyy-MM-dd')}`;
+        filename = `performance_all_employees_${startDateYMD}_to_${endDateYMD}`;
       }
 
       a.download = `${filename}.${exportFormat}`;

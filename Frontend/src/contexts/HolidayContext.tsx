@@ -3,6 +3,7 @@ import { isSameDay } from 'date-fns';
 import { apiService } from '@/lib/api';
 import { useAuth } from './AuthContext';
 import { findMatchingHoliday } from '@/utils/attendanceDateRestriction';
+import { extractCalendarYMD, formatLocalPickerDateToYMD } from '@/utils/istCalendar';
 
 export interface Holiday {
   id?: number;
@@ -95,14 +96,23 @@ export const HolidayProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error('Only administrators can add holidays.');
       }
 
-      // Check if holiday already exists for this date (both in local state and backend)
-      const existingHoliday = holidays.find(h => isSameDay(h.date, holiday.date));
+      const rawHolidayDate = holiday.date;
+      const dateStr =
+        rawHolidayDate instanceof Date && !Number.isNaN(rawHolidayDate.getTime())
+          ? formatLocalPickerDateToYMD(rawHolidayDate)
+          : extractCalendarYMD(rawHolidayDate);
+
+      if (!dateStr || !extractCalendarYMD(dateStr)) {
+        throw new Error('Invalid holiday date selected.');
+      }
+
+      // Check if holiday already exists for this calendar date (TZ-safe comparison)
+      const existingHoliday = holidays.find(
+        (h) => extractCalendarYMD(h.date) === dateStr || isSameDay(h.date, holiday.date),
+      );
       if (existingHoliday) {
         throw new Error(`A holiday "${existingHoliday.name}" already exists for this date.`);
       }
-
-      // Format date as ISO string (YYYY-MM-DD) for API
-      const dateStr = holiday.date.toISOString().split('T')[0];
 
       // Prepare data for API - ensure all required fields are present
       const holidayData = {
@@ -152,17 +162,28 @@ export const HolidayProvider: React.FC<{ children: React.ReactNode }> = ({ child
         throw new Error('Only administrators can update holidays.');
       }
 
-      // Check for duplicate date if date is being updated
-      if (updates.date) {
-        const existingHoliday = holidays.find(h => h.id !== id && isSameDay(h.date, updates.date!));
+      let nextDateStr: string | undefined;
+      if (updates.date !== undefined) {
+        nextDateStr =
+          updates.date instanceof Date && !Number.isNaN(updates.date.getTime())
+            ? formatLocalPickerDateToYMD(updates.date)
+            : extractCalendarYMD(updates.date) || undefined;
+
+        if (!nextDateStr || !extractCalendarYMD(nextDateStr)) {
+          throw new Error('Invalid holiday date selected.');
+        }
+
+        const existingHoliday = holidays.find(
+          (h) => h.id !== id && (extractCalendarYMD(h.date) === nextDateStr || isSameDay(h.date, updates.date!)),
+        );
         if (existingHoliday) {
           throw new Error(`A holiday "${existingHoliday.name}" already exists for this date.`);
         }
       }
 
       const updateData: any = {};
-      if (updates.date) {
-        updateData.date = updates.date.toISOString().split('T')[0];
+      if (nextDateStr) {
+        updateData.date = nextDateStr;
       }
       if (updates.name) {
         updateData.name = updates.name;

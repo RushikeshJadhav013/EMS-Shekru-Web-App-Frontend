@@ -50,6 +50,16 @@ import { User, type UserRole } from '@/types';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { formatDateIST } from '@/utils/timezone';
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatYMDParts,
+  getTodayISTYMD,
+  isValidCalendarYMD,
+  isYMDInISTMonth,
+  parseCalendarYMDParts,
+  parseYMDToLocalPickerDate,
+} from '@/utils/istCalendar';
 import { apiService, type EmployeeData } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 import { UserCheck, UserX, UserPlus } from 'lucide-react';
@@ -164,61 +174,26 @@ const normalizeDateForInput = (raw: unknown): string => {
     return '';
   }
 
-  const ymdMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (ymdMatch) {
-    const year = Number(ymdMatch[1]);
-    const month = Number(ymdMatch[2]);
-    const day = Number(ymdMatch[3]);
-    const checkDate = new Date(year, month - 1, day);
-    if (
-      checkDate.getFullYear() === year &&
-      checkDate.getMonth() === month - 1 &&
-      checkDate.getDate() === day
-    ) {
-      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-    return '';
-  }
-
   const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
   if (dmyMatch) {
     const day = Number(dmyMatch[1]);
     const month = Number(dmyMatch[2]);
     const year = Number(dmyMatch[3]);
-    const checkDate = new Date(year, month - 1, day);
-    if (
-      checkDate.getFullYear() === year &&
-      checkDate.getMonth() === month - 1 &&
-      checkDate.getDate() === day
-    ) {
-      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-    return '';
+    return isValidCalendarYMD(year, month, day) ? formatYMDParts(year, month, day) : '';
   }
 
-  const parsed = new Date(trimmed);
-  if (isNaN(parsed.getTime())) return '';
-  const year = parsed.getFullYear();
-  const month = String(parsed.getMonth() + 1).padStart(2, '0');
-  const day = String(parsed.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return extractCalendarYMD(trimmed) || '';
 };
 
 const formatDisplayDate = (raw: unknown): string => {
   const normalized = normalizeDateForInput(raw);
   if (!normalized) return '-';
-  const [year, month, day] = normalized.split('-').map(Number);
-  const localDate = new Date(year, month - 1, day);
-  if (isNaN(localDate.getTime())) return '-';
-  return format(localDate, 'dd MMM yyyy');
+  return formatCalendarYMD(normalized, 'dd MMM yyyy', '-');
 };
 
 const parseLocalDate = (raw?: string): Date | undefined => {
   const normalized = normalizeDateForInput(raw);
-  if (!normalized) return undefined;
-  const [year, month, day] = normalized.split('-').map(Number);
-  const localDate = new Date(year, month - 1, day);
-  return isNaN(localDate.getTime()) ? undefined : localDate;
+  return parseYMDToLocalPickerDate(normalized);
 };
 
 const getEmployeeInitials = (name?: unknown): string => {
@@ -310,16 +285,11 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
   const rawActive = mapped.isActive !== undefined ? mapped.isActive : emp.is_active;
   const resignationDate = mapped.resignationDate || emp.resignation_date;
 
-  // Only treat as ex-employee if resignation date has ALREADY PASSED (strictly after today)
+  // Only treat as ex-employee if resignation date has ALREADY PASSED in Asia/Kolkata
   const resignationPassed = (() => {
-    if (!resignationDate || resignationDate === 'null' || resignationDate === 'undefined') return false;
-    try {
-      const resDate = new Date(resignationDate);
-      resDate.setHours(23, 59, 59, 999); // end of resignation day
-      return new Date() > resDate;
-    } catch {
-      return false;
-    }
+    const resYmd = normalizeDateForInput(resignationDate);
+    if (!resYmd) return false;
+    return getTodayISTYMD() > resYmd;
   })();
   if (resignationPassed) {
     finalStatus = 'ex-employee';
@@ -615,42 +585,15 @@ const isExEmployeeStatus = (status?: string | null): boolean => {
 };
 
 /**
- * Returns true if an active/inactive employee's joiningDate falls within the current calendar month and year.
+ * Returns true if an active/inactive employee's joiningDate falls within the current IST calendar month and year.
  */
 const isCurrentMonthNewJoiner = (emp: { status?: string; joiningDate?: string }): boolean => {
   if (emp.status === 'ex-employee' || (emp.status !== 'active' && emp.status !== 'inactive')) {
     return false;
   }
   if (!emp.joiningDate) return false;
-
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-
-  const ymdMatch = String(emp.joiningDate).trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (ymdMatch) {
-    const year = Number(ymdMatch[1]);
-    const month = Number(ymdMatch[2]);
-    const day = Number(ymdMatch[3]);
-    if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-    const checkDate = new Date(year, month - 1, day);
-    if (
-      checkDate.getFullYear() !== year ||
-      checkDate.getMonth() !== month - 1 ||
-      checkDate.getDate() !== day
-    ) {
-      return false;
-    }
-    return year === currentYear && month === currentMonth;
-  }
-
-  try {
-    const joinDate = new Date(emp.joiningDate);
-    if (isNaN(joinDate.getTime())) return false;
-    return joinDate.getFullYear() === currentYear && joinDate.getMonth() + 1 === currentMonth;
-  } catch {
-    return false;
-  }
+  const joinYmd = normalizeDateForInput(emp.joiningDate);
+  return isYMDInISTMonth(joinYmd);
 };
 
 const matchesEmployeeDirectoryFilters = (
@@ -928,7 +871,7 @@ export default function EmployeeManagement() {
     phone: '',
     alternatePhone: '',
     address: '',
-    joiningDate: new Date().toISOString().split('T')[0],
+    joiningDate: getTodayISTYMD(),
     status: 'active',
     resignationDate: undefined,
     gender: undefined,
@@ -1647,13 +1590,7 @@ export default function EmployeeManagement() {
 
   const MIN_JOINING_DATE = '1950-01-01';
 
-  const getLocalTodayString = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const day = String(now.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  };
+  const getLocalTodayString = () => getTodayISTYMD();
 
   const getJoiningDateValidationError = (dateValue: string): string => {
     const trimmed = (dateValue || '').trim();
@@ -1661,20 +1598,7 @@ export default function EmployeeManagement() {
       return 'Joining Date is required';
     }
 
-    const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!match) {
-      return 'Please enter a valid Joining Date';
-    }
-
-    const year = Number(match[1]);
-    const month = Number(match[2]);
-    const day = Number(match[3]);
-    const parsedDate = new Date(year, month - 1, day);
-    if (
-      parsedDate.getFullYear() !== year ||
-      parsedDate.getMonth() !== month - 1 ||
-      parsedDate.getDate() !== day
-    ) {
+    if (!parseCalendarYMDParts(trimmed)) {
       return 'Please enter a valid Joining Date';
     }
 

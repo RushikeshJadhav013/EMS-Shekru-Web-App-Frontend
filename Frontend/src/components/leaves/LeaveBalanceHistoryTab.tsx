@@ -37,7 +37,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { apiService, LeaveAllocationConfig, LeaveRequestResponse } from "@/lib/api";
-import { formatIST } from "@/utils/timezone";
+import {
+  formatCalendarYMD,
+  getInclusiveCalendarDays,
+} from "@/utils/istCalendar";
 import {
   AlertCircle,
   Building2,
@@ -255,22 +258,12 @@ function computeLeaveDays(req: RawLeaveRecord): number {
 
   let calendarDays = 1;
   if (req.start_date && req.end_date) {
-    const start = new Date(req.start_date);
-    const end = new Date(req.end_date);
-    if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      const startMidnight = new Date(start.getFullYear(), start.getMonth(), start.getDate());
-      const endMidnight = new Date(end.getFullYear(), end.getMonth(), end.getDate());
-      const diff = Math.round(
-        (endMidnight.getTime() - startMidnight.getTime()) / (1000 * 60 * 60 * 24),
-      );
-      calendarDays = Math.max(1, diff + 1);
-    }
+    calendarDays = getInclusiveCalendarDays(req.start_date, req.end_date);
   }
 
   const numericDuration = Number(req.duration_days);
   if (!Number.isNaN(numericDuration) && numericDuration > 0) {
-    // Some frontend leave submissions sent duration_days=1 even for multi-day spans;
-    // prefer calendarDays when spanning multiple days and duration_days was left as 1.
+    // Backend duration_days stores per-day unit (1 or 0.5); use inclusive calendar span for multi-day UI display.
     if (calendarDays > 1 && numericDuration === 1) {
       return calendarDays;
     }
@@ -287,9 +280,7 @@ function formatLeaveCount(value: number): string {
 
 function formatDisplayDate(dateStr?: string | null): string {
   if (!dateStr) return "-";
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return formatIST(parsed, "dd MMM yyyy");
+  return formatCalendarYMD(dateStr, "dd MMM yyyy", dateStr);
 }
 
 function normalizeTransaction(raw: RawLeaveRecord): NormalizedLeaveTransaction {

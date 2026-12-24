@@ -90,7 +90,13 @@ import {
   getExpenseDateYMD,
   getTodayYMD,
   getPastMonthsYMD,
+  isExpenseInCurrentISTMonth,
 } from '@/constants/expenseConstants';
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  getISTWeekStartYMD,
+} from '@/utils/istCalendar';
 import {
   ExpensePagination,
   ExpenseApprovalHistoryPagination,
@@ -665,10 +671,7 @@ export default function EmployeeExpensesPage() {
 
       if (res && Array.isArray(res.expenses)) {
         const mapped: ExpenseItem[] = res.expenses.map((e: ExpenseOut) => {
-          const d = new Date(e.expense_date);
-          const formattedDate = !isNaN(d.getTime())
-            ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-            : e.expense_date;
+          const formattedDate = formatCalendarYMD(e.expense_date, 'dd MMM yyyy', e.expense_date);
           let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
           const st = (e.status || '').toLowerCase();
           if (st === 'approved') statusCapitalized = 'Approved';
@@ -891,10 +894,7 @@ export default function EmployeeExpensesPage() {
           .getExpenseById(numId)
           .then(async (detailed) => {
             if (detailed && detailed.expense_id) {
-              const d = new Date(detailed.expense_date);
-              const formattedDate = !isNaN(d.getTime())
-                ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-                : detailed.expense_date;
+              const formattedDate = formatCalendarYMD(detailed.expense_date, 'dd MMM yyyy', detailed.expense_date);
               const st = (detailed.status || '').toLowerCase();
               const statusCapitalized: 'Approved' | 'Pending' | 'Rejected' =
                 st === 'approved' ? 'Approved' : st === 'rejected' ? 'Rejected' : 'Pending';
@@ -976,10 +976,7 @@ export default function EmployeeExpensesPage() {
     try {
       const detailed = await expensesService.getExpenseById(expense.id);
       if (detailed && detailed.expense_id) {
-        const d = new Date(detailed.expense_date);
-        const formattedDate = !isNaN(d.getTime())
-          ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-          : detailed.expense_date;
+        const formattedDate = formatCalendarYMD(detailed.expense_date, 'dd MMM yyyy', detailed.expense_date);
         let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
         const st = (detailed.status || '').toLowerCase();
         if (st === 'approved') statusCapitalized = 'Approved';
@@ -1152,9 +1149,8 @@ export default function EmployeeExpensesPage() {
 
   // Calculate totals for logged-in user only
   const totalExpensesAmount = userExpenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
-  const thisMonthStr = new Date().toLocaleDateString('en-GB', { month: 'short', year: 'numeric' });
   const thisMonthAmount = userExpenses
-    .filter((item) => item.date && (item.date.includes(thisMonthStr) || item.date.includes('Sep 2026') || item.date.includes('Oct 2026')))
+    .filter((item) => isExpenseInCurrentISTMonth(item))
     .reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const pendingExpensesAmount = userExpenses
     .filter((item) => item.status === 'Pending')
@@ -1211,10 +1207,7 @@ export default function EmployeeExpensesPage() {
 
   const filteredRecentDecisionExpenses = useMemo(() => {
     const todayStr = getTodayYMD();
-    const now = new Date();
-    const dayOfWeek = now.getDay();
-    const weekStartDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
-    const weekStartStr = `${weekStartDate.getFullYear()}-${String(weekStartDate.getMonth() + 1).padStart(2, '0')}-${String(weekStartDate.getDate()).padStart(2, '0')}`;
+    const weekStartStr = getISTWeekStartYMD();
     const monthStartStr = `${todayStr.slice(0, 7)}-01`;
     const threeMonthsAgoStr = getPastMonthsYMD(3);
 
@@ -1560,10 +1553,15 @@ export default function EmployeeExpensesPage() {
         });
 
         if (res && res.expense_id) {
-          const d = new Date(res.expense_date);
-          const formattedDate = !isNaN(d.getTime())
-            ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-            : res.expense_date;
+          const canonicalExpenseDate =
+            res.expense_date && extractCalendarYMD(res.expense_date)
+              ? res.expense_date
+              : editExpense.expenseDate;
+          const formattedDate = formatCalendarYMD(
+            canonicalExpenseDate,
+            'dd MMM yyyy',
+            res.expense_date || editExpense.date,
+          );
           let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
           const st = (res.status || '').toLowerCase();
           if (st === 'approved') statusCapitalized = 'Approved';
@@ -1575,6 +1573,7 @@ export default function EmployeeExpensesPage() {
             description: res.description || editExpense.description,
             amount: typeof res.amount === 'string' ? parseFloat(res.amount) || 0 : (res.amount ?? editExpense.amount),
             date: formattedDate || editExpense.date,
+            expenseDate: canonicalExpenseDate,
             status: statusCapitalized || editExpense.status,
             subCategory: res.sub_category || editExpense.subCategory,
             costCenter: res.cost_center || editExpense.costCenter,

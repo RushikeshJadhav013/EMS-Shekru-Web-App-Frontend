@@ -4,6 +4,7 @@ import { DayPicker } from "react-day-picker";
 import { format, addMonths, subMonths } from "date-fns";
 import { cn } from "@/lib/utils";
 import { buttonVariants } from "@/components/ui/button";
+import { getISTTodayAsLocalPickerDate } from "@/utils/istCalendar";
 
 export type HolidayCalendarProps = Omit<
   React.ComponentProps<typeof DayPicker>,
@@ -25,9 +26,9 @@ export function HolidayCalendar({
 }: HolidayCalendarProps) {
   const getInitialMonth = () => {
     if (Array.isArray(date)) {
-      return date.length > 0 ? date[0] : new Date();
+      return date.length > 0 ? date[0] : getISTTodayAsLocalPickerDate();
     }
-    return date || new Date();
+    return date || getISTTodayAsLocalPickerDate();
   };
   const [month, setMonth] = React.useState<Date>(getInitialMonth());
 
@@ -50,7 +51,7 @@ export function HolidayCalendar({
   };
 
   const handleToday = () => {
-    const today = new Date();
+    const today = getISTTodayAsLocalPickerDate();
     setMonth(today);
     onDateChange?.(mode === "multiple" ? [today] : today);
   };

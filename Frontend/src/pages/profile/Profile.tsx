@@ -45,24 +45,27 @@ import {
   RotateCcw,
   Save,
 } from 'lucide-react';
-import { formatDateIST } from '@/utils/timezone';
 import { getActiveCompanySlug, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatYMDParts,
+  isValidCalendarYMD,
+} from '@/utils/istCalendar';
 
 const ABOUT_ME_MAX_LENGTH = 1000;
 
 const toInputDate = (raw?: string | null): string => {
   if (!raw) return '';
   const trimmed = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
   const ddmmyyyy = trimmed.match(/^(\d{2})-(\d{2})-(\d{4})$/);
   if (ddmmyyyy) {
-    return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+    const day = Number(ddmmyyyy[1]);
+    const month = Number(ddmmyyyy[2]);
+    const year = Number(ddmmyyyy[3]);
+    return isValidCalendarYMD(year, month, day) ? formatYMDParts(year, month, day) : '';
   }
-  const parsed = new Date(trimmed);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
-  }
-  return '';
+  return extractCalendarYMD(trimmed) || '';
 };
 
 const getAboutMeStorageKey = (userId?: string | number | null): string => {
@@ -398,7 +401,7 @@ const Profile: React.FC = () => {
                   </span>
                   <span className="flex items-center gap-1.5">
                     <Calendar className="h-4 w-4 shrink-0" />
-                    Joined {formatDateIST(editedUser.joiningDate || user.joiningDate, 'MMM dd, yyyy')}
+                    Joined {formatCalendarYMD(editedUser.joiningDate || user.joiningDate, 'MMM dd, yyyy', '-')}
                   </span>
                 </div>
               </div>

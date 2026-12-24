@@ -6,6 +6,7 @@ import * as z from 'zod';
 import { apiService, Employee } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
 import { useAuth } from '@/contexts/AuthContext';
+import { getTodayISTYMD } from '@/utils/istCalendar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -57,7 +58,7 @@ const AddIncrement = () => {
             incrementAmount: 0,
             incrementPercentage: 0,
             newCtc: 0,
-            effectiveDate: new Date().toISOString().split('T')[0],
+            effectiveDate: getTodayISTYMD(),
             reason: '',
         }
     });

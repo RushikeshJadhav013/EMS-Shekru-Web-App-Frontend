@@ -145,7 +145,7 @@ export function normalizeCallHistoryResponse(
           : 'outgoing';
 
     const startedAt =
-      readString(item, ['started_at', 'created_at', 'ended_at', 'startedAt']) || '';
+      readString(item, ['started_at', 'created_at', 'missed_at', 'accepted_at', 'ended_at', 'startedAt']) || '';
     const endedAt = readString(item, ['ended_at', 'endedAt']);
     const durationSeconds = Math.max(
       0,

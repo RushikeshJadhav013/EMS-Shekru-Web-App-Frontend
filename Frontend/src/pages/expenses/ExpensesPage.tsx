@@ -83,7 +83,13 @@ import {
   getExpenseDateYMD,
   getTodayYMD,
   getPastMonthsYMD,
+  isExpenseInCurrentISTMonth,
 } from '@/constants/expenseConstants';
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  getISTWeekStartYMD,
+} from '@/utils/istCalendar';
 
 export type { ExpenseCategory, ExpenseItem };
 export {
@@ -117,45 +123,10 @@ const isHiddenPlaceholderExpense = (item: ExpenseItem): boolean => {
 };
 
 /**
- * Normalizes an expense date candidate string into YYYY-MM-DD
- * Handles ISO strings (2026-11-28), formatted text (28 Nov 2026, 01 Sep 2026), and ISO timestamps.
- * Eliminates timezone shifts.
+ * Normalizes an expense date candidate string into YYYY-MM-DD in Asia/Kolkata.
  */
 export const normalizeToYMD = (rawDate: string | undefined | null): string | null => {
-  if (!rawDate || typeof rawDate !== 'string') return null;
-  const trimmed = rawDate.trim();
-  if (!trimmed) return null;
-
-  // Check for YYYY-MM-DD (or starting with YYYY-MM-DD)
-  const isoMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-  }
-
-  // Check for "DD Mon YYYY" (e.g. "28 Nov 2026", "1 Sep 2026", "01 Sep 2026")
-  const textMatch = trimmed.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})/);
-  if (textMatch) {
-    const day = textMatch[1].padStart(2, '0');
-    const monthStr = textMatch[2].substring(0, 3).toLowerCase();
-    const year = textMatch[3];
-    const monthMap: Record<string, string> = {
-      jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
-      jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
-    };
-    const month = monthMap[monthStr];
-    if (month) return `${year}-${month}-${day}`;
-  }
-
-  // General Date parsing fallback
-  const parsed = new Date(trimmed);
-  if (!isNaN(parsed.getTime())) {
-    const y = parsed.getFullYear();
-    const m = String(parsed.getMonth() + 1).padStart(2, '0');
-    const d = String(parsed.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-
-  return null;
+  return extractCalendarYMD(rawDate);
 };
 
 import {
@@ -516,10 +487,7 @@ export default function ExpensesPage() {
               const numericExpenseId = Number(e.expense_id ?? (e as any).id);
               if (!Number.isFinite(numericExpenseId) || numericExpenseId <= 0) return null;
 
-              const d = new Date(e.expense_date);
-              const formattedDate = !isNaN(d.getTime())
-                ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-                : e.expense_date;
+              const formattedDate = formatCalendarYMD(e.expense_date, 'dd MMM yyyy', e.expense_date);
               let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
               const st = (e.status || '').toLowerCase();
               if (st === 'approved') statusCapitalized = 'Approved';
@@ -844,9 +812,7 @@ export default function ExpensesPage() {
   const filteredHistoryExpenses = useMemo(() => {
     const seenKeys = new Set<string>();
     const todayStr = getTodayYMD();
-    const now = new Date();
-    const weekStartDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - now.getDay());
-    const weekStartStr = `${weekStartDate.getFullYear()}-${String(weekStartDate.getMonth() + 1).padStart(2, '0')}-${String(weekStartDate.getDate()).padStart(2, '0')}`;
+    const weekStartStr = getISTWeekStartYMD();
     const monthStartStr = `${todayStr.slice(0, 7)}-01`;
     const threeMonthsAgoStr = getPastMonthsYMD(3);
 
@@ -1039,10 +1005,7 @@ export default function ExpensesPage() {
           .getExpenseById(numId)
           .then(async (detailed) => {
             if (detailed && detailed.expense_id) {
-              const d = new Date(detailed.expense_date);
-              const formattedDate = !isNaN(d.getTime())
-                ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-                : detailed.expense_date;
+              const formattedDate = formatCalendarYMD(detailed.expense_date, 'dd MMM yyyy', detailed.expense_date);
               const st = (detailed.status || '').toLowerCase();
               const statusCapitalized: 'Approved' | 'Pending' | 'Rejected' =
                 st === 'approved' ? 'Approved' : st === 'rejected' ? 'Rejected' : 'Pending';
@@ -1120,10 +1083,7 @@ export default function ExpensesPage() {
       setIsLoadingDetails(true);
       const detailed = await expensesService.getExpenseById(expense.id);
       if (detailed && detailed.expense_id) {
-        const d = new Date(detailed.expense_date);
-        const formattedDate = !isNaN(d.getTime())
-          ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-          : detailed.expense_date;
+        const formattedDate = formatCalendarYMD(detailed.expense_date, 'dd MMM yyyy', detailed.expense_date);
         let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
         const st = (detailed.status || '').toLowerCase();
         if (st === 'approved') statusCapitalized = 'Approved';
@@ -1391,7 +1351,7 @@ export default function ExpensesPage() {
     ? totalDashboardAmount
     : expenses.reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const thisMonthAmount = expenses
-    .filter((item) => item.date && item.date.includes('Sep 2026'))
+    .filter((item) => isExpenseInCurrentISTMonth(item))
     .reduce((acc, curr) => acc + (curr.amount || 0), 0);
   const pendingExpensesAmount = expenses
     .filter((item) => item.status === 'Pending')
@@ -1641,10 +1601,15 @@ export default function ExpensesPage() {
         });
 
         if (res && res.expense_id) {
-          const d = new Date(res.expense_date);
-          const formattedDate = !isNaN(d.getTime())
-            ? d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-            : res.expense_date;
+          const canonicalExpenseDate =
+            res.expense_date && extractCalendarYMD(res.expense_date)
+              ? res.expense_date
+              : editExpense.expenseDate;
+          const formattedDate = formatCalendarYMD(
+            canonicalExpenseDate,
+            'dd MMM yyyy',
+            res.expense_date || editExpense.date,
+          );
           let statusCapitalized: 'Approved' | 'Pending' | 'Rejected' = 'Pending';
           const st = (res.status || '').toLowerCase();
           if (st === 'approved') statusCapitalized = 'Approved';
@@ -1656,6 +1621,7 @@ export default function ExpensesPage() {
             description: res.description || editExpense.description,
             amount: typeof res.amount === 'string' ? parseFloat(res.amount) || 0 : (res.amount ?? editExpense.amount),
             date: formattedDate || editExpense.date,
+            expenseDate: canonicalExpenseDate,
             status: statusCapitalized || editExpense.status,
             subCategory: res.sub_category || editExpense.subCategory,
             costCenter: res.cost_center || editExpense.costCenter,

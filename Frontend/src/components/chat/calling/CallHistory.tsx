@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { useCall } from '@/contexts/CallContext';
 import { useChat } from '@/contexts/ChatContext';
 import { formatCallDuration } from '@/hooks/calling/useCallTimer';
-import { formatChatTimestampIST, parseToIST } from '@/utils/timezone';
+import { formatISTChatSummaryTimestamp } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import type { CallHistoryEntry } from '@/types/calling';
 
@@ -175,10 +175,7 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
                       {entry.chatName}
                     </p>
                     <span className="text-[10px] text-slate-400 shrink-0">
-                      {(() => {
-                        const parsed = entry.startedAt ? parseToIST(entry.startedAt) : null;
-                        return parsed ? formatChatTimestampIST(parsed) : '—';
-                      })()}
+                      {formatISTChatSummaryTimestamp(entry.startedAt, { fallback: '—' })}
                     </span>
                   </div>
 

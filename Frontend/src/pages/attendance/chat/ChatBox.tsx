@@ -38,7 +38,7 @@ import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { formatDateIST } from '@/utils/timezone';
+import { formatInstantInIST, getISTDateGroupLabel } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 
 import MessageBubble, { ImageLightbox } from '@/components/chat/MessageBubble';
@@ -814,36 +814,44 @@ const ChatBox: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-2.5 pb-2 w-full min-w-0">
-            {enrichedMessages.map((message, index) => {
-              const showDateSeparator = index === 0 || formatDateIST(message.timestamp, 'yyyy-MM-dd') !== formatDateIST(enrichedMessages[index - 1].timestamp, 'yyyy-MM-dd');
-              return (
-                <div
-                  key={message.id}
-                  id={`msg-${message.id}`}
-                  className="animate-in slide-in-from-bottom-2 fade-in duration-200 rounded-xl"
-                >
-                  {showDateSeparator && (
-                    <div className="flex justify-center my-3.5 sticky top-2 z-20 pointer-events-none">
-                      <span className="px-3 py-1 rounded-lg text-[11px] font-semibold tracking-wide shadow-sm border bg-white/95 dark:bg-[#182229]/95 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/60 pointer-events-auto">
-                        {formatDateIST(message.timestamp, 'MMMM d, yyyy')}
-                      </span>
-                    </div>
-                  )}
-                  <MessageBubble
-                    message={message}
-                    isOwn={message.senderId?.toString() === user?.id?.toString()}
-                    onReply={() => setReplyingTo(message.id)}
-                    onEdit={() => handleEditClick(message)}
-                    onDelete={() => handleDeleteClick(message)}
-                    onImageClick={(url, name) => {
-                      setLightboxUrl(url);
-                      setLightboxName(name);
-                    }}
-                    replyMessage={message.replyTo ? enrichedMessages.find(m => m.id === message.replyTo) : undefined}
-                  />
-                </div>
-              );
-            })}
+            {(() => {
+              let lastRenderedYmd = '';
+              return enrichedMessages.map((message) => {
+                const msgYmd = formatInstantInIST(message.timestamp, 'yyyy-MM-dd', '');
+                const dateLabel = msgYmd ? getISTDateGroupLabel(message.timestamp) : null;
+                const showDateSeparator = Boolean(msgYmd && dateLabel && msgYmd !== lastRenderedYmd);
+                if (msgYmd) {
+                  lastRenderedYmd = msgYmd;
+                }
+                return (
+                  <div
+                    key={message.id}
+                    id={`msg-${message.id}`}
+                    className="animate-in slide-in-from-bottom-2 fade-in duration-200 rounded-xl"
+                  >
+                    {showDateSeparator && dateLabel && (
+                      <div className="flex justify-center my-3.5 sticky top-2 z-20 pointer-events-none">
+                        <span className="px-3 py-1 rounded-lg text-[11px] font-semibold tracking-wide shadow-sm border bg-white/95 dark:bg-[#182229]/95 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/60 pointer-events-auto">
+                          {dateLabel}
+                        </span>
+                      </div>
+                    )}
+                    <MessageBubble
+                      message={message}
+                      isOwn={message.senderId?.toString() === user?.id?.toString()}
+                      onReply={() => setReplyingTo(message.id)}
+                      onEdit={() => handleEditClick(message)}
+                      onDelete={() => handleDeleteClick(message)}
+                      onImageClick={(url, name) => {
+                        setLightboxUrl(url);
+                        setLightboxName(name);
+                      }}
+                      replyMessage={message.replyTo ? enrichedMessages.find(m => m.id === message.replyTo) : undefined}
+                    />
+                  </div>
+                );
+              });
+            })()}
             <div ref={messagesEndRef} />
           </div>
         )}

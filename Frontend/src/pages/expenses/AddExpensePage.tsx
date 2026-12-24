@@ -38,6 +38,11 @@ import {
   validateExpenseAmount,
   mapExpenseApiValidationError,
 } from '@/services/expensesService';
+import {
+  formatCalendarYMD,
+  getTodayISTYMD,
+  toISTStartOfDayISO,
+} from '@/utils/istCalendar';
 
 // Local storage key shared with Admin Expense management module
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
@@ -52,14 +57,8 @@ export default function AddExpensePage() {
   // Form toggle state: opens when user clicks "Add Expenses" button in the header
   const [isFormOpen, setIsFormOpen] = useState<boolean>(true);
 
-  // Form State
-  const localToday = (() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  })();
+  // Form State (Asia/Kolkata calendar date)
+  const localToday = getTodayISTYMD();
 
   const [expenseTitle, setExpenseTitle] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(localToday);
@@ -329,16 +328,13 @@ export default function AddExpensePage() {
 
     setIsSubmitting(true);
 
-    // Format display date
-    const dateObj = new Date(expenseDate);
-    const formattedDate = !isNaN(dateObj.getTime())
-      ? dateObj.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-      : expenseDate;
+    // Format display date and IST business timestamp consistently
+    const formattedDate = formatCalendarYMD(expenseDate, 'dd MMM yyyy', expenseDate);
 
     // Identified logged-in user
     const authenticatedName = user?.name || user?.email?.split('@')[0] || 'Staff Member';
     const authenticatedRole = user?.role ? user.role.toUpperCase() : 'EMPLOYEE';
-    const isoExpenseDate = !isNaN(dateObj.getTime()) ? dateObj.toISOString() : new Date().toISOString();
+    const isoExpenseDate = toISTStartOfDayISO(expenseDate);
 
     let createdApiRecord: any = null;
     let uploadedDocument: ExpenseDocumentResponse | null = null;

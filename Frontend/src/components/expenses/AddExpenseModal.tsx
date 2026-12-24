@@ -45,6 +45,12 @@ import {
   isForbiddenError,
   isExpenseOwnedByUser,
 } from '@/services/expensesService';
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  getTodayISTYMD,
+  toISTStartOfDayISO,
+} from '@/utils/istCalendar';
 
 interface AddExpenseModalProps {
   isOpen: boolean;
@@ -69,14 +75,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const supportingFileInputRef = useRef<HTMLInputElement>(null);
 
-  // Form State
-  const localToday = (() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  })();
+  // Form State (Asia/Kolkata calendar date)
+  const localToday = getTodayISTYMD();
 
   const [expenseTitle, setExpenseTitle] = useState<string>('');
   const [expenseDate, setExpenseDate] = useState<string>(localToday);
@@ -136,16 +136,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         setDescription(rawDesc || '');
       }
 
-      // 2. Date (format to YYYY-MM-DD for date input)
-      let parsedDate = '';
+      // 2. Date (format cleanly to YYYY-MM-DD in IST without UTC-midnight off-by-1 shifts)
       const sourceDate = editExpense.expenseDate || editExpense.expense_date || editExpense.date;
-      if (sourceDate) {
-        const d = new Date(sourceDate);
-        if (!isNaN(d.getTime())) {
-          parsedDate = d.toISOString().split('T')[0];
-        }
-      }
-      setExpenseDate(parsedDate || new Date().toISOString().split('T')[0]);
+      const parsedDate = extractCalendarYMD(sourceDate) || '';
+      setExpenseDate(parsedDate || getTodayISTYMD());
 
       // 3. Category & Sub-category
       const rawCat = editExpense.category || '';
@@ -170,14 +164,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       // 5. Vendor & Bill
       setVendorName(editExpense.vendorName || editExpense.client_name || '');
       setInvoiceNumber(editExpense.invoiceNumber || editExpense.invoice_number || '');
-      let parsedInvoiceDate = '';
       const invD = editExpense.invoiceDate || editExpense.invoice_date;
-      if (invD) {
-        const idObj = new Date(invD);
-        if (!isNaN(idObj.getTime())) {
-          parsedInvoiceDate = idObj.toISOString().split('T')[0];
-        }
-      }
+      const parsedInvoiceDate = extractCalendarYMD(invD) || '';
       setInvoiceDate(parsedInvoiceDate);
       setGstDetails(editExpense.gstNumber || editExpense.gst_number || editExpense.gstDetails || '');
       setBillAmount(
@@ -190,7 +178,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       const prefillReceiptName =
         prefillDocs[0]?.document_name ||
         (typeof editExpense.receiptName === 'string' &&
-        !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
+          !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
           ? editExpense.receiptName.trim()
           : '');
       setExistingDocuments(prefillDocs);
@@ -201,14 +189,8 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
       // 6. Payment details
       setPaymentMode(editExpense.paymentMethod || editExpense.payment_mode || 'Personal Card (Reimbursement)');
-      let parsedPaymentDate = '';
       const payD = editExpense.paymentDate || editExpense.payment_date;
-      if (payD) {
-        const pdObj = new Date(payD);
-        if (!isNaN(pdObj.getTime())) {
-          parsedPaymentDate = pdObj.toISOString().split('T')[0];
-        }
-      }
+      const parsedPaymentDate = extractCalendarYMD(payD) || '';
       setPaymentDate(parsedPaymentDate);
       setTransactionNumber(editExpense.transactionNumber || editExpense.transaction_reference || '');
       setFormErrors({});
@@ -605,14 +587,11 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
     setIsSubmitting(true);
 
-    const dateObj = new Date(expenseDate);
-    const formattedDate = !isNaN(dateObj.getTime())
-      ? dateObj.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-      : expenseDate;
+    const formattedDate = formatCalendarYMD(expenseDate, 'dd MMM yyyy', expenseDate);
 
     const authenticatedName = user?.name || user?.email?.split('@')[0] || 'Staff Member';
     const authenticatedRole = user?.role ? user.role.toUpperCase() : 'EMPLOYEE';
-    const isoExpenseDate = !isNaN(dateObj.getTime()) ? dateObj.toISOString() : new Date().toISOString();
+    const isoExpenseDate = toISTStartOfDayISO(expenseDate);
 
     // ----------------------------------------------------
     // EDIT / UPDATE EXISTING EXPENSE FLOW
@@ -802,12 +781,19 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         }
       }
 
-      // If backend returned the updated object, sync fields directly from API response
-      const apiUpdatedDate = updatedApiRecord?.expense_date
-        ? (!isNaN(new Date(updatedApiRecord.expense_date).getTime())
-          ? new Date(updatedApiRecord.expense_date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
-          : updatedApiRecord.expense_date)
-        : formattedDate;
+      // Prefer verified API response expense_date when valid; for Admin amount-only edits, never overwrite existing date
+      const resolvedUpdatedExpenseDate =
+        updatedApiRecord?.expense_date && extractCalendarYMD(updatedApiRecord.expense_date)
+          ? updatedApiRecord.expense_date
+          : isEditingAsAdmin
+            ? editExpense.expenseDate || editExpense.expense_date || isoExpenseDate
+            : isoExpenseDate;
+
+      const apiUpdatedDate = formatCalendarYMD(
+        resolvedUpdatedExpenseDate,
+        'dd MMM yyyy',
+        formattedDate,
+      );
 
       const prefilledDocsToPreserve = !existingDocCleared
         ? filterValidExpenseDocuments(editExpense.documents, invNum)
@@ -816,10 +802,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         verifiedExistingDocs.length > 0 ? verifiedExistingDocs : prefilledDocsToPreserve;
       const preservedReceiptName = !existingDocCleared
         ? (billFileName && !isDummyExpenseDocumentName(billFileName, invNum)
-            ? billFileName
-            : editExpense.receiptName && !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
-              ? editExpense.receiptName
-              : undefined)
+          ? billFileName
+          : editExpense.receiptName && !isDummyExpenseDocumentName(editExpense.receiptName, invNum)
+            ? editExpense.receiptName
+            : undefined)
         : undefined;
 
       const finalEditDocs = uploadedEditDoc ? [uploadedEditDoc] : preservedDocs;
@@ -850,7 +836,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
         receiptName: resolvedEditReceiptName,
         documents: finalEditDocs.length > 0 ? finalEditDocs : undefined,
         supportingFiles,
-        expenseDate: updatedApiRecord?.expense_date || isoExpenseDate,
+        expenseDate: resolvedUpdatedExpenseDate,
       };
 
       // Update shared localStorage
@@ -999,12 +985,23 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       return;
     }
 
+    const resolvedCreatedExpenseDate =
+      createdApiRecord?.expense_date && extractCalendarYMD(createdApiRecord.expense_date)
+        ? createdApiRecord.expense_date
+        : isoExpenseDate;
+    const resolvedCreatedDateLabel = formatCalendarYMD(
+      resolvedCreatedExpenseDate,
+      'dd MMM yyyy',
+      formattedDate,
+    );
+
     const newExpenseRecord = {
       id: Number(createdApiRecord.expense_id),
       expense_id: Number(createdApiRecord.expense_id),
       companySlug: localStorage.getItem('company_slug') || undefined,
       title: expenseTitle.trim(),
-      date: formattedDate,
+      date: resolvedCreatedDateLabel,
+      expenseDate: resolvedCreatedExpenseDate,
       employee: authenticatedName,
       role: authenticatedRole,
       category: selectedCategory,
@@ -1386,10 +1383,10 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
 
                   <div
                     className={`border border-dashed rounded-[16px] p-4 text-center transition-colors ${formErrors.billFile
-                        ? 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
-                        : isEditingAsAdmin
-                          ? 'border-black dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
-                          : 'border-black dark:border-slate-700 bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
+                      ? 'border-rose-500 bg-rose-50/20 dark:bg-rose-950/10'
+                      : isEditingAsAdmin
+                        ? 'border-black dark:border-slate-700 bg-slate-100 dark:bg-slate-800/50 cursor-not-allowed opacity-90'
+                        : 'border-black dark:border-slate-700 bg-slate-50 dark:bg-slate-800/30 hover:bg-slate-100'
                       }`}
                   >
                     <input

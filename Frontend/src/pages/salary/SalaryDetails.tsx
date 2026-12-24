@@ -6,9 +6,14 @@ import * as z from 'zod';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiService } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
-import { nowIST } from '@/utils/timezone';
 import { SalarySlipPdfPreviewModal } from '@/components/salary/SalarySlipPdfPreviewModal';
 import type { SalarySlipPreviewTarget } from '@/utils/salarySlipPreview';
+import {
+    extractCalendarYMD,
+    formatCalendarYMD,
+    getISTYearMonthDay,
+    getTodayISTYMD,
+} from '@/utils/istCalendar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -180,7 +185,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const canEdit = userRole === 'admin' || (userRole === 'hr' && !isSelf);
 
     const [showSensitive, setShowSensitive] = useState(false);
-    const [selectedYear, setSelectedYear] = useState(() => nowIST().getFullYear());
+    const [selectedYear, setSelectedYear] = useState(() => getISTYearMonthDay().year);
     const [selectedMonth, setSelectedMonth] = useState<string>("all");
     const [isAnnexureSending, setIsAnnexureSending] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
@@ -295,7 +300,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             newCtc: 0,
             variablePayType: 'none',
             variablePayValue: 0,
-            effectiveDate: new Date().toISOString().split('T')[0],
+            effectiveDate: getTodayISTYMD(),
             reason: '',
         }
     });
@@ -309,7 +314,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 newCtc: salaryData.annualCtc || 0,
                 variablePayType: salaryData.variablePayType || 'none',
                 variablePayValue: salaryData.variablePayValue || 0,
-                effectiveDate: new Date().toISOString().split('T')[0],
+                effectiveDate: getTodayISTYMD(),
                 reason: '',
             });
         }
@@ -1936,8 +1941,6 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                             {sortedIncrements
                                                 .slice((growthPage - 1) * growthPerPage, growthPage * growthPerPage)
                                                 .map((inc, index) => {
-                                                    const effectiveDate = new Date(inc.effective_date);
-                                                    const createdDate = new Date(inc.created_at);
                                                     const isLatest = index === 0 && growthPage === 1;
 
                                                     return (
@@ -1962,7 +1965,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                     <div className="min-w-0 flex-1">
                                                                         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                                                                             <h4 className={`font-bold text-sm ${isLatest ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-300'}`}>
-                                                                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Revision: {effectiveDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}</span>
+                                                                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Revision: {formatCalendarYMD(inc.effective_date, 'MMM yyyy', '-')}</span>
                                                                             </h4>
                                                                             <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full shrink-0 transition-all`} style={{ backgroundColor: "#FFFFFF", color: "#10B981", fontSize: "12px", border: "1px solid #10B981" }}>
                                                                                 <TrendingUp className="h-3 w-3" />
@@ -1978,7 +1981,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                             >
                                                                                 {inc.reason}
                                                                             </Badge>
-                                                                            <span className="shrink-0 text-slate-700 dark:text-slate-300" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>• Issued on {createdDate.toLocaleDateString()}</span>
+                                                                            <span className="shrink-0 text-slate-700 dark:text-slate-300" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>• Issued on {formatCalendarYMD(inc.created_at, 'dd MMM yyyy', '-')}</span>
                                                                         </div>
                                                                     </div>
                                                                 </div>
@@ -2096,8 +2099,6 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                             increments
                                                 .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                                                 .map((inc, idx) => {
-                                                    const effectiveDate = new Date(inc.effective_date);
-                                                    const createdDate = new Date(inc.created_at);
                                                     const isTop = idx === 0;
 
                                                     return (
@@ -2106,7 +2107,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                 <div className="flex items-center gap-4">
                                                                     <div className={`h-2.5 w-2.5 rounded-full ${isTop ? 'bg-indigo-600 animate-pulse ring-4 ring-indigo-600/10' : 'bg-slate-300 dark:bg-slate-700'}`} />
                                                                     <div>
-                                                                        <div className="leading-none mb-1.5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{effectiveDate.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                                                                        <div className="leading-none mb-1.5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{formatCalendarYMD(inc.effective_date, 'd MMM yyyy', '-')}</div>
                                                                         <div className="uppercase tracking-tighter" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>Effective From</div>
                                                                     </div>
                                                                 </div>
@@ -2560,7 +2561,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     <div className="flex items-center justify-between gap-3 py-1.5 min-w-0">
                                         <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Effective From</span>
                                         <span className="text-sm font-black text-slate-800 dark:text-white truncate">
-                                            {new Date(selectedIncrementDetail.effective_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}
+                                            {formatCalendarYMD(selectedIncrementDetail.effective_date, 'd MMMM yyyy', '-')}
                                         </span>
                                     </div>
                                 </div>
@@ -2644,7 +2645,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 Joining date (YYYY-MM-DD). Must be same or later than letter date.
                             </p>
                             {offerLetterForm.letter_date && offerLetterForm.joining_date &&
-                                new Date(offerLetterForm.joining_date) < new Date(offerLetterForm.letter_date) && (
+                                (extractCalendarYMD(offerLetterForm.joining_date) || '') < (extractCalendarYMD(offerLetterForm.letter_date) || '') && (
                                     <p className="text-xs text-red-500 flex items-center gap-1">
                                         <AlertCircle className="h-3 w-3" />
                                         Joining date must be same or later than letter date.

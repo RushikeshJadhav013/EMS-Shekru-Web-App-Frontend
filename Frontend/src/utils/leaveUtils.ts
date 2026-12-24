@@ -1,13 +1,28 @@
-import { format } from 'date-fns';
 import { LeaveBalance } from '@/contexts/LeaveBalanceContext';
-import { todayIST } from '@/utils/timezone';
+import {
+  formatLocalPickerDateToYMD,
+  getInclusiveCalendarDays,
+  getTodayISTYMD,
+} from '@/utils/istCalendar';
 
 export interface LeaveTimingValidationOptions {
   /** Assigned login/office start time in HH:MM (or HH:MM:SS) IST format */
   officeStartTime?: string | null;
   /** Optional override for current instant (for testing) */
   now?: Date;
+  /** Half-day session identifier (e.g., before_lunch / after_lunch) or unpaid subtype */
+  leaveSession?: string | null;
 }
+
+export const isSupportedUnpaidHalfDaySession = (session?: string | null): boolean => {
+  const normalized = (session || '').trim().toLowerCase();
+  return (
+    normalized === 'before_lunch' ||
+    normalized === 'after_lunch' ||
+    normalized === 'half_day_before_lunch' ||
+    normalized === 'half_day_after_lunch'
+  );
+};
 
 export const parseTimeToHoursMinutes = (
   timeStr?: string | null
@@ -30,7 +45,7 @@ export const formatTimeHHMM12h = (timeStr?: string | null): string => {
 };
 
 const buildISTDateTime = (date: Date, hours: number, minutes: number): Date => {
-  const dateStr = format(date, 'yyyy-MM-dd');
+  const dateStr = formatLocalPickerDateToYMD(date);
   const hh = String(hours).padStart(2, '0');
   const mm = String(minutes).padStart(2, '0');
   return new Date(`${dateStr}T${hh}:${mm}:00+05:30`);
@@ -81,8 +96,8 @@ export const getLeaveTimingNotice = (
       };
     }
 
-    const startDateStr = format(startDate, 'yyyy-MM-dd');
-    if (startDateStr < todayIST()) {
+    const startDateStr = formatLocalPickerDateToYMD(startDate);
+    if (startDateStr < getTodayISTYMD()) {
       return {
         valid: false,
         error: 'Sick Leave cannot be applied for a past date.',
@@ -122,10 +137,18 @@ export const getLeaveTimingNotice = (
 };
 
 /**
- * Calculate the number of leave days between two dates (inclusive)
+ * Returns the backend per-day duration unit (`1` for full day, single or multi-day).
+ * Unpaid half-day requests explicitly override to `0.5` at submission time.
  */
-export const calculateLeaveDays = (startDate: Date, endDate: Date): number => {
+export const calculateLeaveDays = (_startDate: Date, _endDate: Date): number => {
   return 1;
+};
+
+/**
+ * Computes inclusive Gregorian calendar days between two dates for UI display.
+ */
+export const calculateInclusiveLeaveDays = (startDate: Date, endDate: Date): number => {
+  return getInclusiveCalendarDays(startDate, endDate);
 };
 
 /**
@@ -206,6 +229,57 @@ export const getDisabledReason = (
 };
 
 /**
+ * Adjusts balance exclusively when editing an existing *approved* paid leave that
+ * was already deducted from the corresponding balance bucket. Pending, rejected,
+ * cancelled, and unpaid leaves never restore days.
+ */
+export const adjustLeaveBalanceForEdit = (
+  leaveBalance: LeaveBalance,
+  originalLeave: {
+    type: string;
+    status?: string | null;
+    startDate: Date;
+    endDate: Date;
+  },
+): LeaveBalance => {
+  const originalType = (originalLeave.type || '').trim().toLowerCase();
+  const originalStatus = (originalLeave.status || '').trim().toLowerCase();
+
+  if (originalStatus !== 'approved' || originalType === 'unpaid') {
+    return leaveBalance;
+  }
+
+  const originalDays = calculateInclusiveLeaveDays(
+    originalLeave.startDate,
+    originalLeave.endDate,
+  );
+
+  const restoreBucket = (
+    bucket: { allocated: number; used: number; remaining: number },
+    days: number,
+  ) => {
+    const nextRemaining = bucket.remaining + days;
+    return {
+      ...bucket,
+      remaining: bucket.allocated > 0 ? Math.min(bucket.allocated, nextRemaining) : nextRemaining,
+    };
+  };
+
+  const adjusted: LeaveBalance = {
+    ...leaveBalance,
+    annual: restoreBucket(leaveBalance.annual, originalDays),
+  };
+
+  if (originalType === 'sick') {
+    adjusted.sick = restoreBucket(leaveBalance.sick, originalDays);
+  } else if (originalType === 'casual') {
+    adjusted.casual = restoreBucket(leaveBalance.casual, originalDays);
+  }
+
+  return adjusted;
+};
+
+/**
  * Validate if a leave request can be made
  */
 export const validateLeaveRequest = (
@@ -223,11 +297,7 @@ export const validateLeaveRequest = (
     return { valid: false, error: 'Duration is required' };
   }
 
-  const normalizedStart = new Date(startDate);
-  normalizedStart.setHours(0, 0, 0, 0);
-  const normalizedEnd = new Date(endDate);
-  normalizedEnd.setHours(0, 0, 0, 0);
-  if (normalizedEnd < normalizedStart) {
+  if (formatLocalPickerDateToYMD(endDate) < formatLocalPickerDateToYMD(startDate)) {
     return { valid: false, error: 'End date cannot be earlier than start date' };
   }
 
@@ -239,8 +309,27 @@ export const validateLeaveRequest = (
     return { valid: false, error: 'Leave reason cannot exceed 200 characters' };
   }
 
+  const normalizedType = leaveType.trim().toLowerCase();
+  const requestedDays = calculateInclusiveLeaveDays(startDate, endDate);
+
+  // Half-day protection: strictly single-day unpaid leave only (never auto-downgrade)
+  if (isSupportedUnpaidHalfDaySession(options?.leaveSession)) {
+    if (normalizedType !== 'unpaid') {
+      return {
+        valid: false,
+        error: 'Half-day leave is only supported for Unpaid Leave.',
+      };
+    }
+    if (requestedDays > 1) {
+      return {
+        valid: false,
+        error: 'Half-day leave is only allowed for a single day. Please select the same start and end date.',
+      };
+    }
+  }
+
   // Unpaid leave can be applied at any time without advance-notice or balance restrictions
-  if (leaveType === 'unpaid') {
+  if (normalizedType === 'unpaid') {
     return { valid: true };
   }
 
@@ -250,7 +339,7 @@ export const validateLeaveRequest = (
     return { valid: false, error: timingCheck.error };
   }
 
-  if (leaveType === 'sick') {
+  if (normalizedType === 'sick') {
     return { valid: true };
   }
 
@@ -259,22 +348,21 @@ export const validateLeaveRequest = (
     return { valid: false, error: 'Leave reason must be at least 10 characters long' };
   }
 
-  const leaveDays = calculateLeaveDays(startDate, endDate);
-
-  // Check balance for specific leave types
-  if (leaveType === 'casual') {
-    if (leaveDays > leaveBalance.casual.remaining) {
+  // Check actual multi-day requested span against remaining balance (without changing per-day API unit)
+  if (normalizedType === 'casual') {
+    const casualRemaining = leaveBalance?.casual?.remaining;
+    if (typeof casualRemaining === 'number' && Number.isFinite(casualRemaining) && requestedDays > casualRemaining) {
       return {
         valid: false,
-        error: `You need ${leaveDays} days but only have ${leaveBalance.casual.remaining} days remaining in your Casual Leave balance.`,
+        error: `You need ${requestedDays} days but only have ${casualRemaining} days remaining in your Casual Leave balance.`,
       };
     }
-  } else if (!['unpaid', 'sick'].includes(leaveType)) {
-    // For other types like Annual (if applicable) or fallbacks, check annual balance
-    if (leaveDays > leaveBalance.annual.remaining) {
+  } else if (!['unpaid', 'sick'].includes(normalizedType)) {
+    const annualRemaining = leaveBalance?.annual?.remaining;
+    if (typeof annualRemaining === 'number' && Number.isFinite(annualRemaining) && requestedDays > annualRemaining) {
       return {
         valid: false,
-        error: `You need ${leaveDays} days but only have ${leaveBalance.annual.remaining} days remaining in your Total Annual Leave balance.`,
+        error: `You need ${requestedDays} days but only have ${annualRemaining} days remaining in your Total Annual Leave balance.`,
       };
     }
   }

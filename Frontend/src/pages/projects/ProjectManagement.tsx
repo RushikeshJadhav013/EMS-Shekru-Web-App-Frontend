@@ -63,7 +63,10 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService, API_BASE_URL } from "@/lib/api";
-import { formatDateIST } from "@/utils/timezone";
+import {
+  classifyTaskDueDateIST,
+  formatCalendarYMD,
+} from "@/utils/istCalendar";
 
 const TASK_STATUSES = [
   "Pending",
@@ -562,14 +565,7 @@ const normalizeRole = (role: string | null | undefined): string => {
 };
 
 function formatSafeDate(date?: string | null, pattern = "MMM dd, yyyy"): string {
-  if (!date) return "—";
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return "—";
-  try {
-    return formatDateIST(parsed, pattern);
-  } catch {
-    return "—";
-  }
+  return formatCalendarYMD(date, pattern, "—");
 }
 
 function normalizeProjectTask(
@@ -580,13 +576,13 @@ function normalizeProjectTask(
   const normStatus = normalizeStatus(t.status || "Pending");
   let effectiveStatus = t.status || "Pending";
 
-  if (normStatus !== "Completed" && normStatus !== "Cancelled" && t.due_date) {
-    const due = new Date(t.due_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (!Number.isNaN(due.getTime()) && due < today) {
-      effectiveStatus = "Overdue";
-    }
+  if (
+    normStatus !== "Completed" &&
+    normStatus !== "Cancelled" &&
+    t.due_date &&
+    classifyTaskDueDateIST(t.due_date, normStatus) === "overdue"
+  ) {
+    effectiveStatus = "Overdue";
   }
 
   const assigneeId = t.assigned_to ?? t.user_id;
@@ -666,16 +662,13 @@ function TaskRow({
   const { user } = useAuth();
   const id = task.task_id ?? task.id ?? 0;
 
-  // Detect overdue automatically
+  // Detect overdue strictly against Asia/Kolkata calendar date
   const isOverdue = useMemo(() => {
     const status = normalizeStatus(task.status);
     if (status === "Completed" || status === "Cancelled")
       return false;
-    if (!task.due_date) return false;
-    const due = new Date(task.due_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return due < today;
+    if (status === "Overdue") return true;
+    return classifyTaskDueDateIST(task.due_date, status) === "overdue";
   }, [task.due_date, task.status]);
 
   const effectiveStatus = isOverdue
@@ -958,13 +951,9 @@ function ProjectCard({
                 >
                   <span className="flex items-center gap-1">
                     <CalendarDays className="h-3 w-3 shrink-0" />
-                    {project.start_date
-                      ? formatDateIST(project.start_date, "MMM dd, yyyy")
-                      : "—"}
+                    {formatSafeDate(project.start_date, "MMM dd, yyyy")}
                     {" → "}
-                    {project.end_date
-                      ? formatDateIST(project.end_date, "MMM dd, yyyy")
-                      : "—"}
+                    {formatSafeDate(project.end_date, "MMM dd, yyyy")}
                   </span>
                 </div>
               )}
@@ -2163,18 +2152,14 @@ export default function ProjectManagement() {
 
       const taskObj: any = project.tasks?.find(t => (t.task_id === taskId || t.id === taskId));
 
-      // ── LOCK OVERDUE STATUS ──
-      // If task is currently overdue (by date or status), don't allow ANY change
+      // ── LOCK OVERDUE STATUS (Asia/Kolkata calendar date) ──
+      // If task is currently overdue (by status or IST calendar date), don't allow ANY change
       const isCurrentlyOverdue = (() => {
         if (!taskObj) return false;
         const s = (taskObj.status || "").toLowerCase();
         if (s === "overdue") return true;
         if (s === "completed" || s === "cancelled") return false;
-        if (!taskObj.due_date) return false;
-        const due = new Date(taskObj.due_date);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        return due < today;
+        return classifyTaskDueDateIST(taskObj.due_date, taskObj.status) === "overdue";
       })();
 
       if (isCurrentlyOverdue) {
@@ -2784,13 +2769,19 @@ export default function ProjectManagement() {
                   <span className="text-white/60 text-xs flex items-center gap-1">
                     <CalendarDays className="h-5 w-5" />
                     {selectedProject?.start_date
-                      ? new Date(
+                      ? formatCalendarYMD(
                         selectedProject.start_date,
-                      ).toLocaleDateString()
+                        "MMM dd, yyyy",
+                        "N/A",
+                      )
                       : "N/A"}{" "}
                     -{" "}
                     {selectedProject?.end_date
-                      ? new Date(selectedProject.end_date).toLocaleDateString()
+                      ? formatCalendarYMD(
+                        selectedProject.end_date,
+                        "MMM dd, yyyy",
+                        "N/A",
+                      )
                       : "N/A"}
                   </span>
                 </div>

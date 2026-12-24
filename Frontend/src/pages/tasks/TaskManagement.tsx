@@ -107,6 +107,16 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
+import {
+  addCalendarDaysYMD,
+  classifyTaskDueDateIST,
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatInstantInIST,
+  getISTDateGroupLabel,
+  getISTTodayAsLocalPickerDate,
+  getTodayISTYMD,
+} from "@/utils/istCalendar";
 import { apiService, TaskAttachmentOut, TaskCommentOut } from "@/lib/api";
 import { ExportTaskReportModal } from "@/components/tasks/ExportTaskReportModal";
 import {
@@ -443,22 +453,21 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
   const nowIso = new Date().toISOString();
   const createdAt = task.created_at ?? nowIso;
   const updatedAt = task.updated_at ?? createdAt;
-  const deadlineIso = task.due_date
-    ? new Date(task.due_date).toISOString()
-    : "";
+  const deadlineYmd = extractCalendarYMD(task.due_date) ?? "";
+  const startYmd = extractCalendarYMD(task.start_date) ?? createdAt;
   const priority =
     backendToFrontendPriority[task.priority ?? "Medium"] ?? "medium";
   const statusRaw = backendToFrontendStatus[task.status ?? "Pending"] ?? "todo";
 
-  // Automatically determine if task is overdue based on deadline
+  // Classify due date strictly against Asia/Kolkata calendar date (2026-12-23 stays Due Today until 23:59:59 IST)
   let status = statusRaw;
-  if (statusRaw !== "completed" && statusRaw !== "cancelled" && task.due_date) {
-    const deadlineDate = new Date(task.due_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (deadlineDate < today) {
-      status = "overdue";
-    }
+  if (
+    statusRaw !== "completed" &&
+    statusRaw !== "cancelled" &&
+    deadlineYmd &&
+    classifyTaskDueDateIST(deadlineYmd, statusRaw) === "overdue"
+  ) {
+    status = "overdue";
   }
 
   const assignedTo =
@@ -489,8 +498,8 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
     assignedBy,
     priority,
     status,
-    deadline: deadlineIso,
-    startDate: task.start_date ? new Date(task.start_date).toISOString() : createdAt,
+    deadline: deadlineYmd,
+    startDate: startYmd,
     completedDate: status === "completed" ? updatedAt : undefined,
     tags: [],
     progress: 0,
@@ -605,9 +614,7 @@ export const mergeTasksPreservingProject = (
 
 const formatDisplayDate = (date?: string | null) => {
   if (!date) return "No deadline";
-  const parsed = parseToIST(date);
-  if (!parsed) return "No deadline";
-  return formatDateIST(parsed, "MMM dd, yyyy");
+  return formatCalendarYMD(date, "MMM dd, yyyy", "No deadline");
 };
 
 const getStatusBadge = (status: BaseTask["status"] | string) => {
@@ -654,12 +661,7 @@ const getStatusBadge = (status: BaseTask["status"] | string) => {
 
 const formatDateForInput = (date?: string | null) => {
   if (!date) return "";
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return "";
-  const year = parsed.getFullYear();
-  const month = `${parsed.getMonth() + 1}`.padStart(2, "0");
-  const day = `${parsed.getDate()}`.padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return extractCalendarYMD(date) || "";
 };
 
 const formatRoleLabel = (role?: UserRole) => {
@@ -683,70 +685,35 @@ const formatRoleLabel = (role?: UserRole) => {
 const getCommentTimeDisplay = (createdAt?: string): string => {
   if (!createdAt) return "";
 
-  const commentDate = parseToIST(createdAt);
-  if (!commentDate) return "";
+  const commentYmd = formatInstantInIST(createdAt, "yyyy-MM-dd", "");
+  if (!commentYmd) return "";
 
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const commentDateOnly = new Date(
-    commentDate.getFullYear(),
-    commentDate.getMonth(),
-    commentDate.getDate(),
-  );
+  const todayYmd = getTodayISTYMD();
+  const yesterdayYmd = addCalendarDaysYMD(todayYmd, -1);
 
   // If today, show time only
-  if (commentDateOnly.getTime() === today.getTime()) {
-    return formatDateTimeIST(commentDate, "hh:mm a");
+  if (commentYmd === todayYmd) {
+    return formatInstantInIST(createdAt, "hh:mm a", "");
   }
 
   // If yesterday, show "Yesterday"
-  if (commentDateOnly.getTime() === yesterday.getTime()) {
+  if (yesterdayYmd && commentYmd === yesterdayYmd) {
     return "Yesterday";
   }
 
   // If within last 7 days, show day name
-  const daysDiff = Math.floor(
-    (today.getTime() - commentDateOnly.getTime()) / (1000 * 60 * 60 * 24),
-  );
-  if (daysDiff < 7) {
-    return formatDateTimeIST(commentDate, "EEEE");
+  const weekCutoffYmd = addCalendarDaysYMD(todayYmd, -6);
+  if (weekCutoffYmd && commentYmd > weekCutoffYmd && commentYmd <= todayYmd) {
+    return formatInstantInIST(createdAt, "EEEE", "");
   }
 
   // Otherwise show date
-  return formatDateTimeIST(commentDate, "MMM dd, yyyy");
+  return formatInstantInIST(createdAt, "MMM dd, yyyy", "");
 };
 
 // Get date separator for WhatsApp-style grouping
 const getDateSeparator = (createdAt?: string): string | null => {
-  if (!createdAt) return null;
-
-  const commentDate = parseToIST(createdAt);
-  if (!commentDate) return null;
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const commentDateOnly = new Date(
-    commentDate.getFullYear(),
-    commentDate.getMonth(),
-    commentDate.getDate(),
-  );
-
-  // If today
-  if (commentDateOnly.getTime() === today.getTime()) {
-    return "Today";
-  }
-
-  // If yesterday
-  if (commentDateOnly.getTime() === yesterday.getTime()) {
-    return "Yesterday";
-  }
-
-  // Otherwise show date
-  return formatDateTimeIST(commentDate, "MMM dd, yyyy");
+  return getISTDateGroupLabel(createdAt, { olderPattern: "MMM dd, yyyy" });
 };
 
 const TaskManagement: React.FC = () => {
@@ -1559,58 +1526,19 @@ const TaskManagement: React.FC = () => {
 
       const converted = data.map(mapBackendTaskToFrontend);
 
-      // Check and update overdue tasks
-      // Check and update overdue tasks
-      const tasksToUpdate: TaskWithPassMeta[] = [];
+      // Derive IST overdue presentation in-memory without mutating backend status on load.
       const updatedConverted = converted.map((task) => {
-        // If task is not completed/cancelled and deadline has passed, mark as overdue
-        // Fix: Compare dates only, allowing the entire deadline day to pass before marking as overdue
         if (
           task.status !== "completed" &&
           task.status !== "cancelled" &&
+          task.status !== "overdue" &&
           task.deadline &&
-          task.status !== "overdue"
+          classifyTaskDueDateIST(task.deadline, task.status) === "overdue"
         ) {
-          const deadlineDate = new Date(task.deadline);
-          const now = new Date();
-
-          // Reset check to midnight so we compare purely based on the calendar date
-          const dMidnight = new Date(
-            deadlineDate.getFullYear(),
-            deadlineDate.getMonth(),
-            deadlineDate.getDate(),
-          );
-          const nMidnight = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate(),
-          );
-
-          // Only overdue if today's date is strictly AFTER the deadline date
-          if (nMidnight > dMidnight) {
-            tasksToUpdate.push(task);
-            return { ...task, status: "overdue" as BaseTask["status"] };
-          }
+          return { ...task, status: "overdue" as BaseTask["status"] };
         }
         return task;
       });
-
-      // Update overdue tasks on the backend using the proper endpoints
-      for (const task of tasksToUpdate) {
-        try {
-          // Use formatted status for backend
-          const backendStatus = frontendToBackendStatus["overdue"];
-          await apiService.updateTaskStatus(task.id, backendStatus, {
-            title: task.title,
-            assigned_to: task.assignedTo[0]
-          });
-        } catch (error) {
-          console.error(
-            `Failed to update task ${task.id} to overdue status`,
-            error,
-          );
-        }
-      }
 
       // Sort tasks by status priority first, then by deadline within each status
 
@@ -4404,9 +4332,8 @@ const TaskManagement: React.FC = () => {
 
   const handleReassignClick = useCallback((task: TaskWithPassMeta) => {
     setReassignTask(task);
-    // Set default deadline and start date using local calendar date
-    const now = new Date();
-    const todayString = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    // Set default deadline and start date using IST calendar date
+    const todayString = getTodayISTYMD();
     const existingDeadline = formatDateForInput(task.deadline);
     const existingStartDate = formatDateForInput(task.startDate);
 
@@ -4434,8 +4361,8 @@ const TaskManagement: React.FC = () => {
       title: "",
       description: "",
       assignedTo: "",
-      startDate: new Date().toISOString().split("T")[0],
-      deadline: new Date().toISOString().split("T")[0], // Reset to today's date
+      startDate: getTodayISTYMD(),
+      deadline: getTodayISTYMD(),
       priority: "medium",
       projectId: "",
     });
@@ -4453,10 +4380,9 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
-    // Validate deadline is not in the past (local YYYY-MM-DD comparison)
+    // Validate deadline is not in the past (IST YYYY-MM-DD comparison)
     if (reassignForm.deadline) {
-      const now = new Date();
-      const todayString = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const todayString = getTodayISTYMD();
 
       if (reassignForm.deadline < todayString) {
         toast({
@@ -4635,12 +4561,8 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
-    // Validate deadline is not in the past
-    const selectedDate = new Date(editTaskForm.deadline);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0); // Reset time to start of day for comparison
-
-    if (selectedDate < today) {
+    // Validate deadline is not in the past (IST YYYY-MM-DD comparison)
+    if (extractCalendarYMD(editTaskForm.deadline) && (extractCalendarYMD(editTaskForm.deadline) as string) < getTodayISTYMD()) {
       toast({
         title: "Invalid deadline",
         description:
@@ -7489,7 +7411,7 @@ const TaskManagement: React.FC = () => {
                                                           <TableCell className="w-[11%] px-2 py-3 text-center">
                                                             <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
                                                               <Calendar className="h-3.5 w-3.5 shrink-0 text-black/40" />
-                                                              <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
+                                                              <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDisplayDate(task.deadline) : "No deadline"}</span>
                                                             </div>
                                                           </TableCell>
                                                           <TableCell className="w-[13%] px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
@@ -8076,7 +7998,7 @@ const TaskManagement: React.FC = () => {
                 <Input
                   id="edit-deadline"
                   type="date"
-                  min={new Date().toISOString().split("T")[0]}
+                  min={getTodayISTYMD()}
                   value={editTaskForm.deadline}
                   onChange={(e) =>
                     setEditTaskForm((prev) => ({
@@ -8385,7 +8307,7 @@ const TaskManagement: React.FC = () => {
                     id="reassign-deadline"
                     type="date"
                     value={reassignForm.deadline}
-                    min={reassignForm.startDate || new Date().toISOString().split("T")[0]}
+                    min={reassignForm.startDate || getTodayISTYMD()}
                     onChange={(e) =>
                       setReassignForm((prev) => ({
                         ...prev,
@@ -8567,10 +8489,7 @@ const TaskManagement: React.FC = () => {
                         </h4>
                         <p className="text-muted-foreground font-medium">
                           {selectedTask.startDate
-                            ? formatDateIST(
-                              parseToIST(selectedTask.startDate) || new Date(),
-                              "MMM dd, yyyy",
-                            )
+                            ? formatCalendarYMD(selectedTask.startDate, "MMM dd, yyyy", "N/A")
                             : "N/A"}
                         </p>
                       </div>
@@ -8592,10 +8511,7 @@ const TaskManagement: React.FC = () => {
                         </h4>
                         <p className="text-muted-foreground font-medium">
                           {selectedTask.createdAt
-                            ? formatDateIST(
-                              parseToIST(selectedTask.createdAt) || new Date(),
-                              "MMM dd, yyyy",
-                            )
+                            ? formatCalendarYMD(selectedTask.createdAt, "MMM dd, yyyy", "N/A")
                             : "N/A"}
                         </p>
                       </div>

@@ -1,29 +1,24 @@
 import { Chat, ChatMessage, CreateChatRequest, User, UserRole } from '@/types';
 import CHAT_CONFIG from '@/config/chat';
 import { apiService } from '@/lib/api';
+import { toISTDateTimeISO } from '@/utils/istCalendar';
 
 const { API_BASE_URL } = CHAT_CONFIG;
 
 class ChatService {
-  // Helper to convert Unix timestamp (seconds) to ISO string
-  private formatTimestamp(timestamp: number | string | null): string {
-    if (!timestamp) return new Date().toISOString();
-
-    // If it's a number (likely seconds like 1766360581), convert to ms
-    if (typeof timestamp === 'number') {
-      if (timestamp < 10000000000) {
-        return new Date(timestamp * 1000).toISOString();
-      }
-      return new Date(timestamp).toISOString();
+  // Convert Unix epoch seconds/ms, explicit ISO, or confirmed naive IST strings into explicit +05:30 IST ISO.
+  // Never fabricates current client time when backend timestamp is missing or invalid.
+  private formatTimestamp(
+    timestamp: number | string | null | undefined,
+    assumeNaiveIST: boolean = false,
+    fallbackTimeIst?: string | null,
+  ): string {
+    const primary = toISTDateTimeISO(timestamp, { assumeNaiveIST });
+    if (primary) return primary;
+    if (fallbackTimeIst) {
+      return toISTDateTimeISO(fallbackTimeIst, { assumeNaiveIST: true });
     }
-
-    if (typeof timestamp === 'string' && !isNaN(Number(timestamp))) {
-      const num = Number(timestamp);
-      if (num < 10000000000) return new Date(num * 1000).toISOString();
-      return new Date(num).toISOString();
-    }
-
-    return new Date(timestamp).toISOString();
+    return '';
   }
 
   // Get all chat sessions
@@ -41,12 +36,14 @@ class ChatService {
           userRole: m.role || 'employee',
           isAdmin: m.role === 'admin',
           branch: m.department || 'N/A',
-          joinedAt: this.formatTimestamp(m.joined_at),
+          joinedAt: this.formatTimestamp(m.joined_at, true),
           isOnline: false,
         })),
         createdBy: session.created_by_id?.toString(),
-        createdAt: this.formatTimestamp(session.created_at),
-        updatedAt: this.formatTimestamp(session.last_message_at || session.created_at),
+        createdAt: this.formatTimestamp(session.created_at, true),
+        updatedAt:
+          this.formatTimestamp(session.last_message_at, true) ||
+          this.formatTimestamp(session.created_at, true),
         unreadCount: session.unread_count || 0,
         isActive: true,
         memberCount: session.member_count,
@@ -67,7 +64,9 @@ class ChatService {
           return {
             id: lm.id?.toString() || '',
             chatId: session.chat_id?.toString(),
-            timestamp: this.formatTimestamp(lm.timestamp || session.last_message_at),
+            timestamp:
+              this.formatTimestamp(lm.timestamp, false, lm.time_ist) ||
+              this.formatTimestamp(session.last_message_at, true),
             content,
             senderId: lm.sender_id?.toString() || '',
             senderName: lm.sender_name || '',
@@ -78,7 +77,7 @@ class ChatService {
         })() : (session.last_message_at ? {
           id: '',
           chatId: session.chat_id?.toString(),
-          timestamp: this.formatTimestamp(session.last_message_at),
+          timestamp: this.formatTimestamp(session.last_message_at, true),
           content: '',
           senderId: '',
           senderName: '',
@@ -138,7 +137,7 @@ class ChatService {
           senderRole: 'employee',
           content,
           messageType,
-          timestamp: this.formatTimestamp(msg.timestamp),
+          timestamp: this.formatTimestamp(msg.timestamp, false, msg.time_ist),
           isRead: (msg.read_by || []).length > 1,
           replyTo: msg.reply_to?.toString()
         };
@@ -206,7 +205,7 @@ class ChatService {
         senderRole: 'employee',
         content: finalContent,
         messageType: resolvedMessageType as any,
-        timestamp: this.formatTimestamp(data.timestamp),
+        timestamp: this.formatTimestamp(data.timestamp, false, data.time_ist),
         isRead: false,
         replyTo: data.reply_to?.toString()
       };
@@ -251,7 +250,7 @@ class ChatService {
         senderRole: 'employee',
         content: data.file_url || data.content || content,
         messageType: resolvedType,
-        timestamp: this.formatTimestamp(data.timestamp),
+        timestamp: this.formatTimestamp(data.timestamp, false, data.time_ist),
         isRead: false,
         replyTo: data.reply_to?.toString()
       };
@@ -295,7 +294,7 @@ class ChatService {
           userRole: 'employee' as UserRole,
           branch: 'N/A', // Added missing branch property to fix lint error
           department: 'N/A',
-          joinedAt: new Date().toISOString(),
+          joinedAt: toISTDateTimeISO(new Date()),
           isOnline: false
         })))
       ];
@@ -306,8 +305,8 @@ class ChatService {
         type: chatData.type,
         participants: participants,
         createdBy: '',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(new Date()),
+        updatedAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(new Date()),
         unreadCount: 0,
         isActive: true,
         memberCount: participants.length + 1,
@@ -332,8 +331,8 @@ class ChatService {
         department: u.department || 'N/A',
         designation: u.role || 'N/A',
         status: 'active',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: this.formatTimestamp(u.created_at, true),
+        updatedAt: this.formatTimestamp(u.updated_at || u.created_at, true),
       }));
     } catch (error) {
       console.error('Error fetching users:', error);

@@ -430,7 +430,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isActuallyConnected = Boolean(
     activeCall && activeCall.status === 'connected' && activeCall.isTransportConnected,
   );
-  const { elapsedSeconds, formattedDuration, resetTimer } = useCallTimer(isActuallyConnected);
+  const isCallSessionActive = Boolean(
+    activeCall && !['idle', 'ended', 'rejected', 'missed', 'error'].includes(activeCall.status),
+  );
+  const { elapsedSeconds, formattedDuration, resetTimer } = useCallTimer(isActuallyConnected, {
+    callId: activeCall?.callId ?? null,
+    isSessionActive: isCallSessionActive,
+  });
 
   const currentAuthUserId = user?.id ? String(user.id) : null;
 

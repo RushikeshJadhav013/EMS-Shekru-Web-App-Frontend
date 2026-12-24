@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Star } from 'lucide-react';
-import { nowIST, formatIST } from '@/utils/timezone';
+import { formatInstantInIST, getISTYearMonthDay, toISTDateTimeISO } from '@/utils/istCalendar';
 import { toast } from '@/hooks/use-toast';
 
 interface RatingDialogProps {
@@ -79,17 +79,18 @@ export default function RatingDialog({
       return;
     }
 
-    const now = nowIST();
+    const now = new Date();
+    const { year } = getISTYearMonthDay(now);
     const rating: EmployeeRating = {
       employeeId,
       productivityRating,
       productivityDescription: productivityDescription.trim(),
       qualityRating,
       qualityDescription: qualityDescription.trim(),
-      month: formatIST(now, 'MMMM'),
-      year: now.getFullYear(),
+      month: formatInstantInIST(now, 'MMMM', ''),
+      year,
       ratedBy: 'Current User', // This should come from auth context
-      ratedAt: now.toISOString()
+      ratedAt: toISTDateTimeISO(now)
     };
 
     onSave(rating);

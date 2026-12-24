@@ -25,7 +25,8 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, nowIST, todayIST, parseToIST } from '@/utils/timezone';
+import { formatIST, todayIST, parseToIST } from '@/utils/timezone';
+import { extractCalendarYMD, formatCalendarYMD, getTodayISTYMD } from '@/utils/istCalendar';
 import { apiService } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -327,7 +328,7 @@ const EmployeeDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(nowIST(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
             </p>
           </div>
         </div>
@@ -436,12 +437,12 @@ const EmployeeDashboard: React.FC = () => {
                   const isCancelled = status === 'cancelled';
                   const isInProgress = status === 'in-progress' || status === 'inprogress';
 
-                  // Date logic
-                  const today = todayIST();
+                  // Date logic (Asia/Kolkata calendar YYYY-MM-DD)
+                  const today = getTodayISTYMD();
                   const rawDueDate = task.dueDate || task.due_date;
-                  const dueDate = rawDueDate ? rawDueDate.split('T')[0] : null;
+                  const dueDate = extractCalendarYMD(rawDueDate);
                   const isDueToday = dueDate === today;
-                  const isOverdue = dueDate && dueDate < today && !isCompleted && !isCancelled;
+                  const isOverdue = Boolean(dueDate && dueDate < today && !isCompleted && !isCancelled);
 
                   const getStatusBadge = () => {
                     if (isCompleted) return (
@@ -548,8 +549,8 @@ const EmployeeDashboard: React.FC = () => {
                               )}
                               <span>
                                 {isDueToday ? "Due Today" :
-                                  isOverdue && dueDate ? `Deadline: ${formatIST(dueDate, 'MMM dd, yyyy')}` :
-                                    dueDate ? `Deadline: ${formatIST(dueDate, 'MMM dd, yyyy')}` :
+                                  isOverdue && dueDate ? `Deadline: ${formatCalendarYMD(dueDate, 'MMM dd, yyyy', dueDate)}` :
+                                    dueDate ? `Deadline: ${formatCalendarYMD(dueDate, 'MMM dd, yyyy', dueDate)}` :
                                       "No Deadline"}
                               </span>
                             </div>

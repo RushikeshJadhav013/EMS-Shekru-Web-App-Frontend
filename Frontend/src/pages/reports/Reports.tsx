@@ -37,7 +37,12 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { cn } from '@/lib/utils';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { nowIST, formatIST } from '@/utils/timezone';
+import { formatIST } from '@/utils/timezone';
+import {
+  formatCalendarYMD,
+  getCalendarMonthBoundsYMD,
+  getISTYearMonthDay,
+} from '@/utils/istCalendar';
 import { toast } from '@/hooks/use-toast';
 import SummaryCard from '@/components/ui/SummaryCard';
 import RatingDialog, { EmployeeRating } from '@/components/rating/RatingDialog';
@@ -135,9 +140,9 @@ const getDepartmentCardTheme = (departmentName: string) => {
 export default function Reports() {
   const { t } = useLanguage();
   const { user } = useAuth();
-  const currentDate = nowIST();
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth().toString());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear().toString());
+  const { month: initialIstMonth, year: initialIstYear } = getISTYearMonthDay();
+  const [selectedMonth, setSelectedMonth] = useState(String(initialIstMonth - 1));
+  const [selectedYear, setSelectedYear] = useState(String(initialIstYear));
   const [yearOpen, setYearOpen] = useState(false);
 
   // Check URL for tab parameter
@@ -488,14 +493,17 @@ export default function Reports() {
 
   const handleQuickExport = async (format: 'csv' | 'pdf' = 'csv') => {
     try {
-      // Generate full report with current filters
-      const startDate = new Date(parseInt(selectedYear), parseInt(selectedMonth), 1);
-      const endDate = new Date(parseInt(selectedYear), parseInt(selectedMonth) + 1, 0);
+      // Generate full report with current filters using exact Gregorian calendar month bounds
+      const selectedYearNum = parseInt(selectedYear, 10);
+      const selectedMonth1Based = parseInt(selectedMonth, 10) + 1;
+      const bounds = getCalendarMonthBoundsYMD(selectedYearNum, selectedMonth1Based);
+      const startYMD = bounds?.startYMD || `${selectedYear}-${String(selectedMonth1Based).padStart(2, '0')}-01`;
+      const endYMD = bounds?.endYMD || `${selectedYear}-${String(selectedMonth1Based).padStart(2, '0')}-28`;
 
       const params = new URLSearchParams({
         format: format,
-        start_date: `${selectedYear}-${String(parseInt(selectedMonth) + 1).padStart(2, '0')}-01`,
-        end_date: `${selectedYear}-${String(parseInt(selectedMonth) + 1).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`,
+        start_date: startYMD,
+        end_date: endYMD,
       });
 
       const token = localStorage.getItem('token');
@@ -516,7 +524,7 @@ export default function Reports() {
       const a = document.createElement('a');
       a.href = url;
 
-      const monthName = formatIST(new Date(parseInt(selectedYear), parseInt(selectedMonth)), 'MMMM');
+      const monthName = formatCalendarYMD(startYMD, 'MMMM', String(selectedMonth1Based));
       const filename = `performance_report_${monthName}_${selectedYear}.${format}`;
 
       a.download = filename;
@@ -558,7 +566,7 @@ export default function Reports() {
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-2">
                 <Calendar className="h-4 w-4 shrink-0 text-blue-500" />
-                <span className="text-black dark:text-slate-200 font-medium">{formatIST(currentDate, 'EEEE, dd MMM yyyy')}</span>
+                <span className="text-black dark:text-slate-200 font-medium">{formatIST(new Date(), 'EEEE, dd MMM yyyy')}</span>
               </p>
             </div>
           </div>

@@ -59,11 +59,16 @@ import { toast } from "@/hooks/use-toast";
 import { apiService } from "@/lib/api";
 import { format } from "date-fns";
 import {
-  formatDateIST,
   formatDateTimeIST,
-  nowIST,
-  parseToIST,
 } from "@/utils/timezone";
+import {
+  extractCalendarYMD,
+  formatLocalPickerDateToYMD,
+  getISTPeriodRangeYMD,
+  getISTTodayAsLocalPickerDate,
+  parseYMDToLocalPickerDate,
+  shiftISTMonthsYMD,
+} from "@/utils/istCalendar";
 
 interface WFHRequest {
   id: number;
@@ -184,10 +189,10 @@ const WFHRequests: React.FC = () => {
     setIsLoading(contextIsLoading);
   }, [contextWfhRequests, contextIsLoading]);
 
-  // Form state
+  // Form state (Asia/Kolkata calendar dates)
   const [formData, setFormData] = useState({
-    startDate: new Date(),
-    endDate: new Date(),
+    startDate: getISTTodayAsLocalPickerDate(),
+    endDate: getISTTodayAsLocalPickerDate(),
     reason: "",
     type: "full_day" as "full_day" | "half_day",
   });
@@ -236,23 +241,10 @@ const WFHRequests: React.FC = () => {
 
   const handleEditRequest = (request: WFHRequest) => {
     setEditingRequest(request);
-    const startDateParts = request.start_date.split("-");
-    const endDateParts = request.end_date.split("-");
-
-    const startDate = new Date(
-      Date.UTC(
-        parseInt(startDateParts[0]),
-        parseInt(startDateParts[1]) - 1,
-        parseInt(startDateParts[2]),
-      ),
-    );
-    const endDate = new Date(
-      Date.UTC(
-        parseInt(endDateParts[0]),
-        parseInt(endDateParts[1]) - 1,
-        parseInt(endDateParts[2]),
-      ),
-    );
+    const startDate =
+      parseYMDToLocalPickerDate(request.start_date) || getISTTodayAsLocalPickerDate();
+    const endDate =
+      parseYMDToLocalPickerDate(request.end_date) || startDate;
 
     setFormData({
       startDate,
@@ -265,6 +257,20 @@ const WFHRequests: React.FC = () => {
 
   const handleUpdateRequest = async () => {
     if (!editingRequest) return;
+
+    if (
+      !formData.startDate ||
+      !formData.endDate ||
+      Number.isNaN(formData.startDate.getTime()) ||
+      Number.isNaN(formData.endDate.getTime())
+    ) {
+      toast({
+        title: "Invalid Dates",
+        description: "Please select valid Start Date and End Date.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     if (!formData.reason.trim() || formData.reason.trim().length < 10) {
       toast({
@@ -284,8 +290,17 @@ const WFHRequests: React.FC = () => {
       return;
     }
 
-    const newStartDate = format(formData.startDate, "yyyy-MM-dd");
-    const newEndDate = format(formData.endDate, "yyyy-MM-dd");
+    const newStartDate = formatLocalPickerDateToYMD(formData.startDate);
+    const newEndDate = formatLocalPickerDateToYMD(formData.endDate);
+
+    if (newEndDate < newStartDate) {
+      toast({
+        title: "Invalid Date Range",
+        description: "End date cannot be earlier than start date.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     const hasOverlap = wfhRequests.some((req) => {
       if (req.id === editingRequest.id) return false;
@@ -434,83 +449,34 @@ const WFHRequests: React.FC = () => {
       filtered = filtered.filter((req) => req.status === statusFilter);
     }
 
-    // Apply duration filter
+    // Apply duration filter using Asia/Kolkata calendar YYYY-MM-DD bounds
     if (myRequestsDurationFilter !== "all") {
-      const now = nowIST();
-      let startDate: Date | null = null;
-      let endDate: Date | null = null;
+      let startYMD: string | null = null;
+      let endYMD: string | null = null;
 
-      if (myRequestsDurationFilter === "current_month") {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (myRequestsDurationFilter === "last_month") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (myRequestsDurationFilter === "last_3_months") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (myRequestsDurationFilter === "last_6_months") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (myRequestsDurationFilter === "last_year") {
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
+      if (
+        myRequestsDurationFilter === "current_month" ||
+        myRequestsDurationFilter === "last_month" ||
+        myRequestsDurationFilter === "last_3_months" ||
+        myRequestsDurationFilter === "last_6_months" ||
+        myRequestsDurationFilter === "last_year"
+      ) {
+        const range = getISTPeriodRangeYMD(myRequestsDurationFilter);
+        startYMD = range.startYMD;
+        endYMD = range.endYMD;
       } else if (
         myRequestsDurationFilter === "custom" &&
         myRequestsCustomDateRange.startDate &&
         myRequestsCustomDateRange.endDate
       ) {
-        startDate = new Date(myRequestsCustomDateRange.startDate);
-        startDate.setHours(0, 0, 0, 0);
-        endDate = new Date(myRequestsCustomDateRange.endDate);
-        endDate.setHours(23, 59, 59, 999);
+        startYMD = formatLocalPickerDateToYMD(myRequestsCustomDateRange.startDate);
+        endYMD = formatLocalPickerDateToYMD(myRequestsCustomDateRange.endDate);
       }
 
-      if (startDate && endDate) {
+      if (startYMD && endYMD) {
         filtered = filtered.filter((req) => {
-          // Use parseToIST for consistent comparison
-          const reqDate = parseToIST(req.created_at);
-          return reqDate ? reqDate >= startDate! && reqDate <= endDate! : false;
+          const reqYmd = extractCalendarYMD(req.created_at);
+          return reqYmd ? reqYmd >= startYMD! && reqYmd <= endYMD! : false;
         });
       }
     }
@@ -551,87 +517,34 @@ const WFHRequests: React.FC = () => {
       });
     }
 
-    // Apply duration filter
+    // Apply duration filter using Asia/Kolkata calendar YYYY-MM-DD bounds
     if (durationFilter !== "all") {
-      const now = nowIST();
-      let startDate: Date | null = null;
-      let endDate: Date | null = null;
+      let startYMD: string | null = null;
+      let endYMD: string | null = null;
 
-      if (durationFilter === "current_month") {
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (durationFilter === "last_month") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth(),
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (durationFilter === "last_3_months") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (durationFilter === "last_6_months") {
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
-      } else if (durationFilter === "last_year") {
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-          999,
-        );
+      if (
+        durationFilter === "current_month" ||
+        durationFilter === "last_month" ||
+        durationFilter === "last_3_months" ||
+        durationFilter === "last_6_months" ||
+        durationFilter === "last_year"
+      ) {
+        const range = getISTPeriodRangeYMD(durationFilter);
+        startYMD = range.startYMD;
+        endYMD = range.endYMD;
       } else if (
         durationFilter === "custom" &&
         customDateRange.startDate &&
         customDateRange.endDate
       ) {
-        startDate = new Date(customDateRange.startDate);
-        startDate.setHours(0, 0, 0, 0);
-        endDate = new Date(customDateRange.endDate);
-        endDate.setHours(23, 59, 59, 999);
+        startYMD = formatLocalPickerDateToYMD(customDateRange.startDate);
+        endYMD = formatLocalPickerDateToYMD(customDateRange.endDate);
       }
 
-      if (startDate && endDate) {
+      if (startYMD && endYMD) {
         filtered = filtered.filter((decision) => {
-          // Use parseToIST for consistent comparison
-          const decisionDate = parseToIST(decision.created_at);
-          return decisionDate &&
-            decisionDate >= startDate! &&
-            decisionDate <= endDate!
-            ? true
-            : false;
+          const decisionYmd = extractCalendarYMD(decision.created_at);
+          return decisionYmd ? decisionYmd >= startYMD! && decisionYmd <= endYMD! : false;
         });
       }
     }
@@ -1301,7 +1214,7 @@ const WFHRequests: React.FC = () => {
                   }
                   placeholder="Select start date"
                   disablePastDates={true}
-                  toDate={new Date(new Date().setFullYear(new Date().getFullYear() + 1))}
+                  toDate={parseYMDToLocalPickerDate(shiftISTMonthsYMD(-12))}
                 />
               </div>
               <div className="space-y-2">
@@ -1314,7 +1227,7 @@ const WFHRequests: React.FC = () => {
                   placeholder="Select end date"
                   disablePastDates={true}
                   fromDate={formData.startDate}
-                  toDate={new Date(new Date().setFullYear(new Date().getFullYear() + 1))}
+                  toDate={parseYMDToLocalPickerDate(shiftISTMonthsYMD(-12))}
                 />
               </div>
             </div>

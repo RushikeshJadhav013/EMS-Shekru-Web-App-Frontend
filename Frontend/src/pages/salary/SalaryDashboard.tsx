@@ -29,6 +29,7 @@ import { Search, Plus, Eye, Edit, FileText, TrendingUp, Download, AlertCircle, R
 import { useToast } from '@/hooks/use-toast';
 import { UserRole, SalaryStructure } from '@/types';
 import SalaryDetails from '@/pages/salary/SalaryDetails';
+import { getISTYearMonthDay } from '@/utils/istCalendar';
 
 const SalaryDashboard = () => {
     const { user } = useAuth();
@@ -95,7 +96,7 @@ const SalaryDashboard = () => {
                         fallbackGross;
 
                     // \u2500\u2500 Professional Tax \u2500\u2500
-                    const currentMonth = new Date().getMonth() + 1;
+                    const currentMonth = getISTYearMonthDay().month;
                     const monthlyPt = currentMonth === 2
                         ? (salary.feb_monthly_prof_tax || salary.feb_monthly_professional_tax || 300)
                         : (salary.other_monthly_prof_tax || salary.other_monthly_professional_tax || salary.monthly_professional_tax || 200);

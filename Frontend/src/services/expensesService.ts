@@ -1,4 +1,5 @@
 import { apiService, ExpenseDocumentFileMode, ExpenseDocumentFileResult } from '@/lib/api';
+import { getTodayISTYMD } from '@/utils/istCalendar';
 
 export interface VendorCreatePayload {
   vendor_name: string;
@@ -2214,7 +2215,7 @@ export const expensesService = {
 
     const cleanPayload: ExpensePaymentPayload = {
       payment_mode: (payload?.payment_mode || 'Cash').trim(),
-      payment_date: payload?.payment_date || new Date().toISOString().split('T')[0],
+      payment_date: payload?.payment_date || getTodayISTYMD(),
       transaction_reference: payload?.transaction_reference ? payload.transaction_reference.trim() : null,
     };
 
