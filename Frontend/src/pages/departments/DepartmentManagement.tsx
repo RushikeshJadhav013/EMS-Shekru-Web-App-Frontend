@@ -51,7 +51,7 @@ import SummaryCard from "@/components/ui/SummaryCard";
 
 import { apiService } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
-import { formatDateIST } from "@/utils/timezone";
+import { formatInstantInIST } from "@/utils/istCalendar";
 // Removed missing Employee import
 
 interface ExtendedBranch extends Omit<Branch, "manager_id"> {
@@ -1358,13 +1358,13 @@ export default function BranchManagement() {
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   Created:{" "}
                   {viewBranch.created_at
-                    ? formatDateIST(viewBranch.created_at, "MMM dd, yyyy")
+                    ? formatInstantInIST(viewBranch.created_at, "MMM dd, yyyy", "Unknown")
                     : "Unknown"}
                 </div>
                 <div className="text-xs text-slate-500 dark:text-slate-400">
                   Updated:{" "}
                   {viewBranch.updated_at
-                    ? formatDateIST(viewBranch.updated_at, "MMM dd, yyyy")
+                    ? formatInstantInIST(viewBranch.updated_at, "MMM dd, yyyy", "Unknown")
                     : "Unknown"}
                 </div>
               </div>
@@ -1567,7 +1567,7 @@ function BranchForm({
           </div>
           {!isCreateMode && selectedBranch?.updated_at && (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Updated {formatDateIST(selectedBranch.updated_at, "MMM dd, yyyy")}
+              Updated {formatInstantInIST(selectedBranch.updated_at, "MMM dd, yyyy", "Unknown")}
             </p>
           )}
         </div>

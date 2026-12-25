@@ -49,6 +49,7 @@ import {
   extractCalendarYMD,
   formatCalendarYMD,
   getTodayISTYMD,
+  toISTDateTimeISO,
   toISTStartOfDayISO,
 } from '@/utils/istCalendar';
 
@@ -1026,7 +1027,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       approvalStatus: 'Pending',
       approvedAmount: null,
       rejectionReason: null,
-      createdAt: new Date().toISOString(),
+      createdAt: toISTDateTimeISO(new Date()),
       user_id: user?.id,
       employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
       employeeId: (user as any)?.employee_id || (user as any)?.employeeId || (user?.id ? String(user.id) : undefined),

@@ -59,10 +59,8 @@ import { toast } from "@/hooks/use-toast";
 import { apiService } from "@/lib/api";
 import { format } from "date-fns";
 import {
-  formatDateTimeIST,
-} from "@/utils/timezone";
-import {
   extractCalendarYMD,
+  formatInstantInIST,
   formatLocalPickerDateToYMD,
   getISTPeriodRangeYMD,
   getISTTodayAsLocalPickerDate,
@@ -812,17 +810,21 @@ const WFHRequests: React.FC = () => {
                           <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
                             <span>
                               Submitted:{" "}
-                              {formatDateTimeIST(
-                                new Date(request.created_at),
+                              {formatInstantInIST(
+                                request.created_at,
                                 "dd MMM yyyy, hh:mm a",
+                                "—",
+                                { assumeNaiveIST: true },
                               )}
                             </span>
                             {request.status !== "pending" && (
                               <span>
                                 Processed:{" "}
-                                {formatDateTimeIST(
-                                  new Date(request.updated_at),
+                                {formatInstantInIST(
+                                  request.updated_at,
                                   "dd MMM yyyy, hh:mm a",
+                                  "—",
+                                  { assumeNaiveIST: true },
                                 )}
                               </span>
                             )}
@@ -1145,9 +1147,11 @@ const WFHRequests: React.FC = () => {
                                 <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
                                   <span>
                                     Decision:{" "}
-                                    {formatDateTimeIST(
-                                      new Date(decision.updated_at),
+                                    {formatInstantInIST(
+                                      decision.updated_at,
                                       "dd MMM yyyy, hh:mm a",
+                                      "—",
+                                      { assumeNaiveIST: true },
                                     )}
                                   </span>
                                   {decision.approved_by && (

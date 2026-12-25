@@ -100,14 +100,6 @@ import {
 import { format } from "date-fns";
 import { jsPDF } from "jspdf";
 import {
-  formatIST,
-  formatDateTimeIST,
-  formatDateIST,
-  todayIST,
-  parseToIST,
-  nowIST,
-} from "@/utils/timezone";
-import {
   addCalendarDaysYMD,
   classifyTaskDueDateIST,
   extractCalendarYMD,
@@ -685,7 +677,7 @@ const formatRoleLabel = (role?: UserRole) => {
 const getCommentTimeDisplay = (createdAt?: string): string => {
   if (!createdAt) return "";
 
-  const commentYmd = formatInstantInIST(createdAt, "yyyy-MM-dd", "");
+  const commentYmd = formatInstantInIST(createdAt, "yyyy-MM-dd", "", { assumeNaiveIST: true });
   if (!commentYmd) return "";
 
   const todayYmd = getTodayISTYMD();
@@ -693,7 +685,7 @@ const getCommentTimeDisplay = (createdAt?: string): string => {
 
   // If today, show time only
   if (commentYmd === todayYmd) {
-    return formatInstantInIST(createdAt, "hh:mm a", "");
+    return formatInstantInIST(createdAt, "hh:mm a", "", { assumeNaiveIST: true });
   }
 
   // If yesterday, show "Yesterday"
@@ -704,16 +696,16 @@ const getCommentTimeDisplay = (createdAt?: string): string => {
   // If within last 7 days, show day name
   const weekCutoffYmd = addCalendarDaysYMD(todayYmd, -6);
   if (weekCutoffYmd && commentYmd > weekCutoffYmd && commentYmd <= todayYmd) {
-    return formatInstantInIST(createdAt, "EEEE", "");
+    return formatInstantInIST(createdAt, "EEEE", "", { assumeNaiveIST: true });
   }
 
   // Otherwise show date
-  return formatInstantInIST(createdAt, "MMM dd, yyyy", "");
+  return formatInstantInIST(createdAt, "MMM dd, yyyy", "", { assumeNaiveIST: true });
 };
 
 // Get date separator for WhatsApp-style grouping
 const getDateSeparator = (createdAt?: string): string | null => {
-  return getISTDateGroupLabel(createdAt, { olderPattern: "MMM dd, yyyy" });
+  return getISTDateGroupLabel(createdAt, { olderPattern: "MMM dd, yyyy", assumeNaiveIST: true });
 };
 
 const TaskManagement: React.FC = () => {
@@ -5212,7 +5204,7 @@ const TaskManagement: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `task_management_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`;
+      a.download = `task_management_report_${getTodayISTYMD()}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -5338,7 +5330,7 @@ const TaskManagement: React.FC = () => {
 
         doc.setFontSize(9);
         doc.setTextColor(100, 116, 139);
-        doc.text(`Generated: ${formatDateIST(new Date(), "MMM dd, yyyy")}`, margin, 90);
+        doc.text(`Generated: ${formatCalendarYMD(getTodayISTYMD(), "MMM dd, yyyy")}`, margin, 90);
       };
 
       const drawTableHeader = () => {
@@ -5469,8 +5461,8 @@ const TaskManagement: React.FC = () => {
       });
 
       const fileName = isSingleProject
-        ? `${String(singleProject.name || "project").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "project"}_task_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`
-        : `projects_task_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`;
+        ? `${String(singleProject.name || "project").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "project"}_task_report_${getTodayISTYMD()}.pdf`
+        : `projects_task_report_${getTodayISTYMD()}.pdf`;
 
       doc.save(fileName);
       toast({
@@ -6508,9 +6500,11 @@ const TaskManagement: React.FC = () => {
                                 ? getAssigneeLabel(task.lastPassedTo)
                                 : null;
                               const lastPassTimestamp = task.lastPassedAt
-                                ? formatDateTimeIST(
+                                ? formatInstantInIST(
                                   task.lastPassedAt,
                                   "MMM dd, yyyy HH:mm",
+                                  "—",
+                                  { assumeNaiveIST: true },
                                 )
                                 : null;
                               return (
@@ -8627,9 +8621,11 @@ const TaskManagement: React.FC = () => {
                           String(entry.user_id),
                           actorRole,
                         );
-                        const entryTime = formatDateTimeIST(
+                        const entryTime = formatInstantInIST(
                           entry.created_at,
                           "MMM dd, yyyy HH:mm",
+                          "—",
+                          { assumeNaiveIST: true },
                         );
                         const details = entry.details || {};
 
@@ -9654,9 +9650,11 @@ const TaskManagement: React.FC = () => {
 
                       const displayActorName = actorNameFromBackend || actorInfo.name;
 
-                      const timestamp = formatDateTimeIST(
+                      const timestamp = formatInstantInIST(
                         entry.created_at,
                         "MMM dd, yyyy HH:mm",
+                        "—",
+                        { assumeNaiveIST: true },
                       );
 
                       return (

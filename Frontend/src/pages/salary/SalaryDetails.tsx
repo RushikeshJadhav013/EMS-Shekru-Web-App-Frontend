@@ -11,6 +11,7 @@ import type { SalarySlipPreviewTarget } from '@/utils/salarySlipPreview';
 import {
     extractCalendarYMD,
     formatCalendarYMD,
+    formatInstantInIST,
     getISTYearMonthDay,
     getTodayISTYMD,
 } from '@/utils/istCalendar';
@@ -1153,9 +1154,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             panNumber: '',
             uanNumber: '',
             pfNumber: '',
-            effectiveDate: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            effectiveDate: '',
+            createdAt: '',
+            updatedAt: '',
             is_active: true
         };
 
@@ -1380,14 +1381,15 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                 }
 
                                                 return paginatedSlips.map((slip) => {
-                                                    const date = new Date(slip.generated_at);
                                                     const monthName = months[slip.month - 1];
+                                                    const generatedDateDisplay = formatInstantInIST(slip.generated_at, 'dd/MM/yyyy', '—', { assumeNaiveIST: true });
+                                                    const emailSentDateDisplay = formatInstantInIST(slip.email_sent_at, 'dd/MM/yyyy', '—', { assumeNaiveIST: true });
 
                                                     return (
                                                         <TableRow key={slip.id} className="group hover:bg-gray-50/80 dark:hover:bg-gray-900/40 transition-colors">
                                                             <TableCell className="pl-6 py-4">
                                                                 <div className="tracking-tight font-bold" style={{ color: '#000000', fontSize: '14px' }}>{monthName} {slip.year}</div>
-                                                                <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {date.toLocaleDateString()}</div>
+                                                                <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {generatedDateDisplay}</div>
                                                             </TableCell>
                                                             <TableCell className="py-4">
                                                                 <div className="flex flex-wrap gap-6">
@@ -1411,7 +1413,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                         {slip.email_sent ? "EMAIL SENT" : "READY"}
                                                                     </Badge>
                                                                     {slip.email_sent_at && (
-                                                                        <div className="uppercase tracking-tighter font-bold" style={{ color: '#000000', fontSize: '12px' }}>Ref: {new Date(slip.email_sent_at).toLocaleDateString()}</div>
+                                                                        <div className="uppercase tracking-tighter font-bold" style={{ color: '#000000', fontSize: '12px' }}>Ref: {emailSentDateDisplay}</div>
                                                                     )}
                                                                 </div>
                                                             </TableCell>

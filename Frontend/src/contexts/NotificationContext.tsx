@@ -9,6 +9,7 @@ import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type 
 import { getCategoryLabel } from '@/constants/expenseConstants';
 import { toast } from '@/hooks/use-toast';
 import { parseBackendDate, parseBackendTimestampMs } from '@/utils/timezone';
+import { toISTDateTimeISO } from '@/utils/istCalendar';
 
 // Background polling keeps in-app and desktop notifications active even when minimized or unfocused
 const FETCH_INTERVAL_MS = 30_000;
@@ -1544,7 +1545,7 @@ useEffect(() => {
               id: Date.now().toString(),
               userId: user.id,
               read: false,
-              createdAt: new Date().toISOString(),
+              createdAt: toISTDateTimeISO(new Date()),
             };
 
             const isDuplicate =

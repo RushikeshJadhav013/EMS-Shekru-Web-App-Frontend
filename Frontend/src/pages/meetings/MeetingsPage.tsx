@@ -51,7 +51,13 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
-import { format, isValid } from "date-fns";
+import {
+    formatInstantInIST,
+    getISTYearMonthDay,
+    parseISTDateTimeLocal,
+    parseISTInstant,
+    toISTDateTimeLocalValue,
+} from "@/utils/istCalendar";
 
 interface Meeting {
     id: number;
@@ -128,7 +134,7 @@ const MEETING_FIELD_LABEL: Record<keyof MeetingFormErrors, string> = {
 
 const MIN_MEETING_YEAR = 2000;
 const MAX_MEETING_YEARS_AHEAD = 5;
-const getMaxMeetingYear = () => new Date().getFullYear() + MAX_MEETING_YEARS_AHEAD;
+const getMaxMeetingYear = () => getISTYearMonthDay().year + MAX_MEETING_YEARS_AHEAD;
 const getMinMeetingDateTimeAttr = () => `${MIN_MEETING_YEAR}-01-01T00:00`;
 const getMaxMeetingDateTimeAttr = () => `${getMaxMeetingYear()}-12-31T23:59`;
 
@@ -141,11 +147,11 @@ const validateMeetingDateTime = (value: string, label: string): string | undefin
     if (yearMatch && yearMatch[1].length !== 4) {
         return `${label} must use a valid 4-digit year (${MIN_MEETING_YEAR}–${maxYear})`;
     }
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) {
+    const parsed = parseISTDateTimeLocal(value);
+    if (!parsed) {
         return `Please enter a valid ${label.toLowerCase()}`;
     }
-    const year = parsed.getFullYear();
+    const year = getISTYearMonthDay(parsed).year;
     if (year < MIN_MEETING_YEAR || year > maxYear) {
         return `${label} year must be between ${MIN_MEETING_YEAR} and ${maxYear}`;
     }
@@ -159,7 +165,9 @@ const validateMeetingDateRange = (
     const startError = validateMeetingDateTime(startTime, "Start time");
     let endError = validateMeetingDateTime(endTime, "End time");
 
-    if (!startError && !endError && new Date(endTime) <= new Date(startTime)) {
+    const parsedStart = !startError ? parseISTDateTimeLocal(startTime) : null;
+    const parsedEnd = !endError ? parseISTDateTimeLocal(endTime) : null;
+    if (!startError && !endError && parsedStart && parsedEnd && parsedEnd.getTime() <= parsedStart.getTime()) {
         endError = "End time must be after start time";
     }
 
@@ -639,7 +647,7 @@ const filteredMeetings = activeMeetings.filter((m) => {
 
     let matchesDate = true;
     if (dateFilter && m.start_time) {
-        matchesDate = m.start_time.startsWith(dateFilter);
+        matchesDate = formatInstantInIST(m.start_time, "yyyy-MM-dd", "", { assumeNaiveIST: true }) === dateFilter;
     }
 
     const mType = (m.type || "one-to-one").toLowerCase();
@@ -727,15 +735,39 @@ const handleCreateMeeting = async () => {
 
     try {
         setIsSubmitting(true);
-        const startDate = new Date(formData.start_time);
-        const endDate = new Date(formData.end_time);
+        const startDate = parseISTDateTimeLocal(formData.start_time);
+        const endDate = parseISTDateTimeLocal(formData.end_time);
+        if (!startDate || !endDate) {
+            toast({
+                title: "Invalid Date or Time",
+                description: "Please select valid start and end times.",
+                variant: "destructive",
+            });
+            setIsSubmitting(false);
+            return;
+        }
+
+        const originalStartLocal = selectedMeeting?.start_time
+            ? toISTDateTimeLocalValue(selectedMeeting.start_time, { assumeNaiveIST: true })
+            : "";
+        const originalEndLocal = selectedMeeting?.end_time
+            ? toISTDateTimeLocalValue(selectedMeeting.end_time, { assumeNaiveIST: true })
+            : "";
+        const formattedStartTime =
+            selectedMeeting && originalStartLocal && formData.start_time === originalStartLocal
+                ? formatInstantInIST(selectedMeeting.start_time, "yyyy-MM-dd HH:mm:ss", "", { assumeNaiveIST: true })
+                : formatInstantInIST(startDate, "yyyy-MM-dd HH:mm:ss", "");
+        const formattedEndTime =
+            selectedMeeting && originalEndLocal && formData.end_time === originalEndLocal
+                ? formatInstantInIST(selectedMeeting.end_time, "yyyy-MM-dd HH:mm:ss", "", { assumeNaiveIST: true })
+                : formatInstantInIST(endDate, "yyyy-MM-dd HH:mm:ss", "");
 
         const payload: any = {
             title: formData.title.trim(),
             description: formData.description.trim(),
             meeting_url: formData.meeting_url.trim(),
-            start_time: format(startDate, "yyyy-MM-dd HH:mm:ss"),
-            end_time: format(endDate, "yyyy-MM-dd HH:mm:ss"),
+            start_time: formattedStartTime,
+            end_time: formattedEndTime,
             participant_ids: Array.from(
                 new Set(
                     formData.participant_ids
@@ -825,8 +857,8 @@ const openEditDialog = (meeting: Meeting) => {
         title: meeting.title,
         description: meeting.description || "",
         meeting_url: meeting.meeting_url,
-        start_time: meeting.start_time ? format(new Date(meeting.start_time), "yyyy-MM-dd'T'HH:mm") : "",
-        end_time: meeting.end_time ? format(new Date(meeting.end_time), "yyyy-MM-dd'T'HH:mm") : "",
+        start_time: meeting.start_time ? toISTDateTimeLocalValue(meeting.start_time, { assumeNaiveIST: true }) : "",
+        end_time: meeting.end_time ? toISTDateTimeLocalValue(meeting.end_time, { assumeNaiveIST: true }) : "",
         participant_ids: Array.from(
             new Set(
                 (meeting.participants || [])
@@ -1494,15 +1526,15 @@ const toggleParticipant = (userId: number) => {
                                                                             </CardHeader>
                                                                             <CardContent className="p-8 pt-0 space-y-6 min-w-0">
                                                                                 <div className="space-y-3">
-                                                                                    <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
-                                                                                    <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
+                                                                                    <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? formatInstantInIST(meeting.start_time, 'EEEE, MMM do', 'TBD', { assumeNaiveIST: true }) : 'TBD'}</span></div>
+                                                                                    <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.start_time ? formatInstantInIST(meeting.start_time, 'hh:mm a', '--:--', { assumeNaiveIST: true }) : '--:--'} - {meeting.end_time ? formatInstantInIST(meeting.end_time, 'hh:mm a', '--:--', { assumeNaiveIST: true }) : '--:--'}</span></div>
                                                                                     {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
                                                                                     {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
                                                                                     {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
                                                                                 </div>
                                                                                 <div className="pt-6 border-t flex items-center justify-between">
                                                                                     <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                                    {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
+                                                                                    {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < Date.now() ? (
                                                                                         <Button disabled className="rounded-2xl bg-slate-200 px-6 h-11 cursor-not-allowed" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>Expired</Button>
                                                                                     ) : (
                                                                                         <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
@@ -1549,15 +1581,15 @@ const toggleParticipant = (userId: number) => {
                                                                 </CardHeader>
                                                                 <CardContent className="p-8 pt-0 space-y-6 min-w-0">
                                                                     <div className="space-y-3">
-                                                                        <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="text-xs font-black uppercase">{meeting.start_time ? format(new Date(meeting.start_time), 'EEEE, MMM do') : 'TBD'}</span></div>
-                                                                        <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span className="text-xs font-black">{meeting.start_time ? format(new Date(meeting.start_time), 'hh:mm a') : '--:--'} - {meeting.end_time ? format(new Date(meeting.end_time), 'hh:mm a') : '--:--'}</span></div>
+                                                                        <div className="flex items-center gap-3 text-slate-600"><Calendar className="h-4 w-4" /><span className="text-xs font-black uppercase">{meeting.start_time ? formatInstantInIST(meeting.start_time, 'EEEE, MMM do', 'TBD', { assumeNaiveIST: true }) : 'TBD'}</span></div>
+                                                                        <div className="flex items-center gap-3 text-slate-600"><Clock className="h-4 w-4" /><span className="text-xs font-black">{meeting.start_time ? formatInstantInIST(meeting.start_time, 'hh:mm a', '--:--', { assumeNaiveIST: true }) : '--:--'} - {meeting.end_time ? formatInstantInIST(meeting.end_time, 'hh:mm a', '--:--', { assumeNaiveIST: true }) : '--:--'}</span></div>
                                                                         {meeting.type === 'team' && meeting.team_name && (<div className="flex items-center gap-3 text-rose-600"><Users2 className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.team_name}</span></div>)}
                                                                         {meeting.type === 'project' && meeting.project_name && (<div className="flex items-center gap-3 text-emerald-600"><Briefcase className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "12px", fontWeight: "bold" }}>{meeting.project_name}</span></div>)}
                                                                         {meeting.type === 'one-to-one' && meeting.created_by_name && (<div className="flex items-center gap-3" style={{ color: "#000000" }}><Users className="h-4 w-4" /><span className="uppercase" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{meeting.created_by_name}</span></div>)}
                                                                     </div>
                                                                     <div className="pt-6 border-t flex items-center justify-between">
                                                                         <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                        {meeting.end_time && new Date(meeting.end_time) < new Date() ? (
+                                                                        {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < Date.now() ? (
                                                                             <Button disabled className="rounded-2xl bg-slate-200 text-slate-500 font-black text-[10px] uppercase px-6 h-11 cursor-not-allowed">Expired</Button>
                                                                         ) : (
                                                                             <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
@@ -1612,13 +1644,13 @@ const toggleParticipant = (userId: number) => {
                                     <div className="min-w-0">
                                         <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">Start Time</p>
                                         <p className="font-bold text-sm text-slate-800 dark:text-slate-200 break-words min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                            {viewMeeting.start_time ? format(new Date(viewMeeting.start_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
+                                            {viewMeeting.start_time ? formatInstantInIST(viewMeeting.start_time, 'MMM do, yyyy hh:mm a', 'TBD', { assumeNaiveIST: true }) : 'TBD'}
                                         </p>
                                     </div>
                                     <div className="min-w-0">
                                         <p className="text-[10px] uppercase font-black text-slate-400 tracking-widest mb-1">End Time</p>
                                         <p className="font-bold text-sm text-slate-800 dark:text-slate-200 [overflow-wrap:anywhere] min-w-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif" }}>
-                                            {viewMeeting.end_time ? format(new Date(viewMeeting.end_time), 'MMM do, yyyy hh:mm a') : 'TBD'}
+                                            {viewMeeting.end_time ? formatInstantInIST(viewMeeting.end_time, 'MMM do, yyyy hh:mm a', 'TBD', { assumeNaiveIST: true }) : 'TBD'}
                                         </p>
                                     </div>
                                 </div>

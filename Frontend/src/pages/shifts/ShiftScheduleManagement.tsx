@@ -38,8 +38,12 @@ import {
   ChevronRight,
   Loader2,
 } from 'lucide-react';
-import { format, addDays, subDays } from 'date-fns';
-import { formatDateIST } from '@/utils/timezone';
+import {
+  addCalendarDaysYMD,
+  formatCalendarYMD,
+  getTodayISTYMD,
+  parseCalendarYMDParts,
+} from '@/utils/istCalendar';
 import SummaryCard from '@/components/ui/SummaryCard';
 
 interface Shift {
@@ -132,10 +136,13 @@ export default function ShiftScheduleManagement() {
   // Separate schedule used by the Assign dialog (tracks the chosen assignment date, not the view date)
   const [assignSchedule, setAssignSchedule] = useState<DepartmentSchedule | null>(null);
   const [isLoadingAssignSchedule, setIsLoadingAssignSchedule] = useState(false);
-  const [selectedDate, setSelectedDate] = useState<string>(formatDateIST(new Date(), 'yyyy-MM-dd'));
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISTYMD());
   const [viewMode, setViewMode] = useState<'daily' | 'weekly'>('daily');
-  const [weekStartDate, setWeekStartDate] = useState<string>(formatDateIST(new Date(), 'yyyy-MM-dd'));
-  const [weekEndDate, setWeekEndDate] = useState<string>(formatDateIST(addDays(new Date(), 6), 'yyyy-MM-dd'));
+  const [weekStartDate, setWeekStartDate] = useState<string>(() => getTodayISTYMD());
+  const [weekEndDate, setWeekEndDate] = useState<string>(() => {
+    const today = getTodayISTYMD();
+    return addCalendarDaysYMD(today, 6) || today;
+  });
   const [weeklySchedule, setWeeklySchedule] = useState<DepartmentScheduleRange | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
@@ -357,12 +364,9 @@ export default function ShiftScheduleManagement() {
   };
 
   const shiftWeekRange = (daysDelta: number) => {
-    const parsedStart = new Date(`${weekStartDate}T00:00:00`);
-    const baseStart = Number.isNaN(parsedStart.getTime()) ? new Date() : parsedStart;
-    const nextStartDate = daysDelta >= 0 ? addDays(baseStart, daysDelta) : subDays(baseStart, Math.abs(daysDelta));
-    const nextEndDate = addDays(nextStartDate, 6);
-    const formattedStart = format(nextStartDate, 'yyyy-MM-dd');
-    const formattedEnd = format(nextEndDate, 'yyyy-MM-dd');
+    const baseStartYmd = parseCalendarYMDParts(weekStartDate) ? weekStartDate : getTodayISTYMD();
+    const formattedStart = addCalendarDaysYMD(baseStartYmd, daysDelta) || baseStartYmd;
+    const formattedEnd = addCalendarDaysYMD(formattedStart, 6) || formattedStart;
     setWeekStartDate(formattedStart);
     setWeekEndDate(formattedEnd);
     void loadWeeklySchedule(formattedStart, formattedEnd);
@@ -1426,7 +1430,7 @@ export default function ShiftScheduleManagement() {
                       Users on Leave
                     </CardTitle>
                     <CardDescription>
-                      Users who are on approved leave for {formatDateIST(selectedDate, 'MMM dd, yyyy')}
+                      Users who are on approved leave for {formatCalendarYMD(selectedDate, 'MMM dd, yyyy', selectedDate)}
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
@@ -1514,7 +1518,7 @@ export default function ShiftScheduleManagement() {
                       Unassigned Users
                     </CardTitle>
                     <CardDescription>
-                      Users who are not assigned to any shift for {formatDateIST(selectedDate, 'MMM dd, yyyy')}
+                      Users who are not assigned to any shift for {formatCalendarYMD(selectedDate, 'MMM dd, yyyy', selectedDate)}
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
@@ -1658,11 +1662,8 @@ export default function ShiftScheduleManagement() {
                     onChange={(e) => {
                       const nextStart = e.target.value;
                       setWeekStartDate(nextStart);
-                      if (!weekEndDate && nextStart) {
-                        const parsed = new Date(`${nextStart}T00:00:00`);
-                        if (!Number.isNaN(parsed.getTime())) {
-                          setWeekEndDate(format(addDays(parsed, 6), 'yyyy-MM-dd'));
-                        }
+                      if (!weekEndDate && nextStart && parseCalendarYMDParts(nextStart)) {
+                        setWeekEndDate(addCalendarDaysYMD(nextStart, 6) || nextStart);
                       }
                     }}
                     className="w-full h-11 text-sm"
@@ -1733,8 +1734,8 @@ export default function ShiftScheduleManagement() {
                   <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
                     <CalendarDays className="h-5 w-5 text-blue-600 shrink-0" />
                     <span>
-                      {formatDateIST(weeklySchedule.start_date, 'MMM dd, yyyy')} -{' '}
-                      {formatDateIST(weeklySchedule.end_date, 'MMM dd, yyyy')}
+                      {formatCalendarYMD(weeklySchedule.start_date, 'MMM dd, yyyy', weeklySchedule.start_date)} -{' '}
+                      {formatCalendarYMD(weeklySchedule.end_date, 'MMM dd, yyyy', weeklySchedule.end_date)}
                     </span>
                   </CardTitle>
                   <CardDescription>
@@ -1753,7 +1754,7 @@ export default function ShiftScheduleManagement() {
                       <div className="min-w-0">
                         <CardTitle className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
                           <Calendar className="h-5 w-5 text-blue-600 shrink-0" />
-                          <span>{formatDateIST(day.date, 'EEEE, MMM dd')}</span>
+                          <span>{formatCalendarYMD(day.date, 'EEEE, MMM dd', day.date)}</span>
                         </CardTitle>
                         <CardDescription className="mt-1">
                           {day.shifts.length} shifts • {day.users_on_leave.length} on leave

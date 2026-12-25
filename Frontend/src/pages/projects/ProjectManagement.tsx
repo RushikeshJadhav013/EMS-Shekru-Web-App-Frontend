@@ -66,6 +66,7 @@ import { apiService, API_BASE_URL } from "@/lib/api";
 import {
   classifyTaskDueDateIST,
   formatCalendarYMD,
+  formatInstantInIST,
 } from "@/utils/istCalendar";
 
 const TASK_STATUSES = [
@@ -3119,18 +3120,21 @@ export default function ProjectManagement() {
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
                                 <span className="flex items-center gap-1.5 font-medium">
                                   <CalendarDays className="h-5 w-5" />
-                                  {new Date(
+                                  {formatInstantInIST(
                                     meeting.start_time,
-                                  ).toLocaleDateString()}
+                                    "dd/MM/yyyy",
+                                    "TBD",
+                                    { assumeNaiveIST: true },
+                                  )}
                                 </span>
                                 <span className="flex items-center gap-1.5 font-medium">
                                   <Clock className="h-5 w-5" />
-                                  {new Date(
+                                  {formatInstantInIST(
                                     meeting.start_time,
-                                  ).toLocaleTimeString([], {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
+                                    "hh:mm a",
+                                    "--:--",
+                                    { assumeNaiveIST: true },
+                                  )}
                                 </span>
                               </div>
                             </div>

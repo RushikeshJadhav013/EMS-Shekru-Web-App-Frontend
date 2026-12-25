@@ -718,3 +718,85 @@ export function formatISTChatSummaryTimestamp(
   }
   return formatInTimeZone(parsed, IST_TIMEZONE, 'MM/dd/yy');
 }
+
+/**
+ * Strictly parses an HTML `<input type="datetime-local">` value (`YYYY-MM-DDTHH:mm`
+ * or `YYYY-MM-DDTHH:mm:ss`) as wall-clock Asia/Kolkata (+05:30) time, rejecting
+ * non-4-digit years, invalid Gregorian dates, or malformed time parts.
+ */
+export function parseISTDateTimeLocal(value: string | null | undefined): Date | null {
+  if (!value || typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] !== undefined ? Number(match[6]) : 0;
+
+  if (
+    !isValidCalendarYMD(year, month, day) ||
+    !Number.isInteger(hour) ||
+    !Number.isInteger(minute) ||
+    !Number.isInteger(second) ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59 ||
+    second < 0 ||
+    second > 59
+  ) {
+    return null;
+  }
+
+  const parsed = new Date(
+    `${formatYMDParts(year, month, day)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}${IST_OFFSET}`,
+  );
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
+ * Converts a backend timestamp into `"YYYY-MM-DDTHH:mm"` in Asia/Kolkata for
+ * HTML `<input type="datetime-local">` prefilling without browser-TZ shifts.
+ */
+export function toISTDateTimeLocalValue(
+  input: string | number | Date | null | undefined,
+  options: ISTInstantParseOptions = {},
+): string {
+  const parsed = parseISTInstant(input, options);
+  if (!parsed) return '';
+  return formatInTimeZone(parsed, IST_TIMEZONE, "yyyy-MM-dd'T'HH:mm");
+}
+
+/**
+ * Adds a signed duration in minutes to an IST `datetime-local` string using exact
+ * instant arithmetic (handles cross-midnight, leap days, month/year rollovers).
+ */
+export function addMinutesISTDateTimeLocal(
+  value: string | null | undefined,
+  deltaMinutes: number,
+): string {
+  const start = parseISTDateTimeLocal(value);
+  if (!start || !Number.isFinite(deltaMinutes)) return '';
+  const end = new Date(start.getTime() + deltaMinutes * 60_000);
+  if (Number.isNaN(end.getTime())) return '';
+  return formatInTimeZone(end, IST_TIMEZONE, "yyyy-MM-dd'T'HH:mm");
+}
+
+/**
+ * Computes signed duration in whole minutes between two IST `datetime-local` or
+ * backend timestamp values. Returns null when either value is missing/invalid.
+ */
+export function getDiffMinutesIST(
+  startInput: string | null | undefined,
+  endInput: string | null | undefined,
+  options: ISTInstantParseOptions = {},
+): number | null {
+  const start = parseISTDateTimeLocal(startInput) || parseISTInstant(startInput, options);
+  const end = parseISTDateTimeLocal(endInput) || parseISTInstant(endInput, options);
+  if (!start || !end) return null;
+  return Math.round((end.getTime() - start.getTime()) / 60_000);
+}

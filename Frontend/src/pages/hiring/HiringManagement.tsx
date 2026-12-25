@@ -58,7 +58,15 @@ import {
 } from "lucide-react";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { formatDateIST, formatDateTimeIST } from "@/utils/timezone";
+import {
+  addMinutesISTDateTimeLocal,
+  formatCalendarYMD,
+  formatInstantInIST,
+  getDiffMinutesIST,
+  parseISTDateTimeLocal,
+  toISTDateTimeISO,
+  toISTDateTimeLocalValue,
+} from "@/utils/istCalendar";
 import { apiService, API_BASE_URL } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import SummaryCard from "@/components/ui/SummaryCard";
@@ -123,13 +131,13 @@ interface Interview {
   round_type: string;
   panel_members: number[];
   status:
-    | "scheduled"
-    | "completed"
-    | "cancelled"
-    | "rescheduled"
-    | "no_show"
-    | "selected"
-    | "rejected";
+  | "scheduled"
+  | "completed"
+  | "cancelled"
+  | "rescheduled"
+  | "no_show"
+  | "selected"
+  | "rejected";
   scheduled_by?: number;
   scheduled_at: string;
   updated_at: string | null;
@@ -1169,10 +1177,10 @@ export default function HiringManagement() {
       return;
     }
 
-    const startDate = new Date(start_time);
-    const endDate = new Date(end_time);
+    const startDate = parseISTDateTimeLocal(start_time);
+    const endDate = parseISTDateTimeLocal(end_time);
 
-    if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+    if (!startDate || !endDate) {
       toast({
         title: "Error",
         description: "Invalid dates selected",
@@ -1181,10 +1189,21 @@ export default function HiringManagement() {
       return;
     }
 
-    if (startDate >= endDate) {
+    if (startDate.getTime() >= endDate.getTime()) {
       toast({
         title: "Error",
         description: "End time must be after start time",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const startTimeIso = toISTDateTimeISO(startDate);
+    const endTimeIso = toISTDateTimeISO(endDate);
+    if (!startTimeIso || !endTimeIso) {
+      toast({
+        title: "Error",
+        description: "Invalid dates selected",
         variant: "destructive",
       });
       return;
@@ -1196,8 +1215,8 @@ export default function HiringManagement() {
       const payload = {
         candidate_id: parseInt(candidate_id),
         vacancy_id: parseInt(vacancy_id),
-        start_time: startDate.toISOString(),
-        end_time: endDate.toISOString(),
+        start_time: startTimeIso,
+        end_time: endTimeIso,
         mode,
         location,
         round_type,
@@ -1254,10 +1273,10 @@ export default function HiringManagement() {
       return;
     }
 
-    const startDate = new Date(start_time);
-    const endDate = new Date(end_time);
+    const startDate = parseISTDateTimeLocal(start_time);
+    const endDate = parseISTDateTimeLocal(end_time);
 
-    if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
+    if (!startDate || !endDate) {
       toast({
         title: "Error",
         description: "Invalid dates selected",
@@ -1266,10 +1285,43 @@ export default function HiringManagement() {
       return;
     }
 
-    if (startDate >= endDate) {
+    if (startDate.getTime() >= endDate.getTime()) {
       toast({
         title: "Error",
         description: "End time must be after start time",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const originalStartLocal = selectedInterview?.start_time
+      ? toISTDateTimeLocalValue(selectedInterview.start_time, {
+          assumeNaiveIST: true,
+        })
+      : "";
+    const originalEndLocal = selectedInterview?.end_time
+      ? toISTDateTimeLocalValue(selectedInterview.end_time, {
+          assumeNaiveIST: true,
+        })
+      : "";
+
+    const startTimeIso =
+      originalStartLocal && start_time === originalStartLocal
+        ? toISTDateTimeISO(selectedInterview.start_time, {
+            assumeNaiveIST: true,
+          })
+        : toISTDateTimeISO(startDate);
+    const endTimeIso =
+      originalEndLocal && end_time === originalEndLocal
+        ? toISTDateTimeISO(selectedInterview.end_time, {
+            assumeNaiveIST: true,
+          })
+        : toISTDateTimeISO(endDate);
+
+    if (!startTimeIso || !endTimeIso) {
+      toast({
+        title: "Error",
+        description: "Invalid dates selected",
         variant: "destructive",
       });
       return;
@@ -1279,8 +1331,8 @@ export default function HiringManagement() {
     try {
       // Precise payload as per USER spec
       const payload = {
-        start_time: startDate.toISOString(),
-        end_time: endDate.toISOString(),
+        start_time: startTimeIso,
+        end_time: endTimeIso,
         mode,
         location,
         round_type,
@@ -2639,9 +2691,10 @@ export default function HiringManagement() {
                             }}
                           >
                             {candidate.applied_at
-                              ? formatDateIST(
+                              ? formatInstantInIST(
                                   candidate.applied_at,
                                   "MMM dd, yyyy",
+                                  "N/A",
                                 )
                               : "N/A"}
                           </TableCell>
@@ -3054,9 +3107,11 @@ export default function HiringManagement() {
                                 }}
                               >
                                 {interview.start_time
-                                  ? formatDateIST(
+                                  ? formatInstantInIST(
                                       interview.start_time,
                                       "MMM dd, yyyy",
+                                      "N/A",
+                                      { assumeNaiveIST: true },
                                     )
                                   : "N/A"}
                               </span>
@@ -3069,13 +3124,20 @@ export default function HiringManagement() {
                                 }}
                               >
                                 {interview.start_time
-                                  ? formatDateIST(
+                                  ? formatInstantInIST(
                                       interview.start_time,
                                       "hh:mm a",
+                                      "",
+                                      { assumeNaiveIST: true },
                                     )
                                   : ""}
                                 {interview.end_time
-                                  ? ` - ${formatDateIST(interview.end_time, "hh:mm a")}`
+                                  ? ` - ${formatInstantInIST(
+                                      interview.end_time,
+                                      "hh:mm a",
+                                      "",
+                                      { assumeNaiveIST: true },
+                                    )}`
                                   : ""}
                               </span>
                             </div>
@@ -3187,15 +3249,15 @@ export default function HiringManagement() {
                                   className={cn(
                                     "w-full max-w-[120px] h-8 capitalize border-2 border-[#000000]",
                                     interview.status === "scheduled" &&
-                                      "text-blue-600 bg-blue-50 border-blue-200",
+                                    "text-blue-600 bg-blue-50 border-blue-200",
                                     interview.status === "completed" &&
-                                      "text-emerald-600 bg-emerald-50 border-emerald-200",
+                                    "text-emerald-600 bg-emerald-50 border-emerald-200",
                                     interview.status === "cancelled" &&
-                                      "text-red-600 bg-red-50 border-red-200",
+                                    "text-red-600 bg-red-50 border-red-200",
                                     interview.status === "rescheduled" &&
-                                      "text-amber-600 bg-amber-50 border-amber-200",
+                                    "text-amber-600 bg-amber-50 border-amber-200",
                                     interview.status === "no_show" &&
-                                      "text-slate-600 bg-slate-50 border-slate-200",
+                                    "text-slate-600 bg-slate-50 border-slate-200",
                                   )}
                                 >
                                   <SelectValue>
@@ -3290,10 +3352,16 @@ export default function HiringManagement() {
                                     ),
                                     vacancy_id: String(interview.vacancy_id),
                                     start_time: interview.start_time
-                                      ? interview.start_time.slice(0, 16)
+                                      ? toISTDateTimeLocalValue(
+                                          interview.start_time,
+                                          { assumeNaiveIST: true },
+                                        )
                                       : "",
                                     end_time: interview.end_time
-                                      ? interview.end_time.slice(0, 16)
+                                      ? toISTDateTimeLocalValue(
+                                          interview.end_time,
+                                          { assumeNaiveIST: true },
+                                        )
                                       : "",
                                     mode: interview.mode,
                                     location: interview.location,
@@ -3892,8 +3960,16 @@ export default function HiringManagement() {
                             {int.candidate_name} • {int.round_type}
                           </span>
                           <span className="text-muted-foreground">
-                            {formatDateTimeIST(int.start_time, "MMM dd, yyyy")}{" "}
-                            • {formatDateTimeIST(int.start_time, "hh:mm a")}
+                            {formatInstantInIST(
+                              int.start_time,
+                              "MMM dd, yyyy",
+                              "N/A",
+                              { assumeNaiveIST: true },
+                            )}{" "}
+                            •{" "}
+                            {formatInstantInIST(int.start_time, "hh:mm a", "", {
+                              assumeNaiveIST: true,
+                            })}
                           </span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
@@ -3902,15 +3978,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                                "bg-blue-50 text-blue-700 border-blue-200",
+                              "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                                "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                                "bg-red-50 text-red-700 border-red-200",
+                              "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                                "bg-amber-50 text-amber-700 border-amber-200",
+                              "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                                "bg-slate-50 text-slate-700 border-slate-200",
+                              "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -3971,9 +4047,10 @@ export default function HiringManagement() {
                     <p className="text-xs text-muted-foreground mt-3">
                       Applied on{" "}
                       {selectedCandidate.applied_at
-                        ? formatDateTimeIST(
+                        ? formatInstantInIST(
                             selectedCandidate.applied_at,
                             "MMM dd, yyyy",
+                            "N/A",
                           )
                         : "N/A"}
                     </p>
@@ -4014,9 +4091,10 @@ export default function HiringManagement() {
                         </span>
                         <span className="font-medium">
                           {selectedCandidate.interview_date
-                            ? formatDateIST(
+                            ? formatCalendarYMD(
                                 selectedCandidate.interview_date,
                                 "MMM dd, yyyy",
+                                "N/A",
                               )
                             : "N/A"}
                         </span>
@@ -4180,8 +4258,16 @@ export default function HiringManagement() {
                             {int.round_type}
                           </span>
                           <span className="text-muted-foreground">
-                            {formatDateTimeIST(int.start_time, "MMM dd, yyyy")}{" "}
-                            • {formatDateTimeIST(int.start_time, "hh:mm a")}
+                            {formatInstantInIST(
+                              int.start_time,
+                              "MMM dd, yyyy",
+                              "N/A",
+                              { assumeNaiveIST: true },
+                            )}{" "}
+                            •{" "}
+                            {formatInstantInIST(int.start_time, "hh:mm a", "", {
+                              assumeNaiveIST: true,
+                            })}
                           </span>
                         </div>
                         <div className="flex items-center gap-3 shrink-0">
@@ -4198,15 +4284,15 @@ export default function HiringManagement() {
                             className={cn(
                               "capitalize text-[10px] py-1 border-opacity-50",
                               int.status === "scheduled" &&
-                                "bg-blue-50 text-blue-700 border-blue-200",
+                              "bg-blue-50 text-blue-700 border-blue-200",
                               int.status === "completed" &&
-                                "bg-emerald-50 text-emerald-700 border-emerald-200",
+                              "bg-emerald-50 text-emerald-700 border-emerald-200",
                               int.status === "cancelled" &&
-                                "bg-red-50 text-red-700 border-red-200",
+                              "bg-red-50 text-red-700 border-red-200",
                               int.status === "rescheduled" &&
-                                "bg-amber-50 text-amber-700 border-amber-200",
+                              "bg-amber-50 text-amber-700 border-amber-200",
                               int.status === "no_show" &&
-                                "bg-slate-50 text-slate-700 border-slate-200",
+                              "bg-slate-50 text-slate-700 border-slate-200",
                             )}
                           >
                             {int.status.replace("_", " ")}
@@ -4363,7 +4449,7 @@ export default function HiringManagement() {
                         (v.status === "open" ||
                           (selectedCandidate &&
                             Number(v.vacancy_id) ===
-                              Number(selectedCandidate.vacancy_id))),
+                            Number(selectedCandidate.vacancy_id))),
                     );
                     if (selectableVacancies.length === 0) {
                       return (
@@ -4598,23 +4684,22 @@ export default function HiringManagement() {
                             const id = Number(empId);
                             const newMembers = isSelected
                               ? shortlistFormData.panel_members.filter(
-                                  (m) => m !== id,
-                                )
+                                (m) => m !== id,
+                              )
                               : [...shortlistFormData.panel_members, id];
                             setShortlistFormData({
                               ...shortlistFormData,
                               panel_members: newMembers,
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isSelected
-                              ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm"
-                              : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                          }`}
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
+                            ? "bg-blue-50 border-blue-200 dark:bg-blue-900/20 dark:border-blue-800 shadow-sm"
+                            : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
+                            }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => {}} // Handled by div onClick
+                            onCheckedChange={() => { }} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -4803,16 +4888,12 @@ export default function HiringManagement() {
                       const newStartTime = e.target.value;
                       let newEndTime = interviewFormData.end_time;
                       if (newStartTime && interviewFormData.duration_minutes) {
-                        const start = new Date(newStartTime);
-                        if (!isNaN(start.getTime())) {
-                          const end = new Date(
-                            start.getTime() +
-                              interviewFormData.duration_minutes * 60000,
-                          );
-                          // Adjust for local timezone to get proper local ISO string for datetime-local
-                          const offset = end.getTimezoneOffset() * 60000;
-                          const localEnd = new Date(end.getTime() - offset);
-                          newEndTime = localEnd.toISOString().slice(0, 16);
+                        const computedEnd = addMinutesISTDateTimeLocal(
+                          newStartTime,
+                          interviewFormData.duration_minutes,
+                        );
+                        if (computedEnd) {
+                          newEndTime = computedEnd;
                         }
                       } else if (!newStartTime) {
                         newEndTime = "";
@@ -4838,16 +4919,12 @@ export default function HiringManagement() {
                       const newEndTime = e.target.value;
                       let newDuration = interviewFormData.duration_minutes;
                       if (interviewFormData.start_time && newEndTime) {
-                        const start = new Date(interviewFormData.start_time);
-                        const end = new Date(newEndTime);
-                        if (
-                          !isNaN(start.getTime()) &&
-                          !isNaN(end.getTime()) &&
-                          end > start
-                        ) {
-                          newDuration = Math.round(
-                            (end.getTime() - start.getTime()) / 60000,
-                          );
+                        const diffMins = getDiffMinutesIST(
+                          interviewFormData.start_time,
+                          newEndTime,
+                        );
+                        if (diffMins !== null && diffMins > 0) {
+                          newDuration = diffMins;
                         }
                       } else if (!newEndTime) {
                         // Maybe reset duration to default or keep as is?
@@ -4903,15 +4980,15 @@ export default function HiringManagement() {
                       className={cn(
                         "capitalize font-medium rounded-xl border-2 border-[#000000]",
                         interviewFormData.status === "scheduled" &&
-                          "text-blue-600 bg-blue-50 border-blue-200",
+                        "text-blue-600 bg-blue-50 border-blue-200",
                         interviewFormData.status === "completed" &&
-                          "text-emerald-600 bg-emerald-50 border-emerald-200",
+                        "text-emerald-600 bg-emerald-50 border-emerald-200",
                         interviewFormData.status === "cancelled" &&
-                          "text-red-600 bg-red-50 border-red-200",
+                        "text-red-600 bg-red-50 border-red-200",
                         interviewFormData.status === "rescheduled" &&
-                          "text-amber-600 bg-amber-50 border-amber-200",
+                        "text-amber-600 bg-amber-50 border-amber-200",
                         interviewFormData.status === "no_show" &&
-                          "text-slate-600 bg-slate-50 border-slate-200",
+                        "text-slate-600 bg-slate-50 border-slate-200",
                       )}
                     >
                       <SelectValue>
@@ -4984,8 +5061,8 @@ export default function HiringManagement() {
                           onClick={() => {
                             const newMembers = isSelected
                               ? interviewFormData.panel_members.filter(
-                                  (m) => m !== empId,
-                                )
+                                (m) => m !== empId,
+                              )
                               : [...interviewFormData.panel_members, empId];
 
                             const names = newMembers.map((id) => {
@@ -5002,15 +5079,14 @@ export default function HiringManagement() {
                               interviewer_name: names.join(", "),
                             });
                           }}
-                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${
-                            isSelected
-                              ? "bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm"
-                              : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
-                          }`}
+                          className={`flex items-center gap-3 p-2.5 rounded-xl cursor-pointer transition-all border ${isSelected
+                            ? "bg-violet-50 border-violet-200 dark:bg-violet-900/20 dark:border-violet-800 shadow-sm"
+                            : "hover:bg-slate-50 border-slate-100 dark:hover:bg-slate-800/50 dark:border-slate-800"
+                            }`}
                         >
                           <Checkbox
                             checked={isSelected}
-                            onCheckedChange={() => {}} // Handled by div onClick
+                            onCheckedChange={() => { }} // Handled by div onClick
                             className="pointer-events-none rounded-md"
                           />
                           <div className="flex flex-col min-w-0">
@@ -5051,14 +5127,12 @@ export default function HiringManagement() {
                       const newDuration = vals[0];
                       let newEndTime = interviewFormData.end_time;
                       if (interviewFormData.start_time) {
-                        const start = new Date(interviewFormData.start_time);
-                        if (!isNaN(start.getTime())) {
-                          const end = new Date(
-                            start.getTime() + newDuration * 60000,
-                          );
-                          const offset = end.getTimezoneOffset() * 60000;
-                          const localEnd = new Date(end.getTime() - offset);
-                          newEndTime = localEnd.toISOString().slice(0, 16);
+                        const computedEnd = addMinutesISTDateTimeLocal(
+                          interviewFormData.start_time,
+                          newDuration,
+                        );
+                        if (computedEnd) {
+                          newEndTime = computedEnd;
                         }
                       }
                       setInterviewFormData({
@@ -5152,15 +5226,15 @@ export default function HiringManagement() {
                   className={cn(
                     "capitalize px-3 py-1 font-semibold text-xs shrink-0 self-start sm:self-center border shadow-sm",
                     selectedInterview?.status === "scheduled" &&
-                      "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
+                    "bg-blue-600 hover:bg-blue-700 text-white border-blue-700",
                     selectedInterview?.status === "completed" &&
-                      "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
+                    "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700",
                     selectedInterview?.status === "cancelled" &&
-                      "bg-red-600 hover:bg-red-700 text-white border-red-700",
+                    "bg-red-600 hover:bg-red-700 text-white border-red-700",
                     selectedInterview?.status === "rescheduled" &&
-                      "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
+                    "bg-amber-600 hover:bg-amber-700 text-white border-amber-700",
                     selectedInterview?.status === "no_show" &&
-                      "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
+                    "bg-slate-600 hover:bg-slate-700 text-white border-slate-700",
                   )}
                 >
                   {selectedInterview?.status === "no_show"
@@ -5180,17 +5254,29 @@ export default function HiringManagement() {
                   </span>
                   <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
                     {selectedInterview.start_time
-                      ? formatDateIST(
+                      ? formatInstantInIST(
                           selectedInterview.start_time,
                           "MMM dd, yyyy",
+                          "N/A",
+                          { assumeNaiveIST: true },
                         )
                       : "N/A"}{" "}
                     |{" "}
                     {selectedInterview.start_time
-                      ? formatDateIST(selectedInterview.start_time, "hh:mm a")
+                      ? formatInstantInIST(
+                          selectedInterview.start_time,
+                          "hh:mm a",
+                          "",
+                          { assumeNaiveIST: true },
+                        )
                       : ""}
                     {selectedInterview.end_time
-                      ? ` - ${formatDateIST(selectedInterview.end_time, "hh:mm a")}`
+                      ? ` - ${formatInstantInIST(
+                          selectedInterview.end_time,
+                          "hh:mm a",
+                          "",
+                          { assumeNaiveIST: true },
+                        )}`
                       : ""}
                   </p>
                 </div>
@@ -5217,15 +5303,15 @@ export default function HiringManagement() {
                   <p className="text-sm font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed text-slate-800 dark:text-slate-200">
                     {selectedInterview.interviewer_name ||
                       (selectedInterview.panel_members &&
-                      selectedInterview.panel_members.length > 0
+                        selectedInterview.panel_members.length > 0
                         ? selectedInterview.panel_members
-                            .map((id) => {
-                              const emp = allEmployees.find(
-                                (e) => Number(e.id || e.user_id) === Number(id),
-                              );
-                              return emp ? emp.name : `ID: ${id}`;
-                            })
-                            .join(", ")
+                          .map((id) => {
+                            const emp = allEmployees.find(
+                              (e) => Number(e.id || e.user_id) === Number(id),
+                            );
+                            return emp ? emp.name : `ID: ${id}`;
+                          })
+                          .join(", ")
                         : "Not assigned")}
                   </p>
                 </div>

@@ -10,8 +10,18 @@ import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/hooks/use-toast';
 import { Calendar, Clock, Users, CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
-import { format, addDays, subDays, startOfWeek, endOfWeek, eachDayOfInterval, isSameDay } from 'date-fns';
-import { formatIST, formatDateIST, nowIST } from '@/utils/timezone';
+import { format, startOfWeek, endOfWeek, eachDayOfInterval } from 'date-fns';
+import {
+  addCalendarDaysYMD,
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatLocalPickerDateToYMD,
+  getCalendarMonthBoundsYMD,
+  getDaysInMonth,
+  getISTTodayAsLocalPickerDate,
+  getTodayISTYMD,
+  parseYMDToLocalPickerDate,
+} from '@/utils/istCalendar';
 
 interface Shift {
   shift_id: number;
@@ -54,7 +64,7 @@ export default function TeamShifts() {
   const [schedule, setSchedule] = useState<UserShiftSchedule | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
-  const [currentDate, setCurrentDate] = useState(new Date());
+  const [currentDate, setCurrentDate] = useState<Date>(() => getISTTodayAsLocalPickerDate());
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
 
@@ -66,13 +76,17 @@ export default function TeamShifts() {
     if (viewMode === 'week') {
       const weekStart = startOfWeek(currentDate, { weekStartsOn: 1 });
       const weekEnd = endOfWeek(currentDate, { weekStartsOn: 1 });
-      setStartDate(format(weekStart, 'yyyy-MM-dd'));
-      setEndDate(format(weekEnd, 'yyyy-MM-dd'));
+      setStartDate(formatLocalPickerDateToYMD(weekStart));
+      setEndDate(formatLocalPickerDateToYMD(weekEnd));
     } else {
-      const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-      const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
-      setStartDate(format(monthStart, 'yyyy-MM-dd'));
-      setEndDate(format(monthEnd, 'yyyy-MM-dd'));
+      const bounds = getCalendarMonthBoundsYMD(
+        currentDate.getFullYear(),
+        currentDate.getMonth() + 1,
+      );
+      if (bounds) {
+        setStartDate(bounds.startYMD);
+        setEndDate(bounds.endYMD);
+      }
     }
   }, [currentDate, viewMode]);
 
@@ -96,11 +110,18 @@ export default function TeamShifts() {
 
   const navigateDate = (direction: 'prev' | 'next') => {
     if (viewMode === 'week') {
-      setCurrentDate(addDays(currentDate, direction === 'next' ? 7 : -7));
+      const baseYmd = formatLocalPickerDateToYMD(currentDate);
+      const nextYmd = addCalendarDaysYMD(baseYmd, direction === 'next' ? 7 : -7);
+      const parsed = parseYMDToLocalPickerDate(nextYmd);
+      if (parsed) setCurrentDate(parsed);
     } else {
-      const newDate = new Date(currentDate);
-      newDate.setMonth(newDate.getMonth() + (direction === 'next' ? 1 : -1));
-      setCurrentDate(newDate);
+      const delta = direction === 'next' ? 1 : -1;
+      const totalMonths = currentDate.getFullYear() * 12 + currentDate.getMonth() + delta;
+      const targetYear = Math.floor(totalMonths / 12);
+      const targetMonth1 = (((totalMonths % 12) + 12) % 12) + 1;
+      const maxDay = getDaysInMonth(targetYear, targetMonth1);
+      const clampedDay = Math.min(currentDate.getDate(), maxDay);
+      setCurrentDate(new Date(targetYear, targetMonth1 - 1, clampedDay));
     }
   };
 
@@ -110,27 +131,30 @@ export default function TeamShifts() {
   };
 
   const getMonthDays = () => {
-    const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-    const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
+    const bounds = getCalendarMonthBoundsYMD(
+      currentDate.getFullYear(),
+      currentDate.getMonth() + 1,
+    );
+    const monthStart = parseYMDToLocalPickerDate(bounds?.startYMD) || new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+    const monthEnd = parseYMDToLocalPickerDate(bounds?.endYMD) || new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
     return eachDayOfInterval({ start: monthStart, end: monthEnd });
   };
 
   const getAssignmentForDate = (date: Date) => {
     if (!schedule) return null;
-    const dateStr = format(date, 'yyyy-MM-dd');
-    return schedule.assignments.find(a => a.assignment_date === dateStr);
+    const dateStr = formatLocalPickerDateToYMD(date);
+    return schedule.assignments.find(a => extractCalendarYMD(a.assignment_date) === dateStr);
   };
 
   const getStatusBadge = (assignment: ShiftAssignment | null) => {
     if (!assignment) return null;
-    const assignmentDate = new Date(assignment.assignment_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    assignmentDate.setHours(0, 0, 0, 0);
+    const assignmentYmd = extractCalendarYMD(assignment.assignment_date);
+    const todayYmd = getTodayISTYMD();
+    if (!assignmentYmd) return null;
 
-    if (assignmentDate < today) {
+    if (assignmentYmd < todayYmd) {
       return <span style={{ color: "#16A34A", fontSize: "12px", fontWeight: "bold" }}>Past</span>;
-    } else if (assignmentDate.getTime() === today.getTime()) {
+    } else if (assignmentYmd === todayYmd) {
       return <span style={{ color: "#D97706", fontSize: "12px", fontWeight: "bold" }}>Today</span>;
     } else {
       return <span style={{ color: "#DC2626", fontSize: "12px", fontWeight: "bold" }}>Upcoming</span>;
@@ -198,7 +222,7 @@ export default function TeamShifts() {
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setCurrentDate(new Date())}
+                onClick={() => setCurrentDate(getISTTodayAsLocalPickerDate())}
                 style={{ color: "#000000", fontSize: "12px" }}
               >
                 Today
@@ -243,10 +267,11 @@ export default function TeamShifts() {
                   <div className="grid grid-cols-7 gap-2">
                     {getWeekDays().map((day) => {
                       const assignment = getAssignmentForDate(day);
-                      const isToday = isSameDay(day, new Date());
+                      const dayYmd = formatLocalPickerDateToYMD(day);
+                      const isToday = dayYmd === getTodayISTYMD();
                       return (
                         <div
-                          key={day.toISOString()}
+                          key={dayYmd}
                           className={`border rounded-lg p-3 min-h-[120px] ${isToday ? 'bg-blue-50 dark:bg-blue-950 border-blue-300' : ''
                             }`}
                         >
@@ -284,10 +309,11 @@ export default function TeamShifts() {
                     </div>
                     {getMonthDays().map((day) => {
                       const assignment = getAssignmentForDate(day);
-                      const isToday = isSameDay(day, new Date());
+                      const dayYmd = formatLocalPickerDateToYMD(day);
+                      const isToday = dayYmd === getTodayISTYMD();
                       return (
                         <div
-                          key={day.toISOString()}
+                          key={dayYmd}
                           className={`border rounded-lg p-2 min-h-[80px] ${isToday ? 'border-blue-300' : ''}`}
                         >
                           <div style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="mb-1">
@@ -302,12 +328,11 @@ export default function TeamShifts() {
                                   fontFamily: "Inter, system-ui, -apple-system, sans-serif", 
                                   fontSize: "12px",
                                   color: (function() {
-                                    const aDate = new Date(assignment.assignment_date);
-                                    aDate.setHours(0,0,0,0);
-                                    const today = new Date();
-                                    today.setHours(0,0,0,0);
-                                    if (aDate < today) return "#16A34A";
-                                    if (aDate.getTime() === today.getTime()) return "#D97706";
+                                    const aYmd = extractCalendarYMD(assignment.assignment_date);
+                                    const todayYmd = getTodayISTYMD();
+                                    if (!aYmd) return "#64748B";
+                                    if (aYmd < todayYmd) return "#16A34A";
+                                    if (aYmd === todayYmd) return "#D97706";
                                     return "#DC2626";
                                   })()
                                 }}>
@@ -351,7 +376,7 @@ export default function TeamShifts() {
                       {schedule.upcoming_shifts.map((assignment) => (
                         <TableRow key={assignment.assignment_id}>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                            {formatDateIST(assignment.assignment_date, 'MMM dd, yyyy')}
+                            {formatCalendarYMD(assignment.assignment_date, 'MMM dd, yyyy', '-')}
                           </TableCell>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.shift?.name || 'N/A'}</TableCell>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
@@ -398,7 +423,7 @@ export default function TeamShifts() {
                       {schedule.past_shifts.map((assignment) => (
                         <TableRow key={assignment.assignment_id}>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                            {formatDateIST(assignment.assignment_date, 'MMM dd, yyyy')}
+                            {formatCalendarYMD(assignment.assignment_date, 'MMM dd, yyyy', '-')}
                           </TableCell>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{assignment.shift?.name || 'N/A'}</TableCell>
                           <TableCell style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>

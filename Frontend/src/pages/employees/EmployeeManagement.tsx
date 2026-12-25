@@ -49,7 +49,6 @@ import { useChat } from '@/contexts/ChatContext';
 import { User, type UserRole } from '@/types';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatDateIST } from '@/utils/timezone';
 import {
   extractCalendarYMD,
   formatCalendarYMD,
@@ -760,7 +759,7 @@ const buildEmployeeExportPDFBlob = (
       margin,
       62,
     );
-    doc.text(`Generated: ${formatDateIST(new Date(), 'MMM dd, yyyy')}`, margin, 78);
+    doc.text(`Generated: ${formatCalendarYMD(getTodayISTYMD(), 'MMM dd, yyyy')}`, margin, 78);
     doc.text(`Total Employees: ${records.length}`, pageWidth - margin, 78, { align: 'right' });
 
     doc.setFillColor(79, 70, 229);
@@ -2385,7 +2384,7 @@ export default function EmployeeManagement() {
       const role = normalizeRole(data.role);
       const designation = (data.designation || '').trim().replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, '');
       const address = (data.address || '').trim();
-      const joiningDate = data.joiningdate || new Date().toISOString().split('T')[0];
+      const joiningDate = data.joiningdate || getTodayISTYMD();
       const status = data.status || 'active';
       const gender = (data.gender || '').trim();
       const employeeType = normalizeEmployeeType(data.employeetype);
@@ -2664,7 +2663,7 @@ export default function EmployeeManagement() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `employees_${new Date().toISOString().split('T')[0]}.${exportType}`;
+      a.download = `employees_${getTodayISTYMD()}.${exportType}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);

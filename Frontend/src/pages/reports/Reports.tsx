@@ -37,9 +37,9 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { cn } from '@/lib/utils';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatIST } from '@/utils/timezone';
 import {
   formatCalendarYMD,
+  formatInstantInIST,
   getCalendarMonthBoundsYMD,
   getISTYearMonthDay,
 } from '@/utils/istCalendar';
@@ -566,7 +566,7 @@ export default function Reports() {
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-2">
                 <Calendar className="h-4 w-4 shrink-0 text-blue-500" />
-                <span className="text-black dark:text-slate-200 font-medium">{formatIST(new Date(), 'EEEE, dd MMM yyyy')}</span>
+                <span className="text-black dark:text-slate-200 font-medium">{formatInstantInIST(new Date(), 'EEEE, dd MMM yyyy', '')}</span>
               </p>
             </div>
           </div>

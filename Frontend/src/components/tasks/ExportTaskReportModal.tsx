@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiService } from "@/lib/api";
-import { formatDateIST } from "@/utils/timezone";
+import { getTodayISTYMD } from "@/utils/istCalendar";
 import {
   buildTaskReportFilename,
   mapTaskExportPriority,
@@ -490,7 +490,7 @@ export const ExportTaskReportModal: React.FC<ExportTaskReportModalProps> = ({
       anchor.href = objectUrl;
       anchor.download = buildTaskReportFilename(
         validatedFormat,
-        formatDateIST(new Date(), "yyyy-MM-dd"),
+        getTodayISTYMD(),
       );
       anchor.rel = "noopener noreferrer";
       anchor.style.display = "none";

@@ -41,6 +41,7 @@ import {
 import {
   formatCalendarYMD,
   getTodayISTYMD,
+  toISTDateTimeISO,
   toISTStartOfDayISO,
 } from '@/utils/istCalendar';
 
@@ -479,7 +480,7 @@ export default function AddExpensePage() {
       costCenter,
       projectClient,
       supportingFiles,
-      createdAt: new Date().toISOString(),
+      createdAt: toISTDateTimeISO(new Date()),
       submittedBy: {
         id: user?.id,
         user_id: user?.id,
