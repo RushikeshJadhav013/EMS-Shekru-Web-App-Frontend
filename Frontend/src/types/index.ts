@@ -58,6 +58,7 @@ export interface AttendanceRecord {
   remarks?: string;
   taskDeadlineReason?: string;
   taskPendingReason?: string; // Deprecated: kept for backward compatibility
+  offlineReason?: string | null;
 
   // New fields from API
   checkInLocationLabel?: string | null;
