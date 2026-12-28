@@ -44,6 +44,7 @@ import {
   toISTDateTimeISO,
   toISTStartOfDayISO,
 } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
 
 // Local storage key shared with Admin Expense management module
 const EXPENSES_STORAGE_KEY = 'staffly_expenses_data';
@@ -480,7 +481,7 @@ export default function AddExpensePage() {
       costCenter,
       projectClient,
       supportingFiles,
-      createdAt: toISTDateTimeISO(new Date()),
+      createdAt: toISTDateTimeISO(getSyncedNowDate()),
       submittedBy: {
         id: user?.id,
         user_id: user?.id,

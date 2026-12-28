@@ -21,12 +21,14 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, todayIST } from '@/utils/timezone';
+import { formatIST } from '@/utils/timezone';
 import {
   extractCalendarYMD,
+  formatInstantInIST,
   getInclusiveCalendarDays,
   getTodayISTYMD,
 } from '@/utils/istCalendar';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
 import TruncatedText from '@/components/ui/TruncatedText';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -56,6 +58,7 @@ const TeamLeadDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     teamSize: 0,
@@ -107,7 +110,7 @@ const TeamLeadDashboard: React.FC = () => {
         const tasks = await apiService.getMyTasks();
 
         // Fetch today's attendance for accurate online/offline status
-        const todayStr = todayIST(); // Use todayIST() for consistent date format
+        const todayStr = getTodayISTYMD(); // Synced IST YYYY-MM-DD
         console.log('🔍 Fetching attendance for date:', todayStr, 'department:', user.department);
 
         let todayAttendance: any[] = [];
@@ -165,7 +168,7 @@ const TeamLeadDashboard: React.FC = () => {
             };
 
             // Filter tasks specifically for TODAY's date
-            const todayDateStr = todayIST(); // Format: YYYY-MM-DD
+            const todayDateStr = getTodayISTYMD(); // Synced IST Format: YYYY-MM-DD
 
             const todayTasks = employeeTasks.filter((task: any) => {
               // Check all possible date fields
@@ -607,7 +610,7 @@ const TeamLeadDashboard: React.FC = () => {
               </h1>
               <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
                 <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-                {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+                {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
               </p>
             </div>
           </div>

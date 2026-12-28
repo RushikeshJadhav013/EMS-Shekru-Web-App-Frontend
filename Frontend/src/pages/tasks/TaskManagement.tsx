@@ -107,8 +107,10 @@ import {
   formatInstantInIST,
   getISTDateGroupLabel,
   getISTTodayAsLocalPickerDate,
+  getISTYearMonthDay,
   getTodayISTYMD,
 } from "@/utils/istCalendar";
+import { getSyncedNowDate } from "@/services/serverTime";
 import { apiService, TaskAttachmentOut, TaskCommentOut } from "@/lib/api";
 import { ExportTaskReportModal } from "@/components/tasks/ExportTaskReportModal";
 import {
@@ -442,7 +444,7 @@ const frontendToBackendStatus: Record<BaseTask["status"], string> = {
 };
 
 const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
-  const nowIso = new Date().toISOString();
+  const nowIso = getSyncedNowDate().toISOString();
   const createdAt = task.created_at ?? nowIso;
   const updatedAt = task.updated_at ?? createdAt;
   const deadlineYmd = extractCalendarYMD(task.due_date) ?? "";
@@ -924,11 +926,11 @@ const TaskManagement: React.FC = () => {
     "all" | "monthly" | "quarterly" | "custom"
   >("all");
   const [exportMonth, setExportMonth] = useState<string>(
-    String(new Date().getMonth() + 1),
+    String(getISTYearMonthDay().month),
   );
   const [exportQuarter, setExportQuarter] = useState<string>("1");
   const [exportYear, setExportYear] = useState<string>(
-    String(new Date().getFullYear()),
+    String(getISTYearMonthDay().year),
   );
   const [exportStartDate, setExportStartDate] = useState("");
   const [exportEndDate, setExportEndDate] = useState("");
@@ -3955,7 +3957,7 @@ const TaskManagement: React.FC = () => {
                 updated.updated_at &&
                 updated.updated_at !== (originalComment.updated_at || originalComment.created_at)
                   ? updated.updated_at
-                  : new Date().toISOString(),
+                  : getSyncedNowDate().toISOString(),
             }
           : {
               ...originalComment,

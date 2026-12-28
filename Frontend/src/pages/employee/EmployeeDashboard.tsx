@@ -25,8 +25,10 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, todayIST, parseToIST } from '@/utils/timezone';
-import { extractCalendarYMD, formatCalendarYMD, getTodayISTYMD } from '@/utils/istCalendar';
+import { formatIST } from '@/utils/timezone';
+import { extractCalendarYMD, formatCalendarYMD, formatInstantInIST, getTodayISTYMD, parseISTInstant } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -38,6 +40,8 @@ const EmployeeDashboard: React.FC = () => {
   const { t, language } = useLanguage();
   const { leaveBalance } = useLeaveBalance();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     tasksAssigned: 0,
@@ -119,7 +123,7 @@ const EmployeeDashboard: React.FC = () => {
         setMyTasks(sortedTasks);
 
         // --- Fetch & Build Recent Activities (for Today) ---
-        const today = todayIST(); // YYYY-MM-DD
+        const today = getTodayISTYMD(); // Synced IST YYYY-MM-DD
         const activities: ActivityItem[] = [];
 
         // 1. Attendance
@@ -181,8 +185,8 @@ const EmployeeDashboard: React.FC = () => {
 
             // Time to display
             const rawTime = isUpdatedToday ? t.updated_at : t.created_at;
-            const timeObj = rawTime ? new Date(rawTime) : new Date();
-            const timeStr = formatIST(timeObj, 'hh:mm a');
+            const timeObj = rawTime ? parseISTInstant(rawTime) || getSyncedNowDate() : getSyncedNowDate();
+            const timeStr = formatInstantInIST(timeObj, 'hh:mm a', '--:--');
 
             if (isCreatedToday) {
               activities.push({
@@ -328,7 +332,7 @@ const EmployeeDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>
@@ -437,8 +441,8 @@ const EmployeeDashboard: React.FC = () => {
                   const isCancelled = status === 'cancelled';
                   const isInProgress = status === 'in-progress' || status === 'inprogress';
 
-                  // Date logic (Asia/Kolkata calendar YYYY-MM-DD)
-                  const today = getTodayISTYMD();
+                  // Date logic (Asia/Kolkata calendar YYYY-MM-DD, synced & auto-refreshed across midnight)
+                  const today = syncedTodayYMD;
                   const rawDueDate = task.dueDate || task.due_date;
                   const dueDate = extractCalendarYMD(rawDueDate);
                   const isDueToday = dueDate === today;

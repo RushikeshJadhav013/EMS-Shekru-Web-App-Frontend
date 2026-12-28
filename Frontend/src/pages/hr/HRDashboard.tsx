@@ -23,7 +23,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatTimeIST, formatIST, todayIST, formatDateIST } from '@/utils/timezone';
+import { formatTimeIST, formatIST, formatDateIST } from '@/utils/timezone';
+import { formatInstantInIST, getTodayISTYMD, toISTDateTimeISO } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -44,6 +47,7 @@ const HRDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     totalEmployees: 0,
@@ -85,7 +89,7 @@ const HRDashboard: React.FC = () => {
       }));
 
       // Enhanced Recent Activities Logic - Fetch today's records for accurate timing
-      const todayDateStr = todayIST();
+      const todayDateStr = getTodayISTYMD();
 
       // 1. Initial filter from dashboard data (tasks, leaves, etc.)
       let activities = (Array.isArray(activityFeed) ? activityFeed : []).filter((a: any) => {
@@ -216,14 +220,14 @@ const HRDashboard: React.FC = () => {
       await apiService.approveWFHRequest(requestId, approved, reason);
 
       // Update local state optimistically
-      const currentTime = new Date();
+      const currentTime = getSyncedNowDate();
       setWfhRequests(prev =>
         prev.map(req =>
           req.id === requestId
             ? {
               ...req,
               status: action === 'approve' ? 'approved' : 'rejected',
-              updated_at: currentTime.toISOString(),
+              updated_at: toISTDateTimeISO(currentTime),
               approved_by: user?.name || 'HR',
               rejection_reason: action === 'reject' ? reason : undefined
             }
@@ -497,7 +501,7 @@ const HRDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm text-slate-700 dark:text-slate-300">
               <CalendarDays className="h-4 w-4 shrink-0 text-slate-700 dark:text-slate-300" />
-              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>

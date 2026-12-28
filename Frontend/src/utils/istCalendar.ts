@@ -7,6 +7,7 @@
  */
 
 import { formatInTimeZone } from 'date-fns-tz';
+import { getSyncedNowDate } from '@/services/serverTime';
 
 export const IST_TIMEZONE = 'Asia/Kolkata';
 export const IST_OFFSET = '+05:30';
@@ -111,15 +112,16 @@ export function parseCalendarYMDParts(
 }
 
 /**
- * Returns the current date components in Asia/Kolkata regardless of browser/device timezone.
+ * Returns the current date components in Asia/Kolkata regardless of browser/device timezone,
+ * defaulting to synchronized server time.
  */
-export function getISTYearMonthDay(referenceDate: Date = new Date()): {
+export function getISTYearMonthDay(referenceDate: Date = getSyncedNowDate()): {
   year: number;
   month: number;
   day: number;
   dayOfWeek: number;
 } {
-  const safeDate = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
+  const safeDate = Number.isNaN(referenceDate.getTime()) ? getSyncedNowDate() : referenceDate;
   const istYmd = formatInTimeZone(safeDate, IST_TIMEZONE, 'yyyy-MM-dd');
   const [yearStr, monthStr, dayStr] = istYmd.split('-');
   const year = Number(yearStr);
@@ -130,17 +132,18 @@ export function getISTYearMonthDay(referenceDate: Date = new Date()): {
 }
 
 /**
- * Returns today's calendar date in Asia/Kolkata as YYYY-MM-DD.
+ * Returns today's calendar date in Asia/Kolkata as YYYY-MM-DD,
+ * defaulting to synchronized server time.
  */
-export function getTodayISTYMD(referenceDate: Date = new Date()): string {
-  const safeDate = Number.isNaN(referenceDate.getTime()) ? new Date() : referenceDate;
+export function getTodayISTYMD(referenceDate: Date = getSyncedNowDate()): string {
+  const safeDate = Number.isNaN(referenceDate.getTime()) ? getSyncedNowDate() : referenceDate;
   return formatInTimeZone(safeDate, IST_TIMEZONE, 'yyyy-MM-dd');
 }
 
 /**
  * Returns month bounds and display label (e.g. "Dec 2026") for the active IST month.
  */
-export function getISTMonthRangeYMD(referenceDate: Date = new Date()): {
+export function getISTMonthRangeYMD(referenceDate: Date = getSyncedNowDate()): {
   year: number;
   month: number;
   yearMonth: string;
@@ -164,7 +167,7 @@ export function getISTMonthRangeYMD(referenceDate: Date = new Date()): {
 /**
  * Returns the Sunday-starting week start date (YYYY-MM-DD) in Asia/Kolkata.
  */
-export function getISTWeekStartYMD(referenceDate: Date = new Date()): string {
+export function getISTWeekStartYMD(referenceDate: Date = getSyncedNowDate()): string {
   const { year, month, day, dayOfWeek } = getISTYearMonthDay(referenceDate);
   const d = new Date(Date.UTC(year, month - 1, day - dayOfWeek));
   return formatYMDParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
@@ -174,7 +177,7 @@ export function getISTWeekStartYMD(referenceDate: Date = new Date()): string {
  * Subtracts whole calendar months from the current IST date, clamping the day
  * cleanly to the last day of the target month (handles Mar 31 -> Feb 28/29 and Jan -> Dec).
  */
-export function shiftISTMonthsYMD(monthsAgo: number, referenceDate: Date = new Date()): string {
+export function shiftISTMonthsYMD(monthsAgo: number, referenceDate: Date = getSyncedNowDate()): string {
   const { year, month, day } = getISTYearMonthDay(referenceDate);
   const totalMonths = year * 12 + (month - 1) - Math.trunc(monthsAgo);
   const targetYear = Math.floor(totalMonths / 12);
@@ -334,7 +337,7 @@ export function formatCalendarYMD(
  * Builds an explicit IST ISO timestamp string for API fields expecting ISO datetimes
  * representing a calendar date (e.g. "2026-12-23T00:00:00+05:30").
  */
-export function toISTStartOfDayISO(ymd: string | null | undefined, referenceDate: Date = new Date()): string {
+export function toISTStartOfDayISO(ymd: string | null | undefined, referenceDate: Date = getSyncedNowDate()): string {
   const validYmd = extractCalendarYMD(ymd) || getTodayISTYMD(referenceDate);
   return `${validYmd}T00:00:00${IST_OFFSET}`;
 }
@@ -369,8 +372,8 @@ export function formatLocalPickerDateToYMD(date: Date | null | undefined): strin
 /**
  * Returns today's IST calendar date as a local Date object for initializing DatePickers cleanly.
  */
-export function getISTTodayAsLocalPickerDate(referenceDate: Date = new Date()): Date {
-  return parseYMDToLocalPickerDate(getTodayISTYMD(referenceDate)) || new Date();
+export function getISTTodayAsLocalPickerDate(referenceDate: Date = getSyncedNowDate()): Date {
+  return parseYMDToLocalPickerDate(getTodayISTYMD(referenceDate)) || getSyncedNowDate();
 }
 
 /**
@@ -428,7 +431,7 @@ export function classifyTaskDueDateIST(
  */
 export function isYMDInISTMonth(
   ymdOrRaw: string | Date | number | null | undefined,
-  referenceDate: Date = new Date(),
+  referenceDate: Date = getSyncedNowDate(),
 ): boolean {
   const ymd = extractCalendarYMD(ymdOrRaw);
   if (!ymd) return false;
@@ -443,7 +446,7 @@ export function isYMDInISTMonth(
 export function isYMDInOffsetISTMonth(
   ymdOrRaw: string | Date | number | null | undefined,
   monthsAgo: number,
-  referenceDate: Date = new Date(),
+  referenceDate: Date = getSyncedNowDate(),
 ): boolean {
   const ymd = extractCalendarYMD(ymdOrRaw);
   if (!ymd) return false;
@@ -485,7 +488,7 @@ export type ISTPeriodPreset =
  */
 export function getISTPeriodRangeYMD(
   preset: ISTPeriodPreset,
-  referenceDate: Date = new Date(),
+  referenceDate: Date = getSyncedNowDate(),
 ): { startYMD: string; endYMD: string } {
   const { year, month, endYMD: currentMonthEnd } = getISTMonthRangeYMD(referenceDate);
 

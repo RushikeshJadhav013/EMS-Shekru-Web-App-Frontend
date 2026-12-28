@@ -4,6 +4,7 @@ import {
   getInclusiveCalendarDays,
   getTodayISTYMD,
 } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
 
 export interface LeaveTimingValidationOptions {
   /** Assigned login/office start time in HH:MM (or HH:MM:SS) IST format */
@@ -67,7 +68,7 @@ export const getLeaveTimingNotice = (
   }
 
   const normalizedType = (leaveType || '').trim().toLowerCase();
-  const now = options?.now ?? new Date();
+  const now = options?.now ?? getSyncedNowDate();
   const parsedStart = parseTimeToHoursMinutes(options?.officeStartTime);
 
   if (normalizedType === 'unpaid') {

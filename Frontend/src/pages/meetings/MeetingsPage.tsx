@@ -58,6 +58,7 @@ import {
     parseISTInstant,
     toISTDateTimeLocalValue,
 } from "@/utils/istCalendar";
+import { getSyncedNowMs } from "@/services/serverTime";
 
 interface Meeting {
     id: number;
@@ -1534,7 +1535,7 @@ const toggleParticipant = (userId: number) => {
                                                                                 </div>
                                                                                 <div className="pt-6 border-t flex items-center justify-between">
                                                                                     <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                                    {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < Date.now() ? (
+                                                                                    {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < getSyncedNowMs() ? (
                                                                                         <Button disabled className="rounded-2xl bg-slate-200 px-6 h-11 cursor-not-allowed" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>Expired</Button>
                                                                                     ) : (
                                                                                         <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">
@@ -1589,7 +1590,7 @@ const toggleParticipant = (userId: number) => {
                                                                     </div>
                                                                     <div className="pt-6 border-t flex items-center justify-between">
                                                                         <div className="flex -space-x-3">{meeting.participants?.slice(0, 3).map((p, i) => <div key={i} className="h-10 w-10 rounded-2xl border-4 border-white bg-slate-100 flex items-center justify-center font-bold text-xs" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", backgroundColor: "#F1F5F9" }}>{((p.user_name || p.name || "?")[0] || "?").toUpperCase()}</div>)}</div>
-                                                                        {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < Date.now() ? (
+                                                                        {(parseISTInstant(meeting.end_time, { assumeNaiveIST: true })?.getTime() ?? Infinity) < getSyncedNowMs() ? (
                                                                             <Button disabled className="rounded-2xl bg-slate-200 text-slate-500 font-black text-[10px] uppercase px-6 h-11 cursor-not-allowed">Expired</Button>
                                                                         ) : (
                                                                             <Button asChild className="rounded-2xl bg-slate-900 hover:bg-blue-600 text-white font-black text-[10px] uppercase px-6 h-11">

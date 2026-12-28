@@ -20,7 +20,9 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatTimeIST, formatIST, nowIST, todayIST, formatDateIST } from '@/utils/timezone';
+import { formatTimeIST, formatIST, nowIST, formatDateIST } from '@/utils/timezone';
+import { formatInstantInIST, getTodayISTYMD } from '@/utils/istCalendar';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService, API_BASE_URL } from '@/lib/api';
 import TruncatedText from '@/components/ui/TruncatedText';
 import { cn } from '@/lib/utils';
@@ -40,6 +42,7 @@ const ManagerDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     teamMembers: 0,
@@ -85,7 +88,7 @@ const ManagerDashboard: React.FC = () => {
       }));
 
       // Enhanced Recent Activities Logic - Fetch today's records for accurate timing
-      const todayDateStr = todayIST();
+      const todayDateStr = getTodayISTYMD();
 
       // 1. Initial filter from dashboard data (tasks, leaves, etc.)
       let activities = (data.teamActivities || data.recentActivities || []).filter((a: any) => {
@@ -345,7 +348,7 @@ const ManagerDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>

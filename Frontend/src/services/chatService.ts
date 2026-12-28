@@ -2,6 +2,7 @@ import { Chat, ChatMessage, CreateChatRequest, User, UserRole } from '@/types';
 import CHAT_CONFIG from '@/config/chat';
 import { apiService } from '@/lib/api';
 import { toISTDateTimeISO } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
 import { isNotFoundError, isUnauthorizedError } from '@/utils/safeUserError';
 
 const { API_BASE_URL } = CHAT_CONFIG;
@@ -153,7 +154,7 @@ class ChatService {
           signal: options?.signal,
         });
 
-        const nowIso = toISTDateTimeISO(new Date());
+        const nowIso = toISTDateTimeISO(getSyncedNowDate());
         const participants = membersArray
           .map((m: Record<string, unknown>) => ({
             userId: m.user_id?.toString() || m.id?.toString() || '',
@@ -196,7 +197,7 @@ class ChatService {
       });
 
       const parts = cleanId.split('_').filter(Boolean);
-      const nowIso = toISTDateTimeISO(new Date());
+      const nowIso = toISTDateTimeISO(getSyncedNowDate());
       const participants = parts.map((uid) => ({
         userId: String(uid),
         userName: '',
@@ -444,7 +445,7 @@ class ChatService {
           userRole: 'employee' as UserRole,
           branch: 'N/A', // Added missing branch property to fix lint error
           department: 'N/A',
-          joinedAt: toISTDateTimeISO(new Date()),
+          joinedAt: toISTDateTimeISO(getSyncedNowDate()),
           isOnline: false
         })))
       ];
@@ -455,8 +456,8 @@ class ChatService {
         type: chatData.type,
         participants: participants,
         createdBy: '',
-        createdAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(new Date()),
-        updatedAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(new Date()),
+        createdAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(getSyncedNowDate()),
+        updatedAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(getSyncedNowDate()),
         unreadCount: 0,
         isActive: true,
         memberCount: participants.length + 1,

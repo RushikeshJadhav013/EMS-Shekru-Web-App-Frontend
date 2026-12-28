@@ -5,6 +5,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Star } from 'lucide-react';
 import { formatInstantInIST, getISTYearMonthDay, toISTDateTimeISO } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
 import { toast } from '@/hooks/use-toast';
 
 interface RatingDialogProps {
@@ -79,7 +80,7 @@ export default function RatingDialog({
       return;
     }
 
-    const now = new Date();
+    const now = getSyncedNowDate();
     const { year } = getISTYearMonthDay(now);
     const rating: EmployeeRating = {
       employeeId,

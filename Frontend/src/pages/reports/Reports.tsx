@@ -43,6 +43,7 @@ import {
   getCalendarMonthBoundsYMD,
   getISTYearMonthDay,
 } from '@/utils/istCalendar';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { toast } from '@/hooks/use-toast';
 import SummaryCard from '@/components/ui/SummaryCard';
 import RatingDialog, { EmployeeRating } from '@/components/rating/RatingDialog';
@@ -140,6 +141,7 @@ const getDepartmentCardTheme = (departmentName: string) => {
 export default function Reports() {
   const { t } = useLanguage();
   const { user } = useAuth();
+  const syncedNow = useSyncedISTMinuteDate();
   const { month: initialIstMonth, year: initialIstYear } = getISTYearMonthDay();
   const [selectedMonth, setSelectedMonth] = useState(String(initialIstMonth - 1));
   const [selectedYear, setSelectedYear] = useState(String(initialIstYear));
@@ -566,7 +568,7 @@ export default function Reports() {
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-2">
                 <Calendar className="h-4 w-4 shrink-0 text-blue-500" />
-                <span className="text-black dark:text-slate-200 font-medium">{formatInstantInIST(new Date(), 'EEEE, dd MMM yyyy', '')}</span>
+                <span className="text-black dark:text-slate-200 font-medium">{formatInstantInIST(syncedNow, 'EEEE, dd MMM yyyy', '')}</span>
               </p>
             </div>
           </div>

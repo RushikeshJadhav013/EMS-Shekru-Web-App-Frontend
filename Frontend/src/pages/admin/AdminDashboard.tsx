@@ -22,8 +22,9 @@ import {
   Building2,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, formatDateTimeIST, formatTimeIST, todayIST, parseToIST } from '@/utils/timezone';
-import { getISTYearMonthDay } from '@/utils/istCalendar';
+import { formatIST, formatDateTimeIST, formatTimeIST, parseToIST } from '@/utils/timezone';
+import { formatInstantInIST, getISTYearMonthDay, getTodayISTYMD } from '@/utils/istCalendar';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 
@@ -49,6 +50,7 @@ const AdminDashboard: React.FC = () => {
   const { t, language } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     totalEmployees: 0,
@@ -137,7 +139,7 @@ const AdminDashboard: React.FC = () => {
         }
 
         // Enhanced Recent Activities Logic - Strictly Today
-        const todayDateStr = todayIST(); // YYYY-MM-DD
+        const todayDateStr = getTodayISTYMD(); // Synced IST YYYY-MM-DD
 
         // 1. Filter dashboard activities for today only
         let activities = (data.recentActivities || []).filter((a: any) => {
@@ -278,7 +280,7 @@ const AdminDashboard: React.FC = () => {
             </h1>
             <p className="font-medium text-[13px] sm:text-[14px] mt-0.5 flex items-center gap-1.5 text-black">
               <CalendarDays className="h-3.5 w-3.5 text-black flex-shrink-0" />
-              {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>

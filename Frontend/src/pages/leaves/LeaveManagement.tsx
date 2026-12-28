@@ -78,6 +78,7 @@ import {
   parseYMDToLocalPickerDate,
   shiftISTMonthsYMD,
 } from "@/utils/istCalendar";
+import { getSyncedNowDate } from "@/services/serverTime";
 import LeaveBalanceHistoryTab from "@/components/leaves/LeaveBalanceHistoryTab";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService } from "@/lib/api";
@@ -210,12 +211,12 @@ export default function LeaveManagement() {
   >(undefined);
   const [customHistoryEndDate, setCustomHistoryEndDate] = useState<
     Date | undefined
-  >(new Date());
+  >(getISTTodayAsLocalPickerDate());
   const [leaveHistoryCustomStartDate, setLeaveHistoryCustomStartDate] =
     useState<Date | undefined>(undefined);
   const [leaveHistoryCustomEndDate, setLeaveHistoryCustomEndDate] = useState<
     Date | undefined
-  >(new Date());
+  >(getISTTodayAsLocalPickerDate());
   const [historyStatusFilter, setHistoryStatusFilter] = useState<
     "all" | "approved" | "rejected"
   >("all");
@@ -362,8 +363,8 @@ export default function LeaveManagement() {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editingLeave, setEditingLeave] = useState<LeaveRequest | null>(null);
   const [editFormData, setEditFormData] = useState({
-    startDate: new Date(),
-    endDate: new Date(),
+    startDate: getISTTodayAsLocalPickerDate(),
+    endDate: getISTTodayAsLocalPickerDate(),
     reason: "",
   });
   const [isUpdatingLeave, setIsUpdatingLeave] = useState(false);
@@ -1004,8 +1005,8 @@ export default function LeaveManagement() {
       }
 
       try {
-        const start = new Date();
-        const end = new Date();
+        const start = getISTTodayAsLocalPickerDate();
+        const end = getISTTodayAsLocalPickerDate();
         end.setDate(end.getDate() + 30);
         const startStr = format(start, "yyyy-MM-dd");
         const endStr = format(end, "yyyy-MM-dd");
@@ -1448,7 +1449,7 @@ export default function LeaveManagement() {
         endDate: formData.endDate,
         reason: formData.reason,
         status: "pending",
-        requestDate: new Date(),
+        requestDate: getSyncedNowDate(),
       };
 
       // Refresh leave history from API to get the latest data

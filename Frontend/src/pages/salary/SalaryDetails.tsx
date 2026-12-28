@@ -1685,7 +1685,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                         <Badge variant="outline" className="border-black px-2 py-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>
                                             {(() => {
-                                                const m = selectedMonth === "all" ? new Date().getMonth() + 1 : parseInt(selectedMonth);
+                                                const m = selectedMonth === "all" ? getISTYearMonthDay().month : parseInt(selectedMonth);
                                                 const y = selectedYear;
                                                 if (m >= 4) {
                                                     return `FY ${y}-${(y + 1).toString().slice(-2)}`;

@@ -18,6 +18,7 @@ import { WFHProvider } from "@/contexts/WFHContext";
 import { DesktopNotificationBridge } from "@/components/notifications/DesktopNotificationBridge";
 import { CallProvider } from "@/contexts/CallContext";
 import { CallModalHost } from "@/components/chat/calling/CallModalHost";
+import { useServerTimeSyncLifecycle } from "@/hooks/useServerTime";
 
 const LandingPage = lazy(() => import("@/pages/LandingPage"));
 const Login = lazy(() => import("@/pages/Login"));
@@ -62,10 +63,16 @@ const PageFallback = () => (
 
 const queryClient = new QueryClient();
 
+const ServerTimeLifecycle = () => {
+  useServerTimeSyncLifecycle();
+  return null;
+};
+
 const App = () => {
   console.log("App: rendering starting");
   return (
     <QueryClientProvider client={queryClient}>
+      <ServerTimeLifecycle />
       <TooltipProvider>
         <BrowserRouter>
           <ThemeProvider>

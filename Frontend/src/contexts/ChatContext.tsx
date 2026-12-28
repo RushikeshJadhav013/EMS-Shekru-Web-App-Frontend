@@ -13,6 +13,7 @@ import { playNotificationChime } from '@/utils/notificationSound';
 import { areAppNotificationsEnabled, showNativeDesktopNotification } from '@/utils/desktopNotifications';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
+import { getSyncedNowDate, getSyncedNowMs } from '@/services/serverTime';
 import {
   isAbortedRequestError,
   isTimeoutError,
@@ -460,7 +461,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const missingButRecent = sameChatPrev.filter(m => {
           if (typeof m.id !== 'string' || m.id.startsWith('local_') || existingIds.has(m.id)) return false;
           const msgMs = parseISTInstant(m.timestamp)?.getTime();
-          return msgMs !== undefined && Math.abs(Date.now() - msgMs) < 15000;
+          return msgMs !== undefined && Math.abs(getSyncedNowMs() - msgMs) < 15000;
         });
 
         return [...mergedServerMessages, ...unsyncedLocals, ...missingButRecent];
@@ -514,7 +515,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       senderRole: user.role,
       content,
       messageType,
-      timestamp: toISTDateTimeISO(new Date()),
+      timestamp: toISTDateTimeISO(getSyncedNowDate()),
       isRead: false,
       replyTo,
     };
@@ -588,7 +589,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       senderRole: user.role,
       content: localContent,
       messageType,
-      timestamp: toISTDateTimeISO(new Date()),
+      timestamp: toISTDateTimeISO(getSyncedNowDate()),
       isRead: false,
       replyTo,
     };
@@ -805,7 +806,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await chatService.editMessage(activeChat.id, activeChat.type, messageId, newContent);
       setMessages(prev => prev.map(message =>
-        message.id === messageId ? { ...message, content: newContent, editedAt: toISTDateTimeISO(new Date()) } : message
+        message.id === messageId ? { ...message, content: newContent, editedAt: toISTDateTimeISO(getSyncedNowDate()) } : message
       ));
 
       toast({

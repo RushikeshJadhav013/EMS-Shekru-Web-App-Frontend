@@ -52,6 +52,7 @@ import {
   toISTDateTimeISO,
   toISTStartOfDayISO,
 } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
 
 interface AddExpenseModalProps {
   isOpen: boolean;
@@ -1027,7 +1028,7 @@ export const AddExpenseModal: React.FC<AddExpenseModalProps> = ({
       approvalStatus: 'Pending',
       approvedAmount: null,
       rejectionReason: null,
-      createdAt: toISTDateTimeISO(new Date()),
+      createdAt: toISTDateTimeISO(getSyncedNowDate()),
       user_id: user?.id,
       employee_id: (user as any)?.employee_id || (user as any)?.employeeId,
       employeeId: (user as any)?.employee_id || (user as any)?.employeeId || (user?.id ? String(user.id) : undefined),
