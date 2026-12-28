@@ -7,25 +7,337 @@ import {
 } from './participantResolution';
 import { logCallDiagnostic } from './callDiagnostics';
 import type {
+  CallHistoryBulkDeleteResponse,
+  CallHistoryDeleteEligibility,
+  CallHistoryDeleteSingleResponse,
   CallHistoryEntry,
   CallHistoryOutcome,
   CallScreenShareResponse,
+  CallSession,
   CallStartRequest,
   CallTokenResponse,
 } from '@/types/calling';
 
 /**
- * Backend capability specification for Call History delete / bulk clear.
- * Neither single-record delete nor bulk clear is confirmed on the backend API surface;
- * do NOT call unconfirmed endpoints or simulate persistent server deletion locally.
+ * Backend capability specification for Call History management.
+ * Supports persistent read, user/company-scoped single delete, selected delete,
+ * and Clear All for backend-confirmed terminal call statuses.
  */
 export const CALL_HISTORY_BACKEND_CAPABILITIES = {
   historyReadEndpoint: 'GET /{company_slug}/calls/history',
-  deleteSingleSupported: false,
-  bulkClearSupported: false,
+  deleteSingleSupported: true,
+  bulkClearSupported: true,
+  deleteSingleEndpoint: 'DELETE /{company_slug}/calls/history/{call_id}',
+  bulkClearEndpoint: 'DELETE /{company_slug}/calls/history',
   proposedDeleteSingleEndpoint: 'DELETE /{company_slug}/calls/history/{call_id}',
   proposedBulkClearEndpoint: 'DELETE /{company_slug}/calls/history',
 } as const;
+
+const ALLOWED_TERMINAL_CALL_STATUSES = new Set<'ended' | 'rejected' | 'missed'>([
+  'ended',
+  'rejected',
+  'missed',
+]);
+
+const NON_TERMINAL_ACTIVE_CALL_STATUSES = new Set<string>([
+  'active',
+  'ringing',
+  'ongoing',
+  'in_progress',
+  'connecting',
+  'reconnecting',
+  'initiated',
+  'pending',
+  'requesting_media',
+]);
+
+export function parseValidBackendCallId(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0 || !Number.isSafeInteger(value)) {
+    return null;
+  }
+  return value;
+}
+
+/**
+ * Centralized call history deletion eligibility evaluator.
+ * Uses authoritative backend `call_status` (only `ended`, `rejected`, `missed`),
+ * never trusting `participant_status === 'left'` when the call itself is still active/ringing,
+ * and protects any currently active in-memory call session.
+ */
+export function getCallHistoryDeletionEligibility(
+  entry: CallHistoryEntry | null | undefined,
+  activeCall?: CallSession | null,
+): CallHistoryDeleteEligibility {
+  if (!entry) {
+    return {
+      eligible: false,
+      reason: 'Call record is unavailable.',
+    };
+  }
+
+  const validCallId = parseValidBackendCallId(entry.backendCallId);
+  if (validCallId === null) {
+    return {
+      eligible: false,
+      reason: 'This call is missing a valid server call ID and cannot be deleted.',
+    };
+  }
+
+  if (
+    activeCall &&
+    !['ended', 'rejected', 'missed', 'error'].includes(activeCall.status)
+  ) {
+    const activeNumericId =
+      parseValidBackendCallId(activeCall.backendCallId) ??
+      parseValidBackendCallId(Number(activeCall.callId));
+    if (activeNumericId === validCallId) {
+      return {
+        eligible: false,
+        reason: 'This call is currently active and cannot be deleted.',
+      };
+    }
+  }
+
+  const normalizedCallStatus = (entry.callStatus || '').trim().toLowerCase();
+  if (!normalizedCallStatus) {
+    return {
+      eligible: false,
+      reason: 'Call status is unknown or ambiguous and cannot be deleted.',
+    };
+  }
+
+  if (NON_TERMINAL_ACTIVE_CALL_STATUSES.has(normalizedCallStatus)) {
+    return {
+      eligible: false,
+      reason:
+        normalizedCallStatus === 'ringing'
+          ? 'Ringing calls cannot be deleted from history.'
+          : 'Active or ongoing calls cannot be deleted from history.',
+    };
+  }
+
+  if (
+    normalizedCallStatus === 'ended' ||
+    normalizedCallStatus === 'rejected' ||
+    normalizedCallStatus === 'missed'
+  ) {
+    if (!ALLOWED_TERMINAL_CALL_STATUSES.has(normalizedCallStatus)) {
+      return {
+        eligible: false,
+        reason: 'Only completed, rejected, or missed calls can be deleted.',
+      };
+    }
+    return {
+      eligible: true,
+      normalizedBackendStatus: normalizedCallStatus,
+    };
+  }
+
+  return {
+    eligible: false,
+    reason: 'Calls with unknown or unconfirmed status cannot be deleted.',
+  };
+}
+
+export function isCallHistoryEntryDeletable(
+  entry: CallHistoryEntry | null | undefined,
+  activeCall?: CallSession | null,
+): boolean {
+  return getCallHistoryDeletionEligibility(entry, activeCall).eligible;
+}
+
+export interface SelectedCallIdsValidationResult {
+  valid: boolean;
+  ids: number[];
+  reason?: string;
+}
+
+export function validateSelectedCallHistoryIds(
+  callIds: unknown,
+  options?: {
+    entries?: CallHistoryEntry[];
+    activeCall?: CallSession | null;
+  },
+): SelectedCallIdsValidationResult {
+  if (!Array.isArray(callIds) || callIds.length === 0) {
+    return {
+      valid: false,
+      ids: [],
+      reason: 'Select at least one eligible call to delete.',
+    };
+  }
+
+  const uniqueIds: number[] = [];
+  const seen = new Set<number>();
+
+  for (const candidate of callIds) {
+    const validId = parseValidBackendCallId(candidate);
+    if (validId === null) {
+      return {
+        valid: false,
+        ids: [],
+        reason: 'Selection contains an invalid call ID and cannot be deleted.',
+      };
+    }
+    if (!seen.has(validId)) {
+      seen.add(validId);
+      uniqueIds.push(validId);
+    }
+  }
+
+  if (uniqueIds.length === 0) {
+    return {
+      valid: false,
+      ids: [],
+      reason: 'Select at least one eligible call to delete.',
+    };
+  }
+
+  if (options?.entries) {
+    const entryByCallId = new Map<number, CallHistoryEntry[]>();
+    for (const entry of options.entries) {
+      const id = parseValidBackendCallId(entry.backendCallId);
+      if (id !== null) {
+        const list = entryByCallId.get(id) || [];
+        list.push(entry);
+        entryByCallId.set(id, list);
+      }
+    }
+
+    for (const id of uniqueIds) {
+      const matchingEntries = entryByCallId.get(id);
+      if (!matchingEntries || matchingEntries.length === 0) {
+        return {
+          valid: false,
+          ids: [],
+          reason: 'One or more selected calls are no longer available in your call history.',
+        };
+      }
+      const allEligible = matchingEntries.every(
+        (entry) => getCallHistoryDeletionEligibility(entry, options.activeCall).eligible,
+      );
+      if (!allEligible) {
+        const blocked = matchingEntries.find(
+          (entry) => !getCallHistoryDeletionEligibility(entry, options.activeCall).eligible,
+        );
+        const eligibility = getCallHistoryDeletionEligibility(blocked, options.activeCall);
+        return {
+          valid: false,
+          ids: [],
+          reason: eligibility.reason || 'One or more selected calls are ineligible for deletion.',
+        };
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    ids: uniqueIds,
+  };
+}
+
+export interface PendingSelectedDeleteSnapshot {
+  callIds: number[];
+  scopeKey: string;
+}
+
+/**
+ * Returns unique valid positive integer backend call IDs for visible entries
+ * that are currently eligible for deletion.
+ */
+export function getVisibleEligibleCallIds(
+  visibleEntries: CallHistoryEntry[],
+  activeCall: CallSession | null,
+): number[] {
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  for (const entry of visibleEntries) {
+    if (!getCallHistoryDeletionEligibility(entry, activeCall).eligible) continue;
+    const id = parseValidBackendCallId(entry.backendCallId);
+    if (id !== null && !seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * Reconciles selected backend call IDs so hidden, filtered-out, active,
+ * ringing, or removed rows are never silently kept selected.
+ */
+export function reconcileSelectedCallIds(
+  currentSelected: ReadonlySet<number>,
+  visibleEntries: CallHistoryEntry[],
+  activeCall: CallSession | null,
+): Set<number> {
+  if (currentSelected.size === 0) return new Set();
+  const visibleEligible = new Set(getVisibleEligibleCallIds(visibleEntries, activeCall));
+  const next = new Set<number>();
+  for (const id of currentSelected) {
+    if (visibleEligible.has(id)) {
+      next.add(id);
+    }
+  }
+  return next;
+}
+
+export function toggleCallSelection(
+  currentSelected: ReadonlySet<number>,
+  entry: CallHistoryEntry,
+  activeCall: CallSession | null,
+): Set<number> {
+  if (!getCallHistoryDeletionEligibility(entry, activeCall).eligible) {
+    return new Set(currentSelected);
+  }
+  const id = parseValidBackendCallId(entry.backendCallId);
+  if (id === null) {
+    return new Set(currentSelected);
+  }
+  const next = new Set(currentSelected);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  return next;
+}
+
+export function toggleSelectAllVisibleEligible(
+  currentSelected: ReadonlySet<number>,
+  visibleEntries: CallHistoryEntry[],
+  activeCall: CallSession | null,
+): Set<number> {
+  const visibleEligibleIds = getVisibleEligibleCallIds(visibleEntries, activeCall);
+  if (visibleEligibleIds.length === 0) {
+    return new Set();
+  }
+  const allSelected = visibleEligibleIds.every((id) => currentSelected.has(id));
+  if (allSelected) {
+    return new Set();
+  }
+  return new Set(visibleEligibleIds);
+}
+
+export function createConfirmedSelectedDeleteSnapshot(
+  selectedIds: ReadonlySet<number>,
+  allEntries: CallHistoryEntry[],
+  activeCall: CallSession | null,
+  scopeKey: string,
+): PendingSelectedDeleteSnapshot | null {
+  const rawIds = Array.from(selectedIds);
+  const validation = validateSelectedCallHistoryIds(rawIds, {
+    entries: allEntries,
+    activeCall,
+  });
+  if (!validation.valid) {
+    return null;
+  }
+  return {
+    callIds: validation.ids,
+    scopeKey,
+  };
+}
 
 const ZERO_DURATION_OUTCOMES = new Set<CallHistoryOutcome>([
   'missed',
@@ -499,6 +811,9 @@ class CallApiService {
   private startInFlight = false;
   private acceptInFlightIds = new Set<number>();
   private joinInFlightIds = new Set<number>();
+  private deleteSingleInFlightIds = new Set<number>();
+  private bulkDeleteInFlight = false;
+  private clearAllInFlight = false;
 
   async startCall(payload: CallStartRequest, signal?: AbortSignal): Promise<CallTokenResponse> {
     if (this.startInFlight) {
@@ -666,6 +981,138 @@ class CallApiService {
       requirePresenterId: false,
       expectedIsSharing: false,
     });
+  }
+
+  private normalizeDeleteSingleResponse(
+    raw: unknown,
+    expectedCallId: number,
+  ): CallHistoryDeleteSingleResponse {
+    if (!isRecord(raw)) {
+      throw new Error('Malformed call history deletion response from server.');
+    }
+    const respCallId = readNumber(raw, ['call_id', 'callId']);
+    if (
+      respCallId === undefined ||
+      !Number.isInteger(respCallId) ||
+      respCallId <= 0 ||
+      respCallId !== expectedCallId
+    ) {
+      throw new Error('Server response call_id did not match the requested call history deletion.');
+    }
+    const message = readString(raw, ['message']) || 'Call history item deleted';
+    return {
+      message,
+      call_id: Math.trunc(respCallId),
+    };
+  }
+
+  private normalizeBulkDeleteResponse(raw: unknown): CallHistoryBulkDeleteResponse {
+    if (!isRecord(raw)) {
+      throw new Error('Malformed bulk call history deletion response from server.');
+    }
+    const deletedCount = readNumber(raw, ['deleted_count', 'deletedCount']);
+    if (
+      deletedCount === undefined ||
+      !Number.isFinite(deletedCount) ||
+      deletedCount < 0 ||
+      Math.trunc(deletedCount) !== deletedCount
+    ) {
+      throw new Error('Server response did not include a valid deleted_count.');
+    }
+    const message = readString(raw, ['message']) || 'Call history deleted';
+    return {
+      message,
+      deleted_count: Math.trunc(deletedCount),
+    };
+  }
+
+  /**
+   * Explicitly deletes a single terminal call history record belonging to the current user.
+   * Never shares implementation with bulk/clear-all endpoints.
+   */
+  async deleteCallHistoryItem(
+    callId: number,
+    signal?: AbortSignal,
+  ): Promise<CallHistoryDeleteSingleResponse> {
+    const validId = parseValidBackendCallId(callId);
+    if (validId === null) {
+      throw new Error('Invalid numeric call ID for deleting call history item.');
+    }
+    if (this.deleteSingleInFlightIds.has(validId) || this.bulkDeleteInFlight || this.clearAllInFlight) {
+      throw new Error('A call history deletion is already in progress.');
+    }
+    this.deleteSingleInFlightIds.add(validId);
+    try {
+      logCallDiagnostic({ callId: validId, side: 'system', event: 'API DELETE /calls/history/{id}' });
+      const raw = await apiService.deleteCallHistoryItem(validId, signal);
+      const normalized = this.normalizeDeleteSingleResponse(raw, validId);
+      logCallDiagnostic({ callId: validId, side: 'system', event: 'API DELETE /calls/history/{id} OK' });
+      return normalized;
+    } finally {
+      this.deleteSingleInFlightIds.delete(validId);
+    }
+  }
+
+  /**
+   * Explicitly deletes only the validated non-empty set of selected call IDs (`{ call_ids: [...] }`).
+   * Rejects empty/malformed/partially invalid arrays before any HTTP request and never sends `{}`.
+   */
+  async deleteSelectedCallHistory(
+    callIds: number[],
+    signal?: AbortSignal,
+  ): Promise<CallHistoryBulkDeleteResponse> {
+    const validation = validateSelectedCallHistoryIds(callIds);
+    if (!validation.valid) {
+      throw new Error(validation.reason || 'Select at least one eligible call to delete.');
+    }
+    if (this.bulkDeleteInFlight || this.clearAllInFlight || this.deleteSingleInFlightIds.size > 0) {
+      throw new Error('A call history deletion is already in progress.');
+    }
+    this.bulkDeleteInFlight = true;
+    try {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'API DELETE /calls/history (selected)',
+        detail: { count: validation.ids.length },
+      });
+      const raw = await apiService.deleteSelectedCallHistory(validation.ids, signal);
+      const normalized = this.normalizeBulkDeleteResponse(raw);
+      logCallDiagnostic({
+        side: 'system',
+        event: 'API DELETE /calls/history (selected) OK',
+        detail: { deletedCount: normalized.deleted_count },
+      });
+      return normalized;
+    } finally {
+      this.bulkDeleteInFlight = false;
+    }
+  }
+
+  /**
+   * Explicitly clears all terminal call history records (`{}`) for the authenticated user
+   * in the current company/branch scope after dedicated Clear All confirmation.
+   */
+  async clearAllCallHistory(signal?: AbortSignal): Promise<CallHistoryBulkDeleteResponse> {
+    if (this.clearAllInFlight || this.bulkDeleteInFlight || this.deleteSingleInFlightIds.size > 0) {
+      throw new Error('A call history deletion is already in progress.');
+    }
+    this.clearAllInFlight = true;
+    try {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'API DELETE /calls/history (clear all)',
+      });
+      const raw = await apiService.clearAllCallHistory(signal);
+      const normalized = this.normalizeBulkDeleteResponse(raw);
+      logCallDiagnostic({
+        side: 'system',
+        event: 'API DELETE /calls/history (clear all) OK',
+        detail: { deletedCount: normalized.deleted_count },
+      });
+      return normalized;
+    } finally {
+      this.clearAllInFlight = false;
+    }
   }
 
   async getHistory(

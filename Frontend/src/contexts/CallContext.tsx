@@ -70,6 +70,7 @@ import {
   isAbortedRequestError,
   isTerminatedCallError,
   mapCallErrorMessage,
+  classifyCallHistoryDeleteError,
   SAFE_ERROR_MESSAGES,
   sanitizeErrorForDiagnostic,
   shouldStopCallRecovery,
@@ -82,7 +83,12 @@ import {
   type LiveKitRoomSnapshot,
 } from '@/services/calling/livekitService';
 import { callSignalingService } from '@/services/calling/callSignalingService';
-import { callApiService } from '@/services/calling/callApi';
+import {
+  callApiService,
+  getCallHistoryDeletionEligibility,
+  parseValidBackendCallId,
+  validateSelectedCallHistoryIds,
+} from '@/services/calling/callApi';
 import {
   applyCallAcceptedEvent,
   applyCallJoinedEvent,
@@ -98,6 +104,7 @@ import { callRingtoneService } from '@/services/calling/callRingtoneService';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { showNativeDesktopNotification } from '@/utils/desktopNotifications';
 import type {
+  CallHistoryDeleteActionResult,
   CallHistoryEntry,
   CallParticipantInfo,
   CallSession,
@@ -113,8 +120,10 @@ interface CallContextValue {
   incomingCall: CallSession | null;
   callHistory: CallHistoryEntry[];
   isLoadingHistory: boolean;
+  isDeletingHistory: boolean;
   historyError: string | null;
   isPersistentHistorySupported: boolean;
+  isDeleteHistorySupported: boolean;
   signalingStatus: SignalingCapabilities;
   localStream: MediaStream | null;
   isMuted: boolean;
@@ -159,6 +168,9 @@ interface CallContextValue {
   endCall: () => Promise<void>;
   markCallMissed: (callId: number) => Promise<void>;
   refreshCallHistory: () => Promise<void>;
+  deleteCallHistoryItem: (callId: number) => Promise<CallHistoryDeleteActionResult>;
+  deleteSelectedCallHistory: (callIds: number[]) => Promise<CallHistoryDeleteActionResult>;
+  clearAllCallHistory: () => Promise<CallHistoryDeleteActionResult>;
   toggleMute: () => Promise<void>;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
@@ -253,7 +265,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [callHistory, setCallHistory] = useState<CallHistoryEntry[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [isDeletingHistory, setIsDeletingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [isDeleteHistorySupported, setIsDeleteHistorySupported] = useState<boolean>(
+    () => callApiService.isDeleteHistorySupported && callApiService.isBulkClearHistorySupported,
+  );
   const [signalingStatus, setSignalingStatus] = useState<SignalingCapabilities>(() =>
     callSignalingService.getCapabilities(),
   );
@@ -865,13 +881,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   });
 
   const currentAuthUserId = user?.id ? String(user.id) : null;
+  const callHistoryRef = useRef<CallHistoryEntry[]>([]);
+  callHistoryRef.current = callHistory;
+  const isMountedRef = useRef(true);
   const historyScopeKeyRef = useRef<string>('');
   const historyRequestGenRef = useRef<number>(0);
   const historyAbortRef = useRef<AbortController | null>(null);
+  const historyMutationInFlightRef = useRef<boolean>(false);
+  const historyMutationAbortRef = useRef<AbortController | null>(null);
+  const historyMutationGenRef = useRef<number>(0);
   const historyRefreshInFlightRef = useRef<{
     scopeKey: string;
     promise: Promise<CallHistoryEntry[]>;
   } | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      historyMutationAbortRef.current?.abort();
+      historyMutationAbortRef.current = null;
+    };
+  }, []);
 
   const getCurrentHistoryScopeKey = useCallback(() => {
     const uid = userRef.current?.id ? String(userRef.current.id) : '';
@@ -994,6 +1025,344 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshCallHistory = useCallback(async (): Promise<void> => {
     await fetchAndSyncCallHistory();
   }, [fetchAndSyncCallHistory]);
+
+  const deleteCallHistoryItem = useCallback(
+    async (callId: number): Promise<CallHistoryDeleteActionResult> => {
+      const validId = parseValidBackendCallId(callId);
+      if (validId === null) {
+        const msg = 'Invalid call record identifier.';
+        toast({ title: 'Delete Failed', description: msg, variant: 'destructive' });
+        return { ok: false, message: msg };
+      }
+
+      if (isLoggingOutRef.current || !userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
+        return { ok: false, message: SAFE_ERROR_MESSAGES.SESSION_EXPIRED };
+      }
+
+      const matchingEntries = callHistoryRef.current.filter((e) => e.backendCallId === validId);
+      for (const entry of matchingEntries) {
+        const eligibility = getCallHistoryDeletionEligibility(entry, activeCallRef.current);
+        if (!eligibility.eligible) {
+          const msg = eligibility.reason || 'This call is still active and cannot be deleted.';
+          toast({ title: 'Cannot Delete Call', description: msg, variant: 'destructive' });
+          return { ok: false, message: msg };
+        }
+      }
+
+      if (
+        activeCallRef.current &&
+        !['ended', 'rejected', 'missed', 'error'].includes(activeCallRef.current.status) &&
+        (activeCallRef.current.backendCallId ?? parseValidBackendCallId(Number(activeCallRef.current.callId))) === validId
+      ) {
+        const msg = 'This call is still active and cannot be deleted.';
+        toast({ title: 'Cannot Delete Call', description: msg, variant: 'destructive' });
+        return { ok: false, message: msg };
+      }
+
+      if (historyMutationInFlightRef.current) {
+        return { ok: false, message: 'Another call history deletion is already in progress.' };
+      }
+
+      const capturedScopeKey = getCurrentHistoryScopeKey();
+      const mutationGen = ++historyMutationGenRef.current;
+      historyMutationInFlightRef.current = true;
+      setIsDeletingHistory(true);
+
+      // Invalidate any stale in-flight GET /calls/history fetch
+      historyRequestGenRef.current += 1;
+      historyRefreshInFlightRef.current = null;
+      historyAbortRef.current?.abort();
+
+      const controller = new AbortController();
+      historyMutationAbortRef.current = controller;
+
+      try {
+        const resp = await callApiService.deleteCallHistoryItem(validId, controller.signal);
+        if (
+          !isMountedRef.current ||
+          isLoggingOutRef.current ||
+          historyMutationGenRef.current !== mutationGen ||
+          getCurrentHistoryScopeKey() !== capturedScopeKey
+        ) {
+          return { ok: false };
+        }
+
+        setCallHistory((prev) => prev.filter((item) => item.backendCallId !== resp.call_id));
+        await fetchAndSyncCallHistory({ force: true });
+
+        if (!isMountedRef.current || isLoggingOutRef.current || getCurrentHistoryScopeKey() !== capturedScopeKey) {
+          return { ok: false };
+        }
+
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          backendCallId: resp.call_id,
+          deletedCallIds: [resp.call_id],
+          reason: 'delete_single',
+        });
+        toast({
+          title: 'Call Removed',
+          description: 'Call history item deleted from your history.',
+        });
+        return { ok: true, deletedCount: 1, requestedCount: 1 };
+      } catch (err: unknown) {
+        if (
+          isAbortedRequestError(err) ||
+          !isMountedRef.current ||
+          isLoggingOutRef.current ||
+          historyMutationGenRef.current !== mutationGen ||
+          getCurrentHistoryScopeKey() !== capturedScopeKey
+        ) {
+          return { ok: false };
+        }
+        const info = classifyCallHistoryDeleteError(err);
+        if (info.isUnsupportedFeature) {
+          setIsDeleteHistorySupported(false);
+        }
+        if (info.shouldRefreshHistory) {
+          await fetchAndSyncCallHistory({ force: true }).catch(() => { });
+        }
+        toast({
+          title: 'Delete Failed',
+          description: info.message,
+          variant: 'destructive',
+        });
+        return { ok: false, unavailable: info.isUnsupportedFeature, message: info.message };
+      } finally {
+        if (historyMutationAbortRef.current === controller) {
+          historyMutationAbortRef.current = null;
+        }
+        if (historyMutationGenRef.current === mutationGen) {
+          historyMutationInFlightRef.current = false;
+          if (isMountedRef.current) {
+            setIsDeletingHistory(false);
+          }
+        }
+      }
+    },
+    [fetchAndSyncCallHistory, getCurrentHistoryScopeKey, toast],
+  );
+
+  const deleteSelectedCallHistory = useCallback(
+    async (callIds: number[]): Promise<CallHistoryDeleteActionResult> => {
+      if (isLoggingOutRef.current || !userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
+        return { ok: false, message: SAFE_ERROR_MESSAGES.SESSION_EXPIRED };
+      }
+
+      const validation = validateSelectedCallHistoryIds(callIds, {
+        entries: callHistoryRef.current,
+        activeCall: activeCallRef.current,
+      });
+      if (!validation.valid) {
+        const invalidMsg = validation.reason || 'One or more selected calls are ineligible for deletion.';
+        toast({
+          title: 'Invalid Selection',
+          description: invalidMsg,
+          variant: 'destructive',
+        });
+        return { ok: false, message: invalidMsg };
+      }
+
+      if (historyMutationInFlightRef.current) {
+        return { ok: false, message: 'Another call history deletion is already in progress.' };
+      }
+
+      const confirmedIds = validation.ids;
+      const capturedScopeKey = getCurrentHistoryScopeKey();
+      const mutationGen = ++historyMutationGenRef.current;
+      historyMutationInFlightRef.current = true;
+      setIsDeletingHistory(true);
+
+      historyRequestGenRef.current += 1;
+      historyRefreshInFlightRef.current = null;
+      historyAbortRef.current?.abort();
+
+      const controller = new AbortController();
+      historyMutationAbortRef.current = controller;
+
+      try {
+        const resp = await callApiService.deleteSelectedCallHistory(confirmedIds, controller.signal);
+        if (
+          !isMountedRef.current ||
+          isLoggingOutRef.current ||
+          historyMutationGenRef.current !== mutationGen ||
+          getCurrentHistoryScopeKey() !== capturedScopeKey
+        ) {
+          return { ok: false };
+        }
+
+        const requestedCount = confirmedIds.length;
+        const deletedCount = resp.deleted_count;
+        const isPartial = deletedCount < requestedCount;
+
+        if (!isPartial) {
+          const removedSet = new Set(confirmedIds);
+          setCallHistory((prev) =>
+            prev.filter((item) => item.backendCallId === undefined || !removedSet.has(item.backendCallId)),
+          );
+        }
+
+        await fetchAndSyncCallHistory({ force: true });
+
+        if (!isMountedRef.current || isLoggingOutRef.current || getCurrentHistoryScopeKey() !== capturedScopeKey) {
+          return { ok: false };
+        }
+
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          deletedCallIds: isPartial ? undefined : confirmedIds,
+          reason: 'delete_selected',
+        });
+
+        if (deletedCount === 0) {
+          toast({
+            title: 'No Calls Removed',
+            description: 'None of the selected calls could be deleted. History has been refreshed.',
+          });
+        } else if (isPartial) {
+          toast({
+            title: 'Partially Deleted',
+            description: `Removed ${deletedCount} of ${requestedCount} selected calls. Remaining records were protected or already removed.`,
+          });
+        } else {
+          toast({
+            title: 'Selected Calls Removed',
+            description: `Removed ${deletedCount} selected call${deletedCount === 1 ? '' : 's'} from your history.`,
+          });
+        }
+
+        return {
+          ok: deletedCount > 0,
+          deletedCount,
+          requestedCount,
+          partial: isPartial,
+        };
+      } catch (err: unknown) {
+        if (
+          isAbortedRequestError(err) ||
+          !isMountedRef.current ||
+          isLoggingOutRef.current ||
+          historyMutationGenRef.current !== mutationGen ||
+          getCurrentHistoryScopeKey() !== capturedScopeKey
+        ) {
+          return { ok: false };
+        }
+        const info = classifyCallHistoryDeleteError(err);
+        if (info.isUnsupportedFeature) {
+          setIsDeleteHistorySupported(false);
+        }
+        if (info.shouldRefreshHistory) {
+          await fetchAndSyncCallHistory({ force: true }).catch(() => { });
+        }
+        toast({
+          title: 'Delete Failed',
+          description: info.message,
+          variant: 'destructive',
+        });
+        return { ok: false, unavailable: info.isUnsupportedFeature, message: info.message };
+      } finally {
+        if (historyMutationAbortRef.current === controller) {
+          historyMutationAbortRef.current = null;
+        }
+        if (historyMutationGenRef.current === mutationGen) {
+          historyMutationInFlightRef.current = false;
+          if (isMountedRef.current) {
+            setIsDeletingHistory(false);
+          }
+        }
+      }
+    },
+    [fetchAndSyncCallHistory, getCurrentHistoryScopeKey, toast],
+  );
+
+  const clearAllCallHistory = useCallback(async (): Promise<CallHistoryDeleteActionResult> => {
+    if (isLoggingOutRef.current || !userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
+      return { ok: false, message: SAFE_ERROR_MESSAGES.SESSION_EXPIRED };
+    }
+
+    if (historyMutationInFlightRef.current) {
+      return { ok: false, message: 'Another call history deletion is already in progress.' };
+    }
+
+    const capturedScopeKey = getCurrentHistoryScopeKey();
+    const mutationGen = ++historyMutationGenRef.current;
+    historyMutationInFlightRef.current = true;
+    setIsDeletingHistory(true);
+
+    historyRequestGenRef.current += 1;
+    historyRefreshInFlightRef.current = null;
+    historyAbortRef.current?.abort();
+
+    const controller = new AbortController();
+    historyMutationAbortRef.current = controller;
+
+    try {
+      const resp = await callApiService.clearAllCallHistory(controller.signal);
+      if (
+        !isMountedRef.current ||
+        isLoggingOutRef.current ||
+        historyMutationGenRef.current !== mutationGen ||
+        getCurrentHistoryScopeKey() !== capturedScopeKey
+      ) {
+        return { ok: false };
+      }
+
+      setCallHistory((prev) =>
+        prev.filter((item) => !getCallHistoryDeletionEligibility(item, activeCallRef.current).eligible),
+      );
+      await fetchAndSyncCallHistory({ force: true });
+
+      if (!isMountedRef.current || isLoggingOutRef.current || getCurrentHistoryScopeKey() !== capturedScopeKey) {
+        return { ok: false };
+      }
+
+      callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+        clearedAll: true,
+        reason: 'clear_all',
+      });
+
+      toast({
+        title: resp.deleted_count > 0 ? 'Call History Cleared' : 'Nothing to Clear',
+        description:
+          resp.deleted_count > 0
+            ? `Removed ${resp.deleted_count} completed, rejected, or missed call${resp.deleted_count === 1 ? '' : 's'} from your history.`
+            : 'No eligible completed, rejected, or missed calls were removed. Active and ringing calls remain protected.',
+      });
+
+      return { ok: true, deletedCount: resp.deleted_count };
+    } catch (err: unknown) {
+      if (
+        isAbortedRequestError(err) ||
+        !isMountedRef.current ||
+        isLoggingOutRef.current ||
+        historyMutationGenRef.current !== mutationGen ||
+        getCurrentHistoryScopeKey() !== capturedScopeKey
+      ) {
+        return { ok: false };
+      }
+      const info = classifyCallHistoryDeleteError(err);
+      if (info.isUnsupportedFeature) {
+        setIsDeleteHistorySupported(false);
+      }
+      if (info.shouldRefreshHistory) {
+        await fetchAndSyncCallHistory({ force: true }).catch(() => { });
+      }
+      toast({
+        title: 'Clear History Failed',
+        description: info.message,
+        variant: 'destructive',
+      });
+      return { ok: false, unavailable: info.isUnsupportedFeature, message: info.message };
+    } finally {
+      if (historyMutationAbortRef.current === controller) {
+        historyMutationAbortRef.current = null;
+      }
+      if (historyMutationGenRef.current === mutationGen) {
+        historyMutationInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setIsDeletingHistory(false);
+        }
+      }
+    }
+  }, [fetchAndSyncCallHistory, getCurrentHistoryScopeKey, toast]);
 
   const resetCallResources = useCallback(async () => {
     timerManagerRef.current?.bumpGeneration();
@@ -1658,6 +2027,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       inFlightEmployeeLookupsRef.current.clear();
       historyRefreshInFlightRef.current = null;
       historyRequestGenRef.current += 1;
+      historyMutationGenRef.current += 1;
+      historyMutationAbortRef.current?.abort();
+      historyMutationAbortRef.current = null;
+      historyMutationInFlightRef.current = false;
+      setIsDeletingHistory(false);
       lastJoinSessionRef.current = null;
       callRingtoneService.clearSuppressedHistory();
       callTabLock.clearRefreshRecoveryCandidate();
@@ -1739,6 +2113,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const resetScopedCallData = (clearActiveForCrossCompany: boolean) => {
       historyScopeKeyRef.current = '';
       historyRequestGenRef.current += 1;
+      historyMutationGenRef.current += 1;
+      historyMutationAbortRef.current?.abort();
+      historyMutationAbortRef.current = null;
+      historyMutationInFlightRef.current = false;
+      setIsDeletingHistory(false);
+      setIsDeleteHistorySupported(
+        callApiService.isDeleteHistorySupported && callApiService.isBulkClearHistorySupported,
+      );
       historyRefreshInFlightRef.current = null;
       historyAbortRef.current?.abort();
       employeeLookupEpochRef.current += 1;
@@ -2350,7 +2732,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (msg.type === 'CALL_HISTORY_UPDATED') {
-        void refreshCallHistory().catch(() => { });
+        if (Array.isArray(msg.deletedCallIds) && msg.deletedCallIds.length > 0) {
+          const deletedSet = new Set(msg.deletedCallIds);
+          setCallHistory((prev) =>
+            prev.filter(
+              (item) => item.backendCallId === undefined || !deletedSet.has(item.backendCallId),
+            ),
+          );
+        } else if (msg.clearedAll) {
+          setCallHistory((prev) =>
+            prev.filter((item) => !getCallHistoryDeletionEligibility(item, activeCallRef.current).eligible),
+          );
+        }
+        void fetchAndSyncCallHistory({ force: true }).catch(() => { });
         return;
       }
 
@@ -4751,8 +5145,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       incomingCall,
       callHistory,
       isLoadingHistory,
+      isDeletingHistory,
       historyError,
       isPersistentHistorySupported: callApiService.isPersistentHistorySupported,
+      isDeleteHistorySupported,
       signalingStatus,
       localStream: roomSnapshot.localStream,
       isMuted: roomSnapshot.isMuted,
@@ -4781,6 +5177,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       endCall,
       markCallMissed,
       refreshCallHistory,
+      deleteCallHistoryItem,
+      deleteSelectedCallHistory,
+      clearAllCallHistory,
       toggleMute: handleToggleMute,
       toggleCamera: handleToggleCamera,
       switchCamera: handleSwitchCamera,
@@ -4793,6 +5192,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       audioOutputs,
       callHistory,
       elapsedSeconds,
+      deleteCallHistoryItem,
+      deleteSelectedCallHistory,
+      clearAllCallHistory,
       endCall,
       formattedDuration,
       handleSelectAudioInputId,
@@ -4803,6 +5205,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       historyError,
       incomingCall,
       isAudioOutputSupported,
+      isDeleteHistorySupported,
+      isDeletingHistory,
       isEndingCall,
       isAcceptingCall,
       isRejectingCall,

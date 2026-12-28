@@ -141,6 +141,31 @@ export interface CallHistoryEntry {
   note?: string;
 }
 
+export interface CallHistoryDeleteSingleResponse {
+  message: string;
+  call_id: number;
+}
+
+export interface CallHistoryBulkDeleteResponse {
+  message: string;
+  deleted_count: number;
+}
+
+export interface CallHistoryDeleteEligibility {
+  eligible: boolean;
+  reason?: string;
+  normalizedBackendStatus?: 'ended' | 'rejected' | 'missed';
+}
+
+export interface CallHistoryDeleteActionResult {
+  ok: boolean;
+  deletedCount?: number;
+  requestedCount?: number;
+  partial?: boolean;
+  unavailable?: boolean;
+  message?: string;
+}
+
 export interface MediaDeviceOption {
   deviceId: string;
   label: string;

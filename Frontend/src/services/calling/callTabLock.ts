@@ -103,6 +103,8 @@ export interface CrossTabCallMessage {
   backendCallId?: number;
   reason?: string;
   hasWebLock?: boolean;
+  deletedCallIds?: number[];
+  clearedAll?: boolean;
 }
 
 export interface AcquireOwnershipResult {
@@ -389,6 +391,12 @@ export function validateCrossTabMessage(raw: unknown): CrossTabCallMessage | nul
         : undefined,
     reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 120) : undefined,
     hasWebLock: typeof raw.hasWebLock === 'boolean' ? raw.hasWebLock : undefined,
+    deletedCallIds: Array.isArray(raw.deletedCallIds)
+      ? raw.deletedCallIds
+          .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
+          .slice(0, 200)
+      : undefined,
+    clearedAll: typeof raw.clearedAll === 'boolean' ? raw.clearedAll : undefined,
   };
 }
 
@@ -1503,6 +1511,8 @@ export class CallTabLockManager {
       backendCallId?: number;
       reason?: string;
       hasWebLock?: boolean;
+      deletedCallIds?: number[];
+      clearedAll?: boolean;
     },
   ): CrossTabCallMessage | null {
     if (this.disposed) return null;
@@ -1524,6 +1534,8 @@ export class CallTabLockManager {
       backendCallId: extra?.backendCallId ?? this.currentOwnership?.backendCallId,
       reason: extra?.reason,
       hasWebLock: extra?.hasWebLock,
+      deletedCallIds: extra?.deletedCallIds,
+      clearedAll: extra?.clearedAll,
     };
 
     try {

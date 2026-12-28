@@ -4538,6 +4538,58 @@ class ApiService {
     });
   }
 
+  async deleteCallHistoryItem(callId: number, signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    if (typeof callId !== "number" || !Number.isInteger(callId) || callId <= 0 || !Number.isSafeInteger(callId)) {
+      throw new Error("Invalid call ID for deleting call history item.");
+    }
+    return this.request(`/calls/history/${callId}`, {
+      method: "DELETE",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
+    });
+  }
+
+  async deleteSelectedCallHistory(callIds: number[], signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    if (!Array.isArray(callIds) || callIds.length === 0) {
+      throw new Error("At least one valid call ID is required to delete selected call history.");
+    }
+    const sanitizedIds: number[] = [];
+    const seen = new Set<number>();
+    for (const id of callIds) {
+      if (typeof id !== "number" || !Number.isInteger(id) || id <= 0 || !Number.isSafeInteger(id)) {
+        throw new Error("Invalid call ID present in selected call history deletion request.");
+      }
+      if (!seen.has(id)) {
+        seen.add(id);
+        sanitizedIds.push(id);
+      }
+    }
+    return this.request("/calls/history", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ call_ids: sanitizedIds }),
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
+    });
+  }
+
+  async clearAllCallHistory(signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request("/calls/history", {
+      method: "DELETE",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({}),
+      timeoutMs: CALL_HISTORY_TIMEOUT_MS,
+      signal,
+    });
+  }
+
   async startScreenShare(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/screen-share/start`, {

@@ -465,6 +465,138 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
   return SAFE_ERROR_MESSAGES.CALL_GENERIC_ACTION;
 }
 
+export interface CallHistoryDeleteErrorInfo {
+  message: string;
+  shouldRefreshHistory: boolean;
+  isUnsupportedFeature: boolean;
+  isUnauthorized: boolean;
+  isTimeout: boolean;
+}
+
+export function classifyCallHistoryDeleteError(error: unknown): CallHistoryDeleteErrorInfo {
+  if (isNavigatorOffline()) {
+    return {
+      message: SAFE_ERROR_MESSAGES.NETWORK_DISCONNECTED,
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  const status = extractErrorStatus(error);
+  const timeout = isTimeoutError(error);
+
+  if (timeout) {
+    return {
+      message: 'Deletion status could not be confirmed. Refresh history before retrying.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: true,
+    };
+  }
+
+  if (status === 401) {
+    return {
+      message: SAFE_ERROR_MESSAGES.SESSION_EXPIRED,
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: true,
+      isTimeout: false,
+    };
+  }
+
+  if (status === 403) {
+    return {
+      message: 'You do not have permission to delete this call.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (status === 400 || status === 422) {
+    return {
+      message: 'This call is still active and cannot be deleted.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (status === 404) {
+    return {
+      message: 'Call history record was not found. Call history has been refreshed.',
+      shouldRefreshHistory: true,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (status === 405 || status === 501) {
+    return {
+      message: 'Call history deletion is unavailable on the current backend.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: true,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (status === 409) {
+    return {
+      message: 'Call status changed before deletion could finish. Call history has been refreshed.',
+      shouldRefreshHistory: true,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (status !== undefined && status >= 500) {
+    return {
+      message: 'Unable to update call history at this time.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  if (isOfflineOrNetworkError(error)) {
+    return {
+      message: 'Deletion status could not be confirmed. Refresh history before retrying.',
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  const raw = extractErrorMessage(error);
+  if (raw && !isUnsafeTechnicalMessage(raw) && raw.length <= 160) {
+    return {
+      message: raw,
+      shouldRefreshHistory: false,
+      isUnsupportedFeature: false,
+      isUnauthorized: false,
+      isTimeout: false,
+    };
+  }
+
+  return {
+    message: 'Unable to update call history at this time.',
+    shouldRefreshHistory: false,
+    isUnsupportedFeature: false,
+    isUnauthorized: false,
+    isTimeout: false,
+  };
+}
+
 export function mapChatErrorMessage(error: unknown, context: ChatErrorContext = 'generic'): string {
   if (isNavigatorOffline()) {
     return SAFE_ERROR_MESSAGES.NETWORK_DISCONNECTED;

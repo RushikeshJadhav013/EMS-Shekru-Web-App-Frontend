@@ -765,11 +765,11 @@ async function runPhase5Tests(): Promise<void> {
     }
   });
 
-  await test('31. Unsupported backend delete/clear APIs are explicitly disabled and absent from rendered UI', () => {
-    assert.equal(CALL_HISTORY_BACKEND_CAPABILITIES.deleteSingleSupported, false);
-    assert.equal(CALL_HISTORY_BACKEND_CAPABILITIES.bulkClearSupported, false);
-    assert.equal(callApiService.isDeleteHistorySupported, false);
-    assert.equal(callApiService.isBulkClearHistorySupported, false);
+  await test('31. Call history delete/clear capabilities reflect Phase 6B.3 and remain absent from UI when disabled', () => {
+    assert.equal(CALL_HISTORY_BACKEND_CAPABILITIES.deleteSingleSupported, true);
+    assert.equal(CALL_HISTORY_BACKEND_CAPABILITIES.bulkClearSupported, true);
+    assert.equal(callApiService.isDeleteHistorySupported, true);
+    assert.equal(callApiService.isBulkClearHistorySupported, true);
 
     const html = renderToStaticMarkup(
       React.createElement(CallHistoryView, {
@@ -796,7 +796,7 @@ async function runPhase5Tests(): Promise<void> {
         isLoadingHistory: false,
         historyError: null,
         isPersistentHistorySupported: true,
-        isDeleteHistorySupported: callApiService.isDeleteHistorySupported,
+        isDeleteHistorySupported: false,
         onRefresh: () => {},
         onStartCall: () => {},
       }),

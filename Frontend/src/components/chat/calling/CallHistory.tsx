@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Phone,
   Video,
@@ -15,11 +15,24 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  Trash2,
+  CheckSquare,
+  Minus,
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCall } from '@/contexts/CallContext';
 import { useChat } from '@/contexts/ChatContext';
@@ -30,11 +43,27 @@ import {
   resolveCallHistoryDisplayInfo,
   type CallHistoryFilterType,
 } from '@/services/calling/participantResolution';
-import { callApiService } from '@/services/calling/callApi';
+import {
+  createConfirmedSelectedDeleteSnapshot,
+  getCallHistoryDeletionEligibility,
+  getVisibleEligibleCallIds,
+  parseValidBackendCallId,
+  reconcileSelectedCallIds,
+  toggleCallSelection,
+  toggleSelectAllVisibleEligible,
+  validateSelectedCallHistoryIds,
+  type PendingSelectedDeleteSnapshot,
+} from '@/services/calling/callApi';
+import { apiService } from '@/lib/api';
 import { formatInstantInIST, formatISTChatSummaryTimestamp } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import type { Chat, User } from '@/types';
-import type { CallHistoryEntry, CallSession, CallType } from '@/types/calling';
+import type {
+  CallHistoryDeleteActionResult,
+  CallHistoryEntry,
+  CallSession,
+  CallType,
+} from '@/types/calling';
 
 interface CallHistoryProps {
   isDark?: boolean;
@@ -50,11 +79,16 @@ export interface CallHistoryViewProps {
   currentUserId?: string | number | null;
   activeCall: CallSession | null;
   isLoadingHistory: boolean;
+  isDeletingHistory?: boolean;
   historyError: string | null;
   isPersistentHistorySupported: boolean;
   isDeleteHistorySupported?: boolean;
+  companyScopeKey?: string;
   onRefresh: () => void;
   onStartCall: (chat: Chat, callType: CallType) => void;
+  onDeleteSingle?: (callId: number) => Promise<CallHistoryDeleteActionResult | void> | void;
+  onDeleteSelected?: (callIds: number[]) => Promise<CallHistoryDeleteActionResult | void> | void;
+  onClearAllHistory?: () => Promise<CallHistoryDeleteActionResult | void> | void;
 }
 
 const EMPTY_CACHE = {
@@ -120,17 +154,38 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
   currentUserId,
   activeCall,
   isLoadingHistory,
+  isDeletingHistory = false,
   historyError,
   isPersistentHistorySupported,
   isDeleteHistorySupported = false,
+  companyScopeKey = '',
   onRefresh,
   onStartCall,
+  onDeleteSingle,
+  onDeleteSelected,
+  onClearAllHistory,
 }) => {
   const [filterType, setFilterType] = useState<CallHistoryFilterType>('all');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [brokenAvatarKeys, setBrokenAvatarKeys] = useState<Set<string>>(() => new Set());
+
+  // Selection and dedicated confirmation dialog states (never shared across delete types)
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [selectedCallIds, setSelectedCallIds] = useState<Set<number>>(() => new Set());
+  const [pendingSingleDelete, setPendingSingleDelete] = useState<CallHistoryEntry | null>(null);
+  const [pendingSelectedSnapshot, setPendingSelectedSnapshot] =
+    useState<PendingSelectedDeleteSnapshot | null>(null);
+  const [isClearAllConfirmOpen, setIsClearAllConfirmOpen] = useState(false);
+  const [localActionInFlight, setLocalActionInFlight] = useState(false);
+
+  const effectiveScopeKey = `${String(currentUserId ?? '')}:${companyScopeKey}`;
+  const effectiveScopeKeyRef = useRef(effectiveScopeKey);
+  effectiveScopeKeyRef.current = effectiveScopeKey;
+
+  const isMutating = Boolean(isDeletingHistory || localActionInFlight);
+  const canDeleteHistory = Boolean(isDeleteHistorySupported && isPersistentHistorySupported);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -142,6 +197,26 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
   useEffect(() => {
     setCurrentPage(1);
   }, [filterType, debouncedSearch]);
+
+  // Reset all selection and open confirmation dialogs cleanly if user or company scope changes
+  useEffect(() => {
+    setIsSelectionMode(false);
+    setSelectedCallIds(new Set());
+    setPendingSingleDelete(null);
+    setPendingSelectedSnapshot(null);
+    setIsClearAllConfirmOpen(false);
+  }, [effectiveScopeKey]);
+
+  // Exit delete dialogs/selection if delete capability becomes unavailable at runtime (e.g. 405/501)
+  useEffect(() => {
+    if (!canDeleteHistory) {
+      setIsSelectionMode(false);
+      setSelectedCallIds(new Set());
+      setPendingSingleDelete(null);
+      setPendingSelectedSnapshot(null);
+      setIsClearAllConfirmOpen(false);
+    }
+  }, [canDeleteHistory]);
 
   const resolvedEntries = useMemo(
     () =>
@@ -176,6 +251,57 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
     [currentPage, debouncedSearch, filterType, resolvedEntries],
   );
 
+  const visibleEligibleIds = useMemo(
+    () => getVisibleEligibleCallIds(paged, activeCall),
+    [activeCall, paged],
+  );
+
+  const anyLoadedEligible = useMemo(
+    () => resolvedEntries.some((entry) => getCallHistoryDeletionEligibility(entry, activeCall).eligible),
+    [activeCall, resolvedEntries],
+  );
+
+  // Reconcile selection so hidden/filtered-out/ineligible rows cannot remain selected
+  useEffect(() => {
+    setSelectedCallIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = reconcileSelectedCallIds(prev, paged, activeCall);
+      if (next.size === prev.size && Array.from(prev).every((id) => next.has(id))) {
+        return prev;
+      }
+      return next;
+    });
+  }, [activeCall, paged]);
+
+  // If a pending single delete target became ineligible (e.g. active/removed), dismiss safely
+  useEffect(() => {
+    if (!pendingSingleDelete) return;
+    const latestMatch =
+      resolvedEntries.find((e) => e.backendCallId === pendingSingleDelete.backendCallId) ??
+      pendingSingleDelete;
+    if (!getCallHistoryDeletionEligibility(latestMatch, activeCall).eligible) {
+      setPendingSingleDelete(null);
+    }
+  }, [activeCall, pendingSingleDelete, resolvedEntries]);
+
+  // Revalidate confirmed selected delete snapshot if entries/eligibility changed while dialog was open
+  useEffect(() => {
+    if (!pendingSelectedSnapshot) return;
+    const validation = validateSelectedCallHistoryIds(pendingSelectedSnapshot.callIds, {
+      entries: resolvedEntries,
+      activeCall,
+    });
+    if (!validation.valid) {
+      setPendingSelectedSnapshot(null);
+    }
+  }, [activeCall, pendingSelectedSnapshot, resolvedEntries]);
+
+  const selectedCount = selectedCallIds.size;
+  const allVisibleSelected =
+    visibleEligibleIds.length > 0 && visibleEligibleIds.every((id) => selectedCallIds.has(id));
+  const someVisibleSelected =
+    !allVisibleSelected && visibleEligibleIds.some((id) => selectedCallIds.has(id));
+
   const hasBlockingCall = Boolean(
     activeCall && !['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
   );
@@ -192,7 +318,104 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
     }
   };
 
-  void isDeleteHistorySupported;
+  const handleToggleRowSelection = (entry: CallHistoryEntry) => {
+    if (isMutating) return;
+    setSelectedCallIds((prev) => toggleCallSelection(prev, entry, activeCall));
+  };
+
+  const handleToggleSelectAll = () => {
+    if (isMutating) return;
+    setSelectedCallIds((prev) => toggleSelectAllVisibleEligible(prev, paged, activeCall));
+  };
+
+  const handleOpenSelectedDeleteConfirm = () => {
+    if (isMutating || !onDeleteSelected) return;
+    const snapshot = createConfirmedSelectedDeleteSnapshot(
+      selectedCallIds,
+      resolvedEntries,
+      activeCall,
+      effectiveScopeKey,
+    );
+    if (!snapshot) return;
+    setPendingSelectedSnapshot(snapshot);
+  };
+
+  const handleConfirmSingleDelete = async () => {
+    if (!pendingSingleDelete || !onDeleteSingle || isMutating) return;
+    const callId = parseValidBackendCallId(pendingSingleDelete.backendCallId);
+    if (callId === null) {
+      setPendingSingleDelete(null);
+      return;
+    }
+    if (!getCallHistoryDeletionEligibility(pendingSingleDelete, activeCall).eligible) {
+      setPendingSingleDelete(null);
+      return;
+    }
+    const capturedScope = effectiveScopeKeyRef.current;
+    setLocalActionInFlight(true);
+    try {
+      const result = await onDeleteSingle(callId);
+      if (effectiveScopeKeyRef.current !== capturedScope) return;
+      if (!result || result.ok) {
+        setSelectedCallIds((prev) => {
+          if (!prev.has(callId)) return prev;
+          const next = new Set(prev);
+          next.delete(callId);
+          return next;
+        });
+      }
+      setPendingSingleDelete(null);
+    } finally {
+      setLocalActionInFlight(false);
+    }
+  };
+
+  const handleConfirmSelectedDelete = async () => {
+    if (!pendingSelectedSnapshot || !onDeleteSelected || isMutating) return;
+    if (effectiveScopeKeyRef.current !== pendingSelectedSnapshot.scopeKey) {
+      setPendingSelectedSnapshot(null);
+      return;
+    }
+    const validation = validateSelectedCallHistoryIds(pendingSelectedSnapshot.callIds, {
+      entries: resolvedEntries,
+      activeCall,
+    });
+    if (!validation.valid) {
+      setPendingSelectedSnapshot(null);
+      return;
+    }
+    const confirmedIds = validation.ids;
+    const capturedScope = pendingSelectedSnapshot.scopeKey;
+    setLocalActionInFlight(true);
+    try {
+      const result = await onDeleteSelected(confirmedIds);
+      if (effectiveScopeKeyRef.current !== capturedScope) return;
+      setPendingSelectedSnapshot(null);
+      if (!result || result.ok) {
+        setSelectedCallIds(new Set());
+        setIsSelectionMode(false);
+      }
+    } finally {
+      setLocalActionInFlight(false);
+    }
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (!onClearAllHistory || isMutating) return;
+    const capturedScope = effectiveScopeKeyRef.current;
+    setLocalActionInFlight(true);
+    try {
+      const result = await onClearAllHistory();
+      if (effectiveScopeKeyRef.current !== capturedScope) return;
+      setIsClearAllConfirmOpen(false);
+      if (!result || result.ok) {
+        setSelectedCallIds(new Set());
+        setIsSelectionMode(false);
+      }
+    } finally {
+      setLocalActionInFlight(false);
+    }
+  };
 
   const rangeStart = filtered.length === 0 ? 0 : (safePage - 1) * CALL_HISTORY_PAGE_SIZE + 1;
   const rangeEnd = Math.min(safePage * CALL_HISTORY_PAGE_SIZE, filtered.length);
@@ -279,28 +502,165 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
         </div>
       </div>
 
-      <div className="flex items-center justify-between px-1 gap-2">
+      {/* Header bar: count + Refresh + Select + separate Clear All */}
+      <div className="flex flex-wrap items-center justify-between px-1 gap-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           {filtered.length === callHistory.length
             ? `Recent Calls (${callHistory.length})`
             : `Showing ${filtered.length} of ${callHistory.length} loaded calls`}
         </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={isLoadingHistory}
-          onClick={onRefresh}
-          className="h-7 px-2 text-[11px] text-slate-400 hover:text-emerald-500 gap-1 focus-visible:ring-2 focus-visible:ring-emerald-500"
-        >
-          {isLoadingHistory ? (
-            <Loader2 className="h-3 w-3 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3 w-3" />
+        <div className="flex flex-wrap items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={isLoadingHistory || isMutating}
+            onClick={onRefresh}
+            className="h-7 px-2 text-[11px] text-slate-400 hover:text-emerald-500 gap-1 focus-visible:ring-2 focus-visible:ring-emerald-500"
+          >
+            {isLoadingHistory ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3 w-3" />
+            )}
+            Refresh
+          </Button>
+
+          {canDeleteHistory && callHistory.length > 0 && !isSelectionMode && (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isMutating || !anyLoadedEligible}
+                onClick={() => {
+                  setSelectedCallIds(new Set());
+                  setIsSelectionMode(true);
+                }}
+                title={
+                  anyLoadedEligible
+                    ? 'Select multiple calls to delete'
+                    : 'No completed, rejected, or missed calls available to select'
+                }
+                aria-label="Select calls to delete"
+                className={cn(
+                  'h-7 px-2 text-[11px] gap-1 focus-visible:ring-2 focus-visible:ring-emerald-500',
+                  isDark
+                    ? 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+                )}
+              >
+                <CheckSquare className="h-3 w-3" />
+                Select
+              </Button>
+
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={isMutating}
+                onClick={() => setIsClearAllConfirmOpen(true)}
+                title="Clear all completed, rejected, and missed call history"
+                aria-label="Clear All Call History"
+                className="h-7 px-2 text-[11px] text-rose-500 hover:text-rose-600 hover:bg-rose-500/10 gap-1 focus-visible:ring-2 focus-visible:ring-rose-500"
+              >
+                <Trash2 className="h-3 w-3" />
+                Clear History
+              </Button>
+            </>
           )}
-          Refresh
-        </Button>
+        </div>
       </div>
+
+      {/* Multi-select action bar */}
+      {canDeleteHistory && isSelectionMode && (
+        <div
+          role="region"
+          aria-label="Call history multi-select toolbar"
+          className={cn(
+            'rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2',
+            isDark
+              ? 'bg-slate-900/90 border-slate-700 text-slate-200'
+              : 'bg-slate-50 border-slate-200 text-slate-800',
+          )}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="relative flex items-center">
+              <Checkbox
+                id="call-history-select-all"
+                checked={allVisibleSelected ? true : someVisibleSelected ? 'indeterminate' : false}
+                aria-checked={someVisibleSelected ? 'mixed' : allVisibleSelected}
+                disabled={visibleEligibleIds.length === 0 || isMutating}
+                onCheckedChange={handleToggleSelectAll}
+                aria-label={
+                  allVisibleSelected
+                    ? 'Deselect all visible eligible calls'
+                    : 'Select all visible eligible calls'
+                }
+              />
+              {someVisibleSelected && (
+                <Minus className="h-2.5 w-2.5 text-primary pointer-events-none absolute left-[3px]" aria-hidden="true" />
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={visibleEligibleIds.length === 0 || isMutating}
+              onClick={handleToggleSelectAll}
+              className="text-xs font-medium hover:underline disabled:opacity-50 disabled:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
+            >
+              {allVisibleSelected ? 'Deselect All' : 'Select All'}
+            </button>
+            <span className="text-[11px] font-semibold text-slate-400">
+              ({selectedCount} selected)
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={selectedCount === 0 || isMutating}
+              onClick={handleOpenSelectedDeleteConfirm}
+              className="h-7 px-2.5 text-[11px] gap-1 rounded-lg"
+            >
+              {isMutating ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Trash2 className="h-3 w-3" />
+              )}
+              Delete Selected{selectedCount > 0 ? ` (${selectedCount})` : ''}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={isMutating}
+              onClick={() => {
+                setSelectedCallIds(new Set());
+                setIsSelectionMode(false);
+              }}
+              className="h-7 px-2 text-[11px] rounded-lg"
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {canDeleteHistory && isSelectionMode && filtered.length > 0 && visibleEligibleIds.length === 0 && (
+        <div
+          className={cn(
+            'rounded-xl border px-3 py-2 text-[11px] flex items-center gap-2',
+            isDark
+              ? 'bg-amber-950/20 border-amber-800/40 text-amber-300'
+              : 'bg-amber-50 border-amber-200 text-amber-800',
+          )}
+        >
+          <Info className="h-3.5 w-3.5 shrink-0" />
+          <span>No deletable calls in this view. Active and ringing calls are protected.</span>
+        </div>
+      )}
 
       {historyError && (
         <div
@@ -387,6 +747,9 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
           <div className="space-y-1.5">
             {paged.map((entry) => {
               const badge = getOutcomeBadge(entry.outcome, entry.callStatus);
+              const eligibility = getCallHistoryDeletionEligibility(entry, activeCall);
+              const validBackendId = parseValidBackendCallId(entry.backendCallId);
+              const isRowSelected = validBackendId !== null && selectedCallIds.has(validBackendId);
               const initials =
                 entry.chatName
                   .split(' ')
@@ -412,11 +775,38 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
                   key={entry.id}
                   className={cn(
                     'flex items-center gap-3 p-3 rounded-xl border transition-colors',
-                    isDark
-                      ? 'bg-slate-900/50 border-slate-800 hover:bg-slate-800/60'
-                      : 'bg-white border-slate-100 hover:bg-slate-50'
+                    isRowSelected
+                      ? isDark
+                        ? 'bg-emerald-950/30 border-emerald-700/60'
+                        : 'bg-emerald-50/70 border-emerald-300'
+                      : isDark
+                        ? 'bg-slate-900/50 border-slate-800 hover:bg-slate-800/60'
+                        : 'bg-white border-slate-100 hover:bg-slate-50',
                   )}
                 >
+                  {canDeleteHistory && isSelectionMode && (
+                    <div
+                      className="shrink-0 flex items-center"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <Checkbox
+                        checked={isRowSelected}
+                        disabled={!eligibility.eligible || isMutating}
+                        onCheckedChange={() => handleToggleRowSelection(entry)}
+                        title={
+                          eligibility.eligible
+                            ? `Select call with ${entry.chatName}`
+                            : eligibility.reason || 'This call cannot be selected'
+                        }
+                        aria-label={
+                          eligibility.eligible
+                            ? `Select call with ${entry.chatName}`
+                            : `Cannot select call with ${entry.chatName}`
+                        }
+                      />
+                    </div>
+                  )}
+
                   <Avatar className="h-10 w-10 shrink-0 border border-slate-200 dark:border-slate-700">
                     {entry.peerAvatar && !avatarBroken ? (
                       <AvatarImage
@@ -483,30 +873,63 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
                     </div>
                   </div>
 
-                  {targetChat && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      disabled={!canCallBack}
-                      onClick={() => handleCallback(entry)}
-                      title={
-                        hasBlockingCall
-                          ? 'Finish your active call first'
-                          : !entry.isPeerResolved && entry.callMode !== 'group'
-                            ? 'Cannot call back unresolved contact'
-                            : `Call ${entry.chatName} back`
-                      }
-                      aria-label={`Call ${entry.chatName} back`}
-                      className="h-9 w-9 rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 shrink-0 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-emerald-500"
-                    >
-                      {entry.callType === 'video' ? (
-                        <Video className="h-4 w-4" />
-                      ) : (
-                        <Phone className="h-4 w-4" />
-                      )}
-                    </Button>
-                  )}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {targetChat && !isSelectionMode && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={!canCallBack}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleCallback(entry);
+                        }}
+                        title={
+                          hasBlockingCall
+                            ? 'Finish your active call first'
+                            : !entry.isPeerResolved && entry.callMode !== 'group'
+                              ? 'Cannot call back unresolved contact'
+                              : `Call ${entry.chatName} back`
+                        }
+                        aria-label={`Call ${entry.chatName} back`}
+                        className="h-8 w-8 rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10 shrink-0 disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-emerald-500"
+                      >
+                        {entry.callType === 'video' ? (
+                          <Video className="h-4 w-4" />
+                        ) : (
+                          <Phone className="h-4 w-4" />
+                        )}
+                      </Button>
+                    )}
+
+                    {canDeleteHistory && !isSelectionMode && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={!eligibility.eligible || isMutating}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (eligibility.eligible && !isMutating) {
+                            setPendingSingleDelete(entry);
+                          }
+                        }}
+                        title={
+                          eligibility.eligible
+                            ? `Delete call with ${entry.chatName} from history`
+                            : eligibility.reason || 'This call cannot be deleted'
+                        }
+                        aria-label={
+                          eligibility.eligible
+                            ? `Delete call with ${entry.chatName}`
+                            : `Cannot delete call with ${entry.chatName}`
+                        }
+                        className="h-8 w-8 rounded-full text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 shrink-0 disabled:opacity-35 disabled:pointer-events-auto focus-visible:ring-2 focus-visible:ring-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -550,6 +973,117 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
           )}
         </>
       )}
+
+      {/* 1. Single Delete Confirmation Dialog */}
+      <AlertDialog
+        open={Boolean(pendingSingleDelete)}
+        onOpenChange={(open) => {
+          if (!open && !isMutating) {
+            setPendingSingleDelete(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Call History?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingSingleDelete?.chatName
+                ? `This call with ${pendingSingleDelete.chatName} will be removed from your call history. Other participants' call history will not be affected.`
+                : "This call will be removed from your call history. Other participants' call history will not be affected."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isMutating}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isMutating}
+              onClick={() => {
+                void handleConfirmSingleDelete();
+              }}
+            >
+              {isMutating && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+              Delete
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 2. Delete Selected Confirmation Dialog */}
+      <AlertDialog
+        open={Boolean(pendingSelectedSnapshot)}
+        onOpenChange={(open) => {
+          if (!open && !isMutating) {
+            setPendingSelectedSnapshot(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Selected Calls?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {`You are about to remove ${pendingSelectedSnapshot?.callIds.length ?? 0} selected call${
+                (pendingSelectedSnapshot?.callIds.length ?? 0) === 1 ? '' : 's'
+              } from your call history. Other participants' history will not be affected.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isMutating}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isMutating}
+              onClick={() => {
+                void handleConfirmSelectedDelete();
+              }}
+            >
+              {isMutating && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+              Delete Selected
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* 3. Dedicated Clear All Confirmation Dialog */}
+      <AlertDialog
+        open={isClearAllConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open && !isMutating) {
+            setIsClearAllConfirmOpen(false);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear All Call History?</AlertDialogTitle>
+            <AlertDialogDescription className="space-y-2">
+              <span className="block">
+                This will remove all completed, rejected and missed calls from your history in this
+                company, including older calls that may not be displayed.
+              </span>
+              <span className="block">
+                Active and ringing calls will remain available. Other participants&apos; history will
+                not be affected.
+              </span>
+              <span className="block font-medium">This action cannot be undone from the app.</span>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isMutating}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isMutating}
+              onClick={() => {
+                void handleConfirmClearAll();
+              }}
+            >
+              {isMutating && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+              Clear All History
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
@@ -560,12 +1094,18 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
     activeCall,
     callHistory,
     isLoadingHistory,
+    isDeletingHistory,
     historyError,
     isPersistentHistorySupported,
+    isDeleteHistorySupported,
     startCall,
     refreshCallHistory,
+    deleteCallHistoryItem,
+    deleteSelectedCallHistory,
+    clearAllCallHistory,
   } = useCall();
   const { chats, availableUsers } = useChat();
+  const scope = apiService.getEffectiveScope();
 
   return (
     <CallHistoryView
@@ -577,15 +1117,20 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
       currentUserId={user?.id}
       activeCall={activeCall}
       isLoadingHistory={isLoadingHistory}
+      isDeletingHistory={isDeletingHistory}
       historyError={historyError}
       isPersistentHistorySupported={isPersistentHistorySupported}
-      isDeleteHistorySupported={callApiService.isDeleteHistorySupported}
+      isDeleteHistorySupported={isDeleteHistorySupported}
+      companyScopeKey={scope.scopeKey}
       onRefresh={() => {
         void refreshCallHistory();
       }}
       onStartCall={(chat, callType) => {
         void startCall(chat, callType);
       }}
+      onDeleteSingle={deleteCallHistoryItem}
+      onDeleteSelected={deleteSelectedCallHistory}
+      onClearAllHistory={clearAllCallHistory}
     />
   );
 };
