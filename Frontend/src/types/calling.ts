@@ -20,6 +20,7 @@ export type ScreenShareState = 'idle' | 'requesting' | 'active' | 'failed' | 'st
 
 export type CallHistoryOutcome =
   | 'completed'
+  | 'ongoing'
   | 'missed'
   | 'rejected'
   | 'cancelled'
@@ -110,9 +111,16 @@ export interface CallHistoryEntry {
   participantCount: number;
   durationSeconds: number;
   startedAt: string;
+  connectedAt?: string;
   endedAt?: string;
+  callerId?: string;
+  receiverId?: string;
   peerUserId?: string;
+  peerName?: string;
+  peerEmployeeCode?: string;
   peerAvatar?: string;
+  isPeerResolved?: boolean;
+  resolvedMemberNames?: string[];
   note?: string;
 }
 

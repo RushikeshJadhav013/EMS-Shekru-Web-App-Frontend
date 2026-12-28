@@ -1,4 +1,10 @@
 import { apiService } from '@/lib/api';
+import { parseISTInstant } from '@/utils/istCalendar';
+import {
+  derivePeerIdsFromIndividualChatId,
+  extractNumericUserIdFromIdentity,
+  isPlaceholderDisplayName,
+} from './participantResolution';
 import { logCallDiagnostic } from './callDiagnostics';
 import type {
   CallHistoryEntry,
@@ -6,6 +12,28 @@ import type {
   CallStartRequest,
   CallTokenResponse,
 } from '@/types/calling';
+
+/**
+ * Backend capability specification for Call History delete / bulk clear.
+ * Neither single-record delete nor bulk clear is confirmed on the backend API surface;
+ * do NOT call unconfirmed endpoints or simulate persistent server deletion locally.
+ */
+export const CALL_HISTORY_BACKEND_CAPABILITIES = {
+  historyReadEndpoint: 'GET /{company_slug}/calls/history',
+  deleteSingleSupported: false,
+  bulkClearSupported: false,
+  proposedDeleteSingleEndpoint: 'DELETE /{company_slug}/calls/history/{call_id}',
+  proposedBulkClearEndpoint: 'DELETE /{company_slug}/calls/history',
+} as const;
+
+const ZERO_DURATION_OUTCOMES = new Set<CallHistoryOutcome>([
+  'missed',
+  'rejected',
+  'cancelled',
+  'busy',
+  'unavailable',
+  'failed',
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -38,32 +66,86 @@ function readNumber(obj: Record<string, unknown>, keys: string[]): number | unde
   return undefined;
 }
 
-function normalizeOutcome(
+interface ExtractedParticipantRecord {
+  userId?: string;
+  employeeCode?: string;
+  name?: string;
+  avatar?: string;
+  participantStatus?: string;
+}
+
+function extractUserObjectFields(obj: unknown): ExtractedParticipantRecord {
+  if (!isRecord(obj)) return {};
+  const rawUserId = readString(obj, ['user_id', 'userId', 'id']);
+  const normalizedUserId = rawUserId
+    ? extractNumericUserIdFromIdentity(rawUserId) || rawUserId
+    : undefined;
+  const employeeCode = readString(obj, ['employee_id', 'employeeId', 'employee_code', 'emp_id']);
+  const rawName = readString(obj, ['full_name', 'fullName', 'name', 'user_name', 'userName', 'display_name']);
+  const name = rawName && !isPlaceholderDisplayName(rawName, normalizedUserId) ? rawName : undefined;
+  const avatar = readString(obj, ['profile_photo', 'profilePhoto', 'avatar', 'photo_url', 'image_url']);
+  const participantStatus = readString(obj, ['participant_status', 'status', 'outcome']);
+  return {
+    userId: normalizedUserId,
+    employeeCode: employeeCode && employeeCode !== normalizedUserId ? employeeCode : undefined,
+    name,
+    avatar,
+    participantStatus,
+  };
+}
+
+export function normalizeCallHistoryOutcome(
   callStatusRaw?: string,
   participantStatusRaw?: string,
 ): CallHistoryOutcome {
   const participantStatus = (participantStatusRaw || '').toLowerCase().trim();
   const callStatus = (callStatusRaw || '').toLowerCase().trim();
 
-  if (participantStatus === 'missed') return 'missed';
+  if (participantStatus === 'missed' || participantStatus === 'no_answer') return 'missed';
   if (participantStatus === 'rejected' || participantStatus === 'declined') {
     return 'rejected';
   }
-  if (participantStatus === 'failed' || participantStatus === 'error') {
+  if (participantStatus === 'cancelled' || participantStatus === 'canceled') {
+    return 'cancelled';
+  }
+  if (participantStatus === 'busy') return 'busy';
+  if (participantStatus === 'failed' || participantStatus === 'error' || participantStatus === 'timeout') {
     return 'failed';
   }
 
-  if (callStatus === 'missed') return 'missed';
+  if (callStatus === 'missed' || callStatus === 'no_answer' || callStatus === 'unanswered') {
+    return 'missed';
+  }
   if (callStatus === 'rejected' || callStatus === 'declined') return 'rejected';
   if (callStatus === 'cancelled' || callStatus === 'canceled') return 'cancelled';
-  if (callStatus === 'failed' || callStatus === 'error') return 'failed';
+  if (callStatus === 'failed' || callStatus === 'error' || callStatus === 'timeout') return 'failed';
   if (callStatus === 'busy') return 'busy';
+
+  if (
+    callStatus === 'ongoing' ||
+    callStatus === 'in_progress' ||
+    callStatus === 'active' ||
+    callStatus === 'ringing' ||
+    callStatus === 'connecting' ||
+    callStatus === 'initiated'
+  ) {
+    if (
+      participantStatus === 'left' ||
+      participantStatus === 'ended' ||
+      participantStatus === 'completed'
+    ) {
+      return 'completed';
+    }
+    return 'ongoing';
+  }
 
   if (
     participantStatus === 'left' ||
     participantStatus === 'ended' ||
     participantStatus === 'joined' ||
     participantStatus === 'accepted' ||
+    participantStatus === 'connected' ||
+    participantStatus === 'completed' ||
     callStatus === 'ended' ||
     callStatus === 'completed' ||
     callStatus === 'answered' ||
@@ -73,6 +155,40 @@ function normalizeOutcome(
   }
 
   return 'cancelled';
+}
+
+export function computeSafeCallDurationSeconds(params: {
+  backendDurationSeconds?: number;
+  connectedAt?: string;
+  acceptedAt?: string;
+  endedAt?: string;
+  outcome: CallHistoryOutcome;
+}): number {
+  if (ZERO_DURATION_OUTCOMES.has(params.outcome)) {
+    return 0;
+  }
+
+  if (
+    typeof params.backendDurationSeconds === 'number' &&
+    Number.isFinite(params.backendDurationSeconds) &&
+    params.backendDurationSeconds > 0
+  ) {
+    return Math.floor(params.backendDurationSeconds);
+  }
+
+  // Only calculate elapsed conversation time from confirmed connected/accepted + ended instants
+  // (never include pre-answer ringing time as conversation duration).
+  const startStr = params.connectedAt || params.acceptedAt;
+  if (startStr && params.endedAt) {
+    const startDate = parseISTInstant(startStr);
+    const endDate = parseISTInstant(params.endedAt);
+    if (startDate && endDate) {
+      const diffSeconds = Math.floor((endDate.getTime() - startDate.getTime()) / 1000);
+      return diffSeconds > 0 ? diffSeconds : 0;
+    }
+  }
+
+  return 0;
 }
 
 function isValidTokenResponse(value: unknown): value is CallTokenResponse {
@@ -90,10 +206,35 @@ function isValidTokenResponse(value: unknown): value is CallTokenResponse {
 }
 
 /**
+ * Extracts optional pagination metadata when provided by the backend response wrapper.
+ */
+export function extractCallHistoryPaginationMeta(raw: unknown, itemCount: number): {
+  total: number;
+  hasServerPagination: boolean;
+} {
+  if (isRecord(raw)) {
+    const total = readNumber(raw, ['total', 'total_count', 'totalCount', 'count']);
+    const page = readNumber(raw, ['page', 'current_page']);
+    const totalPages = readNumber(raw, ['total_pages', 'totalPages']);
+    if (total !== undefined && total >= 0) {
+      return {
+        total,
+        hasServerPagination: Boolean(page !== undefined || totalPages !== undefined || total > itemCount),
+      };
+    }
+  }
+  return {
+    total: itemCount,
+    hasServerPagination: false,
+  };
+}
+
+/**
  * Normalizes `GET /{company_slug}/calls/history` responses using the confirmed
  * backend schema (`call_id`, `chat_id`, `initiated_by`, `call_type`, `call_status`,
- * `participant_status`, `room_name`, `started_at`, `ended_at`, `duration_seconds`,
- * `created_at`) without inventing mock entries or guessing undocumented data.
+ * `participant_status`, `room_name`, `started_at`, `connected_at`, `ended_at`,
+ * `duration_seconds`, `created_at`) plus optional nested employee/participant objects
+ * without inventing mock entries or guessing undocumented data.
  */
 export function normalizeCallHistoryResponse(
   raw: unknown,
@@ -109,8 +250,12 @@ export function normalizeCallHistoryResponse(
     }
   }
 
+  const normalizedCurrentUserId = currentUserId
+    ? extractNumericUserIdFromIdentity(String(currentUserId)) || String(currentUserId).trim()
+    : '';
+
   const parsed: CallHistoryEntry[] = [];
-  const seenCallIds = new Set<number>();
+  const indexByCallId = new Map<number, number>();
 
   items.forEach((item, index) => {
     if (!isRecord(item)) return;
@@ -119,47 +264,142 @@ export function normalizeCallHistoryResponse(
     const chatId = readString(item, ['chat_id', 'chatId']);
     if (!chatId && callIdNum === undefined) return;
 
-    if (callIdNum !== undefined) {
-      if (seenCallIds.has(callIdNum)) return;
-      seenCallIds.add(callIdNum);
-    }
-
     const rawCallType = (readString(item, ['call_type', 'callType']) || 'audio').toLowerCase();
     const callType = rawCallType === 'video' ? 'video' : 'audio';
 
-    const participantsRaw = item.participants ?? item.participant_ids;
+    const participantsRaw = item.participants ?? item.members ?? item.participant_ids;
+    const extractedParticipants: ExtractedParticipantRecord[] = Array.isArray(participantsRaw)
+      ? participantsRaw
+          .map((p) => {
+            if (isRecord(p)) return extractUserObjectFields(p);
+            const idStr =
+              typeof p === 'number' || typeof p === 'string'
+                ? extractNumericUserIdFromIdentity(String(p)) || String(p).trim()
+                : undefined;
+            return idStr ? { userId: idStr } : {};
+          })
+          .filter((p) => Boolean(p.userId || p.name))
+      : [];
+
     const participantCount = Array.isArray(participantsRaw)
-      ? participantsRaw.length
-      : readNumber(item, ['participant_count']) ?? 2;
+      ? Math.max(participantsRaw.length, 2)
+      : Math.max(readNumber(item, ['participant_count', 'member_count']) ?? 2, 2);
 
-    const rawMode = (readString(item, ['call_mode', 'callMode']) || '').toLowerCase();
-    const callMode = rawMode === 'group' || participantCount > 2 ? 'group' : 'individual';
+    const rawMode = (readString(item, ['call_mode', 'callMode', 'chat_type']) || '').toLowerCase();
+    const callMode =
+      rawMode === 'group' || participantCount > 2 || (chatId ? !chatId.includes('_') : false)
+        ? 'group'
+        : 'individual';
 
-    const initiatedBy = readString(item, ['initiated_by', 'caller_id', 'started_by', 'initiator_id']);
+    const callerObj = extractUserObjectFields(item.caller ?? item.initiated_by_user ?? item.initiator);
+    const receiverObj = extractUserObjectFields(item.receiver ?? item.callee);
+    const peerObj = extractUserObjectFields(item.peer ?? item.other_user ?? item.target_user);
+
+    const initiatedByRaw =
+      callerObj.userId || readString(item, ['initiated_by', 'caller_id', 'started_by', 'initiator_id']);
+    const callerId = initiatedByRaw
+      ? extractNumericUserIdFromIdentity(initiatedByRaw) || initiatedByRaw
+      : undefined;
+
     const rawDirection = (readString(item, ['direction']) || '').toLowerCase();
     const direction: 'incoming' | 'outgoing' =
       rawDirection === 'incoming' || rawDirection === 'outgoing'
         ? rawDirection
-        : initiatedBy && currentUserId && String(initiatedBy) !== String(currentUserId)
+        : callerId && normalizedCurrentUserId && callerId !== normalizedCurrentUserId
           ? 'incoming'
           : 'outgoing';
 
+    const rawReceiverId =
+      receiverObj.userId ||
+      peerObj.userId ||
+      readString(item, ['receiver_id', 'peer_user_id', 'callee_id']);
+    let receiverId = rawReceiverId
+      ? extractNumericUserIdFromIdentity(rawReceiverId) || rawReceiverId
+      : undefined;
+
+    if (!receiverId && callMode === 'individual') {
+      const nonSelfParticipant = extractedParticipants.find(
+        (p) => p.userId && p.userId !== normalizedCurrentUserId,
+      );
+      if (nonSelfParticipant?.userId) {
+        receiverId = nonSelfParticipant.userId;
+      } else if (chatId && normalizedCurrentUserId) {
+        const derived = derivePeerIdsFromIndividualChatId(chatId, normalizedCurrentUserId);
+        if (derived.length > 0) receiverId = derived[0];
+      }
+    }
+
+    const peerRecord =
+      direction === 'incoming'
+        ? callerObj
+        : receiverObj.userId || receiverObj.name
+          ? receiverObj
+          : peerObj;
+
+    let peerUserId =
+      direction === 'incoming' ? callerId || peerObj.userId : receiverId || peerObj.userId;
+    if (!peerUserId && callMode === 'individual' && chatId && normalizedCurrentUserId) {
+      peerUserId = derivePeerIdsFromIndividualChatId(chatId, normalizedCurrentUserId)[0];
+    }
+
+    const currentUserParticipant = normalizedCurrentUserId
+      ? extractedParticipants.find((p) => p.userId === normalizedCurrentUserId)
+      : undefined;
+
     const startedAt =
       readString(item, ['started_at', 'created_at', 'missed_at', 'accepted_at', 'ended_at', 'startedAt']) || '';
+    const connectedAt = readString(item, ['connected_at', 'connectedAt']);
+    const acceptedAt = readString(item, ['accepted_at', 'acceptedAt']);
     const endedAt = readString(item, ['ended_at', 'endedAt']);
-    const durationSeconds = Math.max(
-      0,
-      readNumber(item, ['duration_seconds', 'duration', 'durationSeconds']) ?? 0,
-    );
 
     const callStatus = readString(item, ['call_status', 'status', 'state']);
-    const participantStatus = readString(item, ['participant_status', 'outcome']);
+    const participantStatus =
+      readString(item, ['participant_status', 'outcome']) || currentUserParticipant?.participantStatus;
+    const outcome = normalizeCallHistoryOutcome(callStatus, participantStatus);
 
+    const rawDuration = readNumber(item, ['duration_seconds', 'duration', 'durationSeconds']);
+    const durationSeconds = computeSafeCallDurationSeconds({
+      backendDurationSeconds: rawDuration,
+      connectedAt,
+      acceptedAt,
+      endedAt,
+      outcome,
+    });
+
+    const nonSelfNames = extractedParticipants
+      .filter((p) => p.userId !== normalizedCurrentUserId && p.name)
+      .map((p) => p.name as string);
+
+    const explicitPeerName =
+      peerRecord.name ||
+      readString(
+        item,
+        direction === 'incoming'
+          ? ['peer_name', 'caller_name', 'initiator_name']
+          : ['peer_name', 'receiver_name', 'callee_name'],
+      );
+    const sanitizedExplicitPeerName =
+      explicitPeerName && !isPlaceholderDisplayName(explicitPeerName, peerUserId)
+        ? explicitPeerName
+        : undefined;
+
+    const explicitChatName = readString(item, ['chat_name', 'chatName', 'group_name', 'groupName']);
     const chatName =
-      readString(item, ['chat_name', 'chatName', 'caller_name', 'peer_name']) ||
-      `Chat ${chatId || callIdNum || index + 1}`;
+      (explicitChatName && !isPlaceholderDisplayName(explicitChatName, peerUserId)
+        ? explicitChatName
+        : sanitizedExplicitPeerName) ||
+      (callMode === 'group' ? 'Group Call' : `Chat ${chatId || callIdNum || index + 1}`);
 
-    parsed.push({
+    const peerAvatar =
+      peerRecord.avatar ||
+      readString(
+        item,
+        direction === 'incoming'
+          ? ['peer_avatar', 'caller_avatar', 'profile_photo']
+          : ['peer_avatar', 'receiver_avatar', 'profile_photo'],
+      );
+
+    const entry: CallHistoryEntry = {
       id: `call-hist-${callIdNum ?? index}-${startedAt || 'pending'}`,
       backendCallId: callIdNum,
       chatId: chatId || String(callIdNum ?? ''),
@@ -167,23 +407,68 @@ export function normalizeCallHistoryResponse(
       callType,
       callMode,
       direction,
-      outcome: normalizeOutcome(callStatus, participantStatus),
+      outcome,
       callStatus,
       participantStatus,
-      participantCount: Math.max(2, participantCount),
+      participantCount,
       durationSeconds,
       startedAt,
+      connectedAt: connectedAt || acceptedAt,
       endedAt,
-      peerUserId: readString(item, ['peer_user_id', 'receiver_id']) || (direction === 'incoming' ? initiatedBy : undefined),
-      peerAvatar: readString(item, ['peer_avatar', 'caller_avatar']),
-    });
+      callerId,
+      receiverId,
+      peerUserId,
+      peerName: sanitizedExplicitPeerName,
+      peerEmployeeCode:
+        peerRecord.employeeCode || readString(item, ['peer_employee_id', 'employee_code']),
+      peerAvatar,
+      isPeerResolved: Boolean(sanitizedExplicitPeerName || (callMode === 'group' && explicitChatName)),
+      resolvedMemberNames: nonSelfNames.length > 0 ? nonSelfNames : undefined,
+    };
+
+    if (callIdNum !== undefined) {
+      const existingIdx = indexByCallId.get(callIdNum);
+      if (existingIdx !== undefined) {
+        const existing = parsed[existingIdx];
+        parsed[existingIdx] = {
+          ...existing,
+          ...entry,
+          chatName:
+            !isPlaceholderDisplayName(existing.chatName, existing.peerUserId)
+              ? existing.chatName
+              : entry.chatName,
+          peerName: existing.peerName || entry.peerName,
+          peerAvatar: existing.peerAvatar || entry.peerAvatar,
+          durationSeconds: Math.max(existing.durationSeconds, entry.durationSeconds),
+        };
+        return;
+      }
+      indexByCallId.set(callIdNum, parsed.length);
+    }
+
+    parsed.push(entry);
   });
 
-  return parsed;
+  // Sort chronologically newest-first using IST-aware instant parsing with deterministic tiebreaker
+  return parsed
+    .map((entry, idx) => ({
+      entry,
+      idx,
+      ts: parseISTInstant(entry.startedAt)?.getTime() ?? 0,
+    }))
+    .sort((a, b) => {
+      if (b.ts !== a.ts) return b.ts - a.ts;
+      const callDiff = (b.entry.backendCallId ?? 0) - (a.entry.backendCallId ?? 0);
+      if (callDiff !== 0) return callDiff;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.entry);
 }
 
 class CallApiService {
   readonly isPersistentHistorySupported = true;
+  readonly isDeleteHistorySupported = CALL_HISTORY_BACKEND_CAPABILITIES.deleteSingleSupported;
+  readonly isBulkClearHistorySupported = CALL_HISTORY_BACKEND_CAPABILITIES.bulkClearSupported;
   private startInFlight = false;
   private acceptInFlightIds = new Set<number>();
   private joinInFlightIds = new Set<number>();
@@ -279,11 +564,17 @@ class CallApiService {
   ): Promise<{
     entries: CallHistoryEntry[];
     rawResponse: unknown;
+    total: number;
+    hasServerPagination: boolean;
   }> {
     const rawResponse = await apiService.getCallHistory(signal);
+    const entries = normalizeCallHistoryResponse(rawResponse, currentUserId);
+    const pagination = extractCallHistoryPaginationMeta(rawResponse, entries.length);
     return {
-      entries: normalizeCallHistoryResponse(rawResponse, currentUserId),
+      entries,
       rawResponse,
+      total: pagination.total,
+      hasServerPagination: pagination.hasServerPagination,
     };
   }
 }

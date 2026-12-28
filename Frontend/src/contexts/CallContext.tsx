@@ -19,10 +19,13 @@ import {
 import { isTokenValid } from '@/utils/jwt';
 import { isValidNumericEmployeeId } from '@/utils/employeeLookup';
 import {
+  BoundedEmployeeProfileCache,
   derivePeerIdsFromIndividualChatId,
   extractNumericUserIdFromIdentity,
   isPlaceholderDisplayName,
   resolveBestParticipantName,
+  resolveCallHistoryDisplayInfo,
+  type CachedEmployeeProfile,
 } from '@/services/calling/participantResolution';
 import {
   BoundedIdCollection,
@@ -144,7 +147,7 @@ function buildCallParticipants(
   chat: Chat,
   currentUser: { id: string; name: string; profilePhoto?: string; role?: string },
   availableUsers: Array<{ id?: string | number; name?: string; profilePhoto?: string; role?: string }>,
-  employeeCache: Map<string, { name: string; avatar?: string; role?: string }>,
+  employeeCache: BoundedEmployeeProfileCache | Map<string, CachedEmployeeProfile>,
   direction: 'outgoing' | 'incoming',
   callType: CallType,
 ): CallParticipantInfo[] {
@@ -253,9 +256,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const userRef = useRef(user);
   const chatsRef = useRef(chatContext?.chats || []);
   const availableUsersRef = useRef(chatContext?.availableUsers || []);
-  const resolvedEmployeesRef = useRef<Map<string, { name: string; avatar?: string; role?: string }>>(
-    new Map(),
+  const resolvedEmployeesRef = useRef<BoundedEmployeeProfileCache>(
+    new BoundedEmployeeProfileCache({ maxSize: 250, ttlMs: 10 * 60_000 }),
   );
+  const employeeLookupEpochRef = useRef<number>(0);
   const failedEmployeeLookupIdsRef = useRef<BoundedIdCollection<string>>(
     new BoundedIdCollection<string>({ maxSize: 200, ttlMs: 5 * 60_000 }),
   );
@@ -586,14 +590,59 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [],
   );
 
+  const applyResolvedDirectoryToHistory = useCallback(
+    (entries: CallHistoryEntry[]): CallHistoryEntry[] => {
+      if (entries.length === 0) return entries;
+      const currentUserId = userRef.current?.id;
+      let anyChanged = false;
+      const nextEntries = entries.map((entry) => {
+        const resolved = resolveCallHistoryDisplayInfo(entry, {
+          currentUserId,
+          sources: {
+            availableUsers: availableUsersRef.current,
+            chats: chatsRef.current,
+            employeeCache: resolvedEmployeesRef.current,
+          },
+        });
+        const nextPeerName =
+          entry.callMode === 'individual' && resolved.isPeerResolved
+            ? resolved.displayName
+            : entry.peerName;
+        const nextAvatar = resolved.peerAvatar || entry.peerAvatar;
+        if (
+          resolved.displayName === entry.chatName &&
+          nextPeerName === entry.peerName &&
+          resolved.peerUserId === entry.peerUserId &&
+          nextAvatar === entry.peerAvatar &&
+          resolved.isPeerResolved === entry.isPeerResolved
+        ) {
+          return entry;
+        }
+        anyChanged = true;
+        return {
+          ...entry,
+          chatName: resolved.displayName,
+          peerName: nextPeerName,
+          peerUserId: resolved.peerUserId ?? entry.peerUserId,
+          peerAvatar: nextAvatar,
+          isPeerResolved: resolved.isPeerResolved,
+        };
+      });
+      return anyChanged ? nextEntries : entries;
+    },
+    [],
+  );
+
   const resolveMissingParticipantNames = useCallback(
     async (userIds: string[], chatId?: string) => {
-      if (!localStorage.getItem('company_slug')) return;
+      const startCompanySlug = localStorage.getItem('company_slug');
+      const startEpoch = employeeLookupEpochRef.current;
+      if (!startCompanySlug) return;
 
       const idsToFetch = Array.from(
         new Set(
           userIds
-            .map((id) => String(id).trim())
+            .map((id) => extractNumericUserIdFromIdentity(String(id)) || String(id).trim())
             .filter((id) => isValidNumericEmployeeId(id))
             .filter((id) => {
               if (
@@ -613,7 +662,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return !resolved.isResolved;
             }),
         ),
-      );
+      ).slice(0, 25);
 
       if (idsToFetch.length === 0) return;
 
@@ -629,6 +678,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const lookupPromise = (async () => {
             try {
               const emp = await apiService.getEmployeeById(uid);
+              if (
+                employeeLookupEpochRef.current !== startEpoch ||
+                localStorage.getItem('company_slug') !== startCompanySlug
+              ) {
+                return;
+              }
               const empName =
                 emp && typeof emp.name === 'string' && !isPlaceholderDisplayName(emp.name, uid)
                   ? emp.name.trim()
@@ -638,14 +693,22 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   name: empName,
                   avatar: typeof emp.profile_photo === 'string' ? emp.profile_photo : undefined,
                   role: typeof emp.role === 'string' ? emp.role : undefined,
+                  employeeCode:
+                    typeof emp.employee_id === 'string' ? emp.employee_id : undefined,
                 });
                 failedEmployeeLookupIdsRef.current.delete(uid);
                 didResolveNew = true;
               } else {
+                resolvedEmployeesRef.current.set(uid, {
+                  name: '',
+                  isUnavailable: true,
+                });
                 failedEmployeeLookupIdsRef.current.add(uid);
               }
             } catch {
-              failedEmployeeLookupIdsRef.current.add(uid);
+              if (employeeLookupEpochRef.current === startEpoch) {
+                failedEmployeeLookupIdsRef.current.add(uid);
+              }
             } finally {
               if (inFlightEmployeeLookupsRef.current.get(uid) === lookupPromise) {
                 inFlightEmployeeLookupsRef.current.delete(uid);
@@ -658,20 +721,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }),
       );
 
-      if (didResolveNew) {
+      if (
+        didResolveNew &&
+        employeeLookupEpochRef.current === startEpoch &&
+        localStorage.getItem('company_slug') === startCompanySlug
+      ) {
         setActiveCall((prev) => applyResolvedDirectoryNamesToSession(prev));
         setIncomingCall((prev) => applyResolvedDirectoryNamesToSession(prev));
+        setCallHistory((prev) => applyResolvedDirectoryToHistory(prev));
       }
     },
-    [applyResolvedDirectoryNamesToSession],
+    [applyResolvedDirectoryNamesToSession, applyResolvedDirectoryToHistory],
   );
 
   useEffect(() => {
-    if (!activeCallRef.current && !incomingCallRef.current) return;
-    setActiveCall((prev) => applyResolvedDirectoryNamesToSession(prev));
-    setIncomingCall((prev) => applyResolvedDirectoryNamesToSession(prev));
+    if (activeCallRef.current || incomingCallRef.current) {
+      setActiveCall((prev) => applyResolvedDirectoryNamesToSession(prev));
+      setIncomingCall((prev) => applyResolvedDirectoryNamesToSession(prev));
+    }
+    setCallHistory((prev) => applyResolvedDirectoryToHistory(prev));
   }, [
     applyResolvedDirectoryNamesToSession,
+    applyResolvedDirectoryToHistory,
     chatContext?.availableUsers,
     chatContext?.chats,
   ]);
@@ -750,7 +821,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const currentAuthUserId = user?.id ? String(user.id) : null;
   const historyScopeKeyRef = useRef<string>('');
+  const historyRequestGenRef = useRef<number>(0);
   const historyAbortRef = useRef<AbortController | null>(null);
+  const historyRefreshInFlightRef = useRef<{
+    scopeKey: string;
+    promise: Promise<CallHistoryEntry[]>;
+  } | null>(null);
 
   const getCurrentHistoryScopeKey = useCallback(() => {
     const uid = userRef.current?.id ? String(userRef.current.id) : '';
@@ -758,61 +834,117 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return `${scopeKey}:${uid}`;
   }, []);
 
-  const fetchAndSyncCallHistory = useCallback(async (): Promise<CallHistoryEntry[]> => {
-    if (!userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
-      return [];
-    }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return [];
-    }
-    const requestScopeKey = getCurrentHistoryScopeKey();
-    historyScopeKeyRef.current = requestScopeKey;
-    historyAbortRef.current?.abort();
-    const controller = new AbortController();
-    historyAbortRef.current = controller;
+  const fetchAndSyncCallHistory = useCallback(
+    async (options?: { force?: boolean }): Promise<CallHistoryEntry[]> => {
+      if (!userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
+        return [];
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return [];
+      }
+      const requestScopeKey = getCurrentHistoryScopeKey();
 
-    setIsLoadingHistory(true);
-    setHistoryError(null);
-    try {
-      const { entries } = await callApiService.getHistory(
-        String(userRef.current.id),
-        controller.signal
-      );
-      if (historyScopeKeyRef.current !== requestScopeKey || controller.signal.aborted) {
-        return [];
+      // Coalesce overlapping non-forced history fetches within the same scope
+      if (
+        !options?.force &&
+        historyRefreshInFlightRef.current &&
+        historyRefreshInFlightRef.current.scopeKey === requestScopeKey
+      ) {
+        return historyRefreshInFlightRef.current.promise;
       }
-      const enriched = entries.map((entry) => {
-        const matchedChat = chatsRef.current.find(
-          (c) => String(c.id) === String(entry.chatId),
-        );
-        return matchedChat?.name
-          ? { ...entry, chatName: matchedChat.name }
-          : entry;
-      });
-      setCallHistory(enriched);
-      return enriched;
-    } catch (err: unknown) {
-      if (isAbortedRequestError(err) || historyScopeKeyRef.current !== requestScopeKey) {
-        return [];
+
+      if (historyScopeKeyRef.current !== requestScopeKey || options?.force) {
+        historyAbortRef.current?.abort();
       }
-      const message = mapCallErrorMessage(err, 'history');
-      logCallDiagnostic({
-        side: 'system',
-        event: 'Call history load failed',
-        detail: { reason: sanitizeErrorForDiagnostic(err) },
-      });
-      // Preserve previously loaded valid callHistory on transient same-scope refresh failures
-      setHistoryError(message);
-      return [];
-    } finally {
-      if (historyAbortRef.current === controller) {
-        historyAbortRef.current = null;
-      }
-      if (historyScopeKeyRef.current === requestScopeKey) {
-        setIsLoadingHistory(false);
-      }
-    }
-  }, [getCurrentHistoryScopeKey]);
+      historyScopeKeyRef.current = requestScopeKey;
+      const reqGen = ++historyRequestGenRef.current;
+      const controller = new AbortController();
+      historyAbortRef.current = controller;
+
+      setIsLoadingHistory(true);
+      setHistoryError(null);
+
+      const run = (async (): Promise<CallHistoryEntry[]> => {
+        try {
+          const { entries } = await callApiService.getHistory(
+            String(userRef.current?.id || ''),
+            controller.signal,
+          );
+          if (
+            historyRequestGenRef.current !== reqGen ||
+            historyScopeKeyRef.current !== requestScopeKey ||
+            controller.signal.aborted
+          ) {
+            return [];
+          }
+
+          const enriched = applyResolvedDirectoryToHistory(entries);
+          setCallHistory(enriched);
+
+          const unresolvedPeerIds = Array.from(
+            new Set(
+              enriched
+                .map((entry) =>
+                  resolveCallHistoryDisplayInfo(entry, {
+                    currentUserId: userRef.current?.id,
+                    sources: {
+                      availableUsers: availableUsersRef.current,
+                      chats: chatsRef.current,
+                      employeeCache: resolvedEmployeesRef.current,
+                    },
+                  }),
+                )
+                .filter((info) => info.needsEmployeeLookup && info.peerUserId)
+                .map((info) => info.peerUserId as string),
+            ),
+          );
+          if (unresolvedPeerIds.length > 0) {
+            void resolveMissingParticipantNames(unresolvedPeerIds);
+          }
+
+          return enriched;
+        } catch (err: unknown) {
+          if (
+            isAbortedRequestError(err) ||
+            historyRequestGenRef.current !== reqGen ||
+            historyScopeKeyRef.current !== requestScopeKey
+          ) {
+            return [];
+          }
+          const message = mapCallErrorMessage(err, 'history');
+          logCallDiagnostic({
+            side: 'system',
+            event: 'Call history load failed',
+            detail: { reason: sanitizeErrorForDiagnostic(err) },
+          });
+          // Preserve previously loaded valid callHistory on transient same-scope refresh failures
+          setHistoryError(message);
+          return [];
+        } finally {
+          if (historyAbortRef.current === controller) {
+            historyAbortRef.current = null;
+          }
+          if (historyRefreshInFlightRef.current?.promise === run) {
+            historyRefreshInFlightRef.current = null;
+          }
+          if (
+            historyRequestGenRef.current === reqGen &&
+            historyScopeKeyRef.current === requestScopeKey
+          ) {
+            setIsLoadingHistory(false);
+          }
+        }
+      })();
+
+      historyRefreshInFlightRef.current = { scopeKey: requestScopeKey, promise: run };
+      return run;
+    },
+    [
+      applyResolvedDirectoryToHistory,
+      getCurrentHistoryScopeKey,
+      resolveMissingParticipantNames,
+    ],
+  );
 
   const refreshCallHistory = useCallback(async (): Promise<void> => {
     await fetchAndSyncCallHistory();
@@ -1416,8 +1548,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handledElsewhereCallIdsRef.current.clear();
       ringtoneAutoplayRejectedCallsRef.current.clear();
       resolvedEmployeesRef.current.clear();
+      employeeLookupEpochRef.current += 1;
       failedEmployeeLookupIdsRef.current.clear();
       inFlightEmployeeLookupsRef.current.clear();
+      historyRefreshInFlightRef.current = null;
+      historyRequestGenRef.current += 1;
       lastJoinSessionRef.current = null;
       callRingtoneService.clearSuppressedHistory();
       callTabLock.clearRefreshRecoveryCandidate();
@@ -1498,7 +1633,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const resetScopedCallData = (clearActiveForCrossCompany: boolean) => {
       historyScopeKeyRef.current = '';
+      historyRequestGenRef.current += 1;
+      historyRefreshInFlightRef.current = null;
       historyAbortRef.current?.abort();
+      employeeLookupEpochRef.current += 1;
       resolvedEmployeesRef.current.clear();
       failedEmployeeLookupIdsRef.current.clear();
       inFlightEmployeeLookupsRef.current.clear();
@@ -2121,6 +2259,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      if (msg.type === 'CALL_HISTORY_UPDATED') {
+        void refreshCallHistory().catch(() => { });
+        return;
+      }
+
       if (msg.type === 'CALL_REJECTED' || msg.type === 'CALL_ENDED') {
         if (msg.backendCallId !== undefined) {
           terminatedCallIdsRef.current.add(msg.backendCallId);
@@ -2137,6 +2280,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           incomingCallRef.current = null;
           setIncomingCall(null);
         }
+        void refreshCallHistory().catch(() => { });
         return;
       }
 
@@ -2428,8 +2572,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (payload.event === 'call:left') {
-        if (activeCallRef.current?.backendCallId !== payload.callId) return;
-        setActiveCall((prev) => applyCallLeftEvent(prev, payload));
+        if (activeCallRef.current?.backendCallId === payload.callId) {
+          setActiveCall((prev) => applyCallLeftEvent(prev, payload));
+        }
+        refreshCallHistory().catch(() => { });
         return;
       }
 
@@ -3464,7 +3610,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err: unknown) {
         console.error('Failed to reject call via API:', err);
       }
-      refreshCallHistory().catch(() => { });
+      await refreshCallHistory().catch(() => { });
+      callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+        callId: incoming.callId,
+        backendCallId: callIdNum,
+        reason: 'reject',
+      });
     }
   }, [refreshCallHistory, user]);
 
@@ -3516,6 +3667,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         await callApiService.leaveCall(callIdNum);
         await refreshCallHistory();
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          callId: currentCall.callId,
+          backendCallId: callIdNum,
+          reason: 'leave',
+        });
       }
     } catch (err: unknown) {
       logCallDiagnostic({
@@ -3600,6 +3756,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await callApiService.endCall(callIdNum);
         }
         await refreshCallHistory();
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          callId: currentCall.callId,
+          backendCallId: callIdNum,
+          reason: 'end',
+        });
       }
     } catch (err: unknown) {
       logCallDiagnostic({
@@ -3751,6 +3912,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeOwnershipGenerationRef.current = undefined;
       }
       await refreshCallHistory();
+      callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+        callId: String(callId),
+        backendCallId: callId,
+        reason: 'missed',
+      });
     },
     [refreshCallHistory],
   );
