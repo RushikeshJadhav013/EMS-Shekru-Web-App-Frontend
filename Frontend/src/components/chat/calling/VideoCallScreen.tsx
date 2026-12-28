@@ -22,14 +22,18 @@ interface VideoCallScreenProps {
   screenShare: {
     startScreenShare: () => Promise<boolean>;
     stopScreenShare: (nextState?: 'stopped' | 'idle') => void;
+    stopRemoteScreenShare?: () => Promise<boolean>;
+    canStopRemoteScreenShare?: boolean;
     screenStream: MediaStream | null;
     screenShareState: ScreenShareState;
     isScreenSharing: boolean;
     isScreenShareSupported: boolean;
+    isScreenShareUnavailable?: boolean;
     displaySurface?: string;
     screenShareInfo: string | null;
     screenShareError: string | null;
     presenterName: string;
+    remotePresenterName?: string | null;
   };
   onToggleMute: () => void;
   onToggleCamera: () => void;
@@ -64,6 +68,12 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   const remoteParticipant = call.participants.find((p) => !p.isLocal);
 
   const remoteScreenShare = !screenShare.isScreenSharing ? call.remoteScreenShare : undefined;
+  const effectiveRemotePresenterName = !screenShare.isScreenSharing
+    ? (screenShare.remotePresenterName ??
+      remoteScreenShare?.presenterName ??
+      call.remoteScreenPresenterName ??
+      null)
+    : null;
   const activeScreenStream = screenShare.isScreenSharing
     ? screenShare.screenStream
     : remoteScreenShare?.stream || null;
@@ -138,7 +148,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
       {isPresenting ? (
         <ScreenShareLayout
           screenStream={activeScreenStream}
-          presenterName={isLocalPresenter ? screenShare.presenterName : (remoteScreenShare?.presenterName || 'Participant')}
+          presenterName={isLocalPresenter ? screenShare.presenterName : (effectiveRemotePresenterName || 'Participant')}
           isLocalPresenter={isLocalPresenter}
           displaySurface={isLocalPresenter ? screenShare.displaySurface : undefined}
           screenShareInfo={isLocalPresenter ? screenShare.screenShareInfo : null}
@@ -146,6 +156,14 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
           participants={call.participants}
           audioOutputDeviceId={selectedAudioOutputId}
           onStopSharing={isLocalPresenter ? () => screenShare.stopScreenShare('stopped') : undefined}
+          canStopRemoteSharing={Boolean(!isLocalPresenter && screenShare.canStopRemoteScreenShare)}
+          onStopRemoteSharing={
+            !isLocalPresenter && screenShare.stopRemoteScreenShare
+              ? () => {
+                  void screenShare.stopRemoteScreenShare?.();
+                }
+              : undefined
+          }
         />
       ) : (
         <div className="flex-1 min-h-0 relative p-3 sm:p-5 flex items-center justify-center overflow-hidden">
@@ -184,7 +202,8 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
         isScreenSharing={screenShare.isScreenSharing}
         screenShareState={screenShare.screenShareState}
         isScreenShareSupported={screenShare.isScreenShareSupported}
-        remoteScreenSharePresenterName={remoteScreenShare?.presenterName ?? null}
+        isScreenShareUnavailable={Boolean(screenShare.isScreenShareUnavailable)}
+        remoteScreenSharePresenterName={effectiveRemotePresenterName}
         canSwitchCamera={canSwitchCamera}
         isAudioOutputSupported={isAudioOutputSupported}
         audioInputs={audioInputs}

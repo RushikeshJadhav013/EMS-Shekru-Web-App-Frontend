@@ -4534,6 +4534,24 @@ class ApiService {
       signal,
     });
   }
+
+  async startScreenShare(callId: number, signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/screen-share/start`, {
+      method: "POST",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
+    });
+  }
+
+  async stopScreenShare(callId: number, signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request(`/calls/${callId}/screen-share/stop`, {
+      method: "POST",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
+    });
+  }
 }
 
 export const apiService = new ApiService(API_BASE_URL);

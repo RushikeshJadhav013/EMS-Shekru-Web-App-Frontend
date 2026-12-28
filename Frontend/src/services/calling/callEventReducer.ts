@@ -427,3 +427,130 @@ export function evaluateIncomingCallDisposition(params: {
 
   return { kind: 'accept_modal' };
 }
+
+export interface ScreenShareSocketTransition {
+  activeCall: CallSession | null;
+  changed: boolean;
+  shouldStopLocalPresenter: boolean;
+  noticeMessage?: string;
+}
+
+/**
+ * Applies `call:screen_share_started` to the active call session with call_id matching
+ * and duplicate suppression so non-presenters immediately see presenter lock UI.
+ */
+export function applyScreenShareStartedEvent(
+  activeCall: CallSession | null,
+  event: Extract<CallSignalingEvent, { event: 'call:screen_share_started' }>,
+  currentUserId: string,
+  resolvedPresenterName?: string,
+): ScreenShareSocketTransition {
+  if (!activeCall || activeCall.backendCallId !== event.callId) {
+    return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
+  const presenterId =
+    event.presenterUserId !== undefined ? String(event.presenterUserId) : undefined;
+  const isLocalEvent = presenterId !== undefined && presenterId === String(currentUserId);
+
+  if (isLocalEvent) {
+    return {
+      activeCall: {
+        ...activeCall,
+        remoteScreenPresenterId: null,
+        remoteScreenPresenterName: null,
+      },
+      changed:
+        Boolean(activeCall.remoteScreenPresenterId) ||
+        Boolean(activeCall.remoteScreenPresenterName),
+      shouldStopLocalPresenter: false,
+    };
+  }
+
+  const nextName =
+    resolvedPresenterName ||
+    event.presenterName ||
+    activeCall.participants.find((p) => presenterId && p.userId === presenterId)?.name ||
+    'Another participant';
+
+  if (
+    presenterId &&
+    activeCall.remoteScreenPresenterId === presenterId &&
+    activeCall.remoteScreenPresenterName === nextName
+  ) {
+    return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
+  const updatedParticipants = presenterId
+    ? activeCall.participants.map((p) =>
+        p.userId === presenterId ? { ...p, isScreenSharing: true } : { ...p, isScreenSharing: false },
+      )
+    : activeCall.participants;
+
+  return {
+    activeCall: {
+      ...activeCall,
+      participants: updatedParticipants,
+      remoteScreenPresenterId: presenterId ?? activeCall.remoteScreenPresenterId ?? 'remote',
+      remoteScreenPresenterName: nextName,
+    },
+    changed: true,
+    shouldStopLocalPresenter: false,
+  };
+}
+
+/**
+ * Applies `call:screen_share_stopped` to clear remote presenter lock or instruct a
+ * currently-presenting local user to unpublish cleanly when stopped remotely by host/creator.
+ */
+export function applyScreenShareStoppedEvent(
+  activeCall: CallSession | null,
+  event: Extract<CallSignalingEvent, { event: 'call:screen_share_stopped' }>,
+  currentUserId: string,
+  isLocallyPresenting: boolean,
+): ScreenShareSocketTransition {
+  if (!activeCall || activeCall.backendCallId !== event.callId) {
+    return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
+  const curUid = String(currentUserId);
+  const eventPresenterId =
+    event.presenterUserId !== undefined ? String(event.presenterUserId) : undefined;
+  const stoppedById = event.stoppedBy !== undefined ? String(event.stoppedBy) : undefined;
+
+  const isLocalStopTriggeredRemotely =
+    isLocallyPresenting &&
+    (eventPresenterId === undefined || eventPresenterId === curUid) &&
+    stoppedById !== undefined &&
+    stoppedById !== curUid;
+
+  const hasRemoteLock = Boolean(
+    activeCall.remoteScreenPresenterId ||
+      activeCall.remoteScreenPresenterName ||
+      activeCall.remoteScreenShare,
+  );
+
+  // If no presenter state needs clearing and local is not being remotely stopped, treat as duplicate/noop
+  if (!hasRemoteLock && !isLocalStopTriggeredRemotely) {
+    return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
+  const updatedParticipants = activeCall.participants.map((p) =>
+    p.isLocal ? p : { ...p, isScreenSharing: false },
+  );
+
+  return {
+    activeCall: {
+      ...activeCall,
+      participants: updatedParticipants,
+      remoteScreenPresenterId: null,
+      remoteScreenPresenterName: null,
+      remoteScreenShare: null,
+    },
+    changed: true,
+    shouldStopLocalPresenter: isLocalStopTriggeredRemotely,
+    noticeMessage: isLocalStopTriggeredRemotely
+      ? 'Screen sharing was stopped by the call host.'
+      : undefined,
+  };
+}

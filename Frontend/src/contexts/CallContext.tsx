@@ -56,7 +56,12 @@ import {
   listAvailableMediaDevices,
   reconcileSelectedMediaDevice,
 } from '@/services/calling/callMediaService';
-import { isScreenShareApiSupported, normalizeScreenShareError } from '@/services/calling/screenShareService';
+import {
+  captureScreenStream,
+  isScreenShareApiSupported,
+  stopMediaStreamTracks,
+} from '@/services/calling/screenShareService';
+import { ScreenShareLockCoordinator } from '@/services/calling/screenShareLockCoordinator';
 import {
   isAbortedRequestError,
   isTerminatedCallError,
@@ -79,6 +84,8 @@ import {
   applyCallLeftEvent,
   applyCallMissedEvent,
   applyCallRejectedEvent,
+  applyScreenShareStartedEvent,
+  applyScreenShareStoppedEvent,
   evaluateIncomingCallDisposition,
   reconcileRingingWithHistory,
 } from '@/services/calling/callEventReducer';
@@ -125,15 +132,19 @@ interface CallContextValue {
   screenShare: {
     startScreenShare: () => Promise<boolean>;
     stopScreenShare: (nextState?: 'stopped' | 'idle') => void;
+    stopRemoteScreenShare: () => Promise<boolean>;
+    canStopRemoteScreenShare: boolean;
     screenStream: MediaStream | null;
     screenShareState: ScreenShareState;
     isScreenSharing: boolean;
     isScreenShareSupported: boolean;
+    isScreenShareUnavailable: boolean;
     hasSystemAudio: boolean;
     displaySurface?: string;
     screenShareInfo: string | null;
     screenShareError: string | null;
     presenterName: string;
+    remotePresenterName: string | null;
   };
   startCall: (chat: Chat, callType: CallType) => Promise<void>;
   acceptIncomingCall: () => Promise<void>;
@@ -260,6 +271,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [screenShareState, setScreenShareState] = useState<ScreenShareState>('idle');
   const [screenShareInfo, setScreenShareInfo] = useState<string | null>(null);
   const [screenShareError, setScreenShareError] = useState<string | null>(null);
+  const [isScreenShareServiceUnavailable, setIsScreenShareServiceUnavailable] = useState(false);
 
   const activeCallRef = useRef<CallSession | null>(null);
   const incomingCallRef = useRef<CallSession | null>(null);
@@ -289,7 +301,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   } | null>(null);
   const recoveryInFlightRef = useRef(false);
   const endInFlightRef = useRef(false);
-  const screenShareInFlightRef = useRef(false);
+  const screenShareCoordinatorRef = useRef<ScreenShareLockCoordinator | null>(null);
+  if (!screenShareCoordinatorRef.current) {
+    screenShareCoordinatorRef.current = new ScreenShareLockCoordinator();
+  }
+  const activeScreenLockGenRef = useRef<number | undefined>(undefined);
+  const stopScreenShareInternalRef = useRef<
+    (options?: {
+      nextState?: 'stopped' | 'idle';
+      lockGeneration?: number;
+      sendStopApi?: boolean;
+    }) => Promise<void>
+  >(async () => { });
   const sessionInstanceRef = useRef(0);
   const attemptAbortControllerRef = useRef<AbortController | null>(null);
   const intentionalTerminationRef = useRef(false);
@@ -968,9 +991,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     recoveryInFlightRef.current = false;
     lastJoinSessionRef.current = null;
     callRingtoneService.stop();
+    screenShareCoordinatorRef.current?.reset();
+    activeScreenLockGenRef.current = undefined;
     setScreenShareState('idle');
     setScreenShareInfo(null);
     setScreenShareError(null);
+    setIsScreenShareServiceUnavailable(false);
     setMediaErrorMessage(null);
     setIsEndingCall(false);
     resetTimer();
@@ -981,12 +1007,31 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [resetTimer]);
 
-  // Ensure all timers are cleared if provider unmounts
+  // Ensure all timers are cleared and active screen-share locks are released if provider unmounts
   useEffect(() => {
     const manager = timerManagerRef.current;
+    const coordinator = screenShareCoordinatorRef.current;
     return () => {
       manager?.bumpGeneration();
       manager?.clearAllTimers();
+      const unmountCall = activeCallRef.current;
+      const unmountCallId =
+        unmountCall?.backendCallId ?? (unmountCall ? Number(unmountCall.callId) : undefined);
+      if (
+        unmountCallId &&
+        Number.isFinite(unmountCallId) &&
+        unmountCallId > 0 &&
+        coordinator?.isLocallyOwningLock(unmountCallId)
+      ) {
+        void coordinator.stop({
+          lockGeneration: activeScreenLockGenRef.current,
+          sendStopApi: true,
+          unpublishLocalScreen: async () => {
+            await livekitService.setScreenShareEnabled(false);
+          },
+          releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+        });
+      }
     };
   }, []);
 
@@ -1501,11 +1546,34 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        const livekitRemotePresenterId = next.remoteScreenShare
+          ? extractNumericUserIdFromIdentity(next.remoteScreenShare.presenterId) ||
+            next.remoteScreenShare.presenterId
+          : null;
+        const retainedRemotePresenterId = next.remoteScreenShare
+          ? livekitRemotePresenterId
+          : prev.remoteScreenPresenterId &&
+              updatedParticipants.some(
+                (p) =>
+                  !p.isLocal &&
+                  p.userId === prev.remoteScreenPresenterId &&
+                  p.connectionState !== 'left',
+              )
+            ? prev.remoteScreenPresenterId
+            : null;
+        const retainedRemotePresenterName = next.remoteScreenShare
+          ? next.remoteScreenShare.presenterName
+          : retainedRemotePresenterId
+            ? prev.remoteScreenPresenterName ?? null
+            : null;
+
         const updatedSession: CallSession = {
           ...prev,
           chatName: resolvedChatName,
           participants: updatedParticipants,
           remoteScreenShare: next.remoteScreenShare,
+          remoteScreenPresenterId: retainedRemotePresenterId,
+          remoteScreenPresenterName: retainedRemotePresenterName,
           isRoomConnected: next.isRoomConnected,
           isTransportConnected: isPeerConnected,
           isAccepted: prev.isAccepted || isPeerConnected,
@@ -1524,8 +1592,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const unsubScreenEnded = livekitService.subscribeScreenShareEnded(() => {
-      setScreenShareState('stopped');
-      setScreenShareInfo(null);
+      void stopScreenShareInternalRef.current({
+        nextState: 'stopped',
+        lockGeneration: activeScreenLockGenRef.current,
+        sendStopApi: true,
+      });
     });
 
     return () => {
@@ -2623,9 +2694,113 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (payload.event === 'call:left') {
         if (activeCallRef.current?.backendCallId === payload.callId) {
-          setActiveCall((prev) => applyCallLeftEvent(prev, payload));
+          setActiveCall((prev) => {
+            const leftApplied = applyCallLeftEvent(prev, payload);
+            if (
+              leftApplied &&
+              payload.leftBy !== undefined &&
+              leftApplied.remoteScreenPresenterId === String(payload.leftBy)
+            ) {
+              const cleared = {
+                ...leftApplied,
+                remoteScreenPresenterId: null,
+                remoteScreenPresenterName: null,
+                remoteScreenShare: null,
+              };
+              activeCallRef.current = cleared;
+              return cleared;
+            }
+            activeCallRef.current = leftApplied;
+            return leftApplied;
+          });
         }
         refreshCallHistory().catch(() => { });
+        return;
+      }
+
+      if (payload.event === 'call:screen_share_started') {
+        const currentSlug = apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug;
+        if (payload.companySlug && currentSlug && payload.companySlug !== currentSlug) {
+          return;
+        }
+        const current = activeCallRef.current;
+        if (!current || current.backendCallId !== payload.callId) {
+          return;
+        }
+
+        const presenterIdStr =
+          payload.presenterUserId !== undefined ? String(payload.presenterUserId) : undefined;
+        let resolvedName = payload.presenterName;
+        if (!resolvedName && presenterIdStr) {
+          const resolved = resolveBestParticipantName(presenterIdStr, {
+            chatId: current.chatId,
+            sources: {
+              availableUsers: availableUsersRef.current,
+              chats: chatsRef.current,
+              employeeCache: resolvedEmployeesRef.current,
+            },
+          });
+          if (resolved.isResolved) {
+            resolvedName = resolved.name;
+          } else if (isValidNumericEmployeeId(presenterIdStr)) {
+            void resolveMissingParticipantNames([presenterIdStr], current.chatId);
+          }
+        }
+
+        const transition = applyScreenShareStartedEvent(
+          current,
+          payload,
+          currentUserId,
+          resolvedName,
+        );
+        if (transition.changed && transition.activeCall) {
+          activeCallRef.current = transition.activeCall;
+          setActiveCall(transition.activeCall);
+          if (presenterIdStr && presenterIdStr !== currentUserId) {
+            setIsScreenShareServiceUnavailable(false);
+          }
+        }
+        return;
+      }
+
+      if (payload.event === 'call:screen_share_stopped') {
+        const currentSlug = apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug;
+        if (payload.companySlug && currentSlug && payload.companySlug !== currentSlug) {
+          return;
+        }
+        const current = activeCallRef.current;
+        if (!current || current.backendCallId !== payload.callId) {
+          return;
+        }
+
+        const isLocallyPresenting = Boolean(
+          screenShareCoordinatorRef.current?.isLocallyOwningLock(payload.callId) ||
+            livekitService.getSnapshot().isScreenSharing,
+        );
+        const transition = applyScreenShareStoppedEvent(
+          current,
+          payload,
+          currentUserId,
+          isLocallyPresenting,
+        );
+
+        if (transition.changed && transition.activeCall) {
+          activeCallRef.current = transition.activeCall;
+          setActiveCall(transition.activeCall);
+        }
+
+        if (transition.shouldStopLocalPresenter) {
+          void stopScreenShareInternalRef.current({
+            nextState: 'stopped',
+            lockGeneration: activeScreenLockGenRef.current,
+            sendStopApi: false,
+          });
+          showDedupedToast(`screen-share-remote-stopped-${payload.callId}`, {
+            title: 'Screen Sharing Stopped',
+            description:
+              transition.noticeMessage || 'Screen sharing was stopped by the call host.',
+          });
+        }
         return;
       }
 
@@ -3847,6 +4022,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     callTabLock.clearRefreshRecoveryCandidate();
 
     try {
+      if (
+        Number.isFinite(callIdNum) &&
+        callIdNum > 0 &&
+        screenShareCoordinatorRef.current?.isLocallyOwningLock(callIdNum)
+      ) {
+        await stopScreenShareInternalRef.current({
+          nextState: 'idle',
+          lockGeneration: activeScreenLockGenRef.current,
+          sendStopApi: true,
+        });
+      }
       await resetCallResources();
 
       if (ownsCall && Number.isFinite(callIdNum) && callIdNum > 0) {
@@ -3930,6 +4116,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     callTabLock.clearRefreshRecoveryCandidate();
 
     try {
+      if (
+        Number.isFinite(callIdNum) &&
+        callIdNum > 0 &&
+        screenShareCoordinatorRef.current?.isLocallyOwningLock(callIdNum)
+      ) {
+        await stopScreenShareInternalRef.current({
+          nextState: 'idle',
+          lockGeneration: activeScreenLockGenRef.current,
+          sendStopApi: true,
+        });
+      }
       await resetCallResources();
 
       if (ownsCall && Number.isFinite(callIdNum) && callIdNum > 0) {
@@ -4024,6 +4221,22 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeCallRef.current = null;
       setIncomingCall(null);
       setActiveCall(null);
+
+      const activeIdForShare = pendingActive
+        ? pendingActive.backendCallId ?? Number(pendingActive.callId)
+        : undefined;
+      if (
+        activeIdForShare &&
+        Number.isFinite(activeIdForShare) &&
+        activeIdForShare > 0 &&
+        screenShareCoordinatorRef.current?.isLocallyOwningLock(activeIdForShare)
+      ) {
+        await stopScreenShareInternalRef.current({
+          nextState: 'idle',
+          lockGeneration: activeScreenLockGenRef.current,
+          sendStopApi: true,
+        }).catch(() => { });
+      }
 
       await resetCallResources().catch(() => { });
 
@@ -4169,13 +4382,98 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     livekitService.switchAudioOutputDevice(deviceId).catch(() => { });
   }, []);
 
+  const stopScreenShareInternal = useCallback(
+    async (options?: {
+      nextState?: 'stopped' | 'idle';
+      lockGeneration?: number;
+      sendStopApi?: boolean;
+    }): Promise<void> => {
+      const nextState = options?.nextState ?? 'stopped';
+      const coordinator = screenShareCoordinatorRef.current;
+      const currentCall = activeCallRef.current;
+      const callIdNum = currentCall
+        ? currentCall.backendCallId ?? Number(currentCall.callId)
+        : undefined;
+      const lockGen = options?.lockGeneration ?? activeScreenLockGenRef.current;
+
+      if (!coordinator) {
+        await livekitService.setScreenShareEnabled(false).catch(() => { });
+        setScreenShareState(nextState);
+        setScreenShareInfo(null);
+        return;
+      }
+
+      if (coordinator.isLocallyOwningLock(callIdNum)) {
+        setScreenShareState('stopping');
+      }
+
+      const isRemoteLockedByOther = Boolean(
+        currentCall?.remoteScreenPresenterId && !coordinator.isLocallyOwningLock(callIdNum),
+      );
+
+      const outcome = await coordinator.stop({
+        lockGeneration: lockGen,
+        sendStopApi: options?.sendStopApi ?? true,
+        isRemoteLockedByOther,
+        unpublishLocalScreen: async () => {
+          await livekitService.setScreenShareEnabled(false);
+        },
+        releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+      });
+
+      if (outcome.status === 'ignored_stale' || outcome.status === 'already_stopping') {
+        return;
+      }
+
+      if (activeScreenLockGenRef.current === lockGen || !coordinator.getOwnership()) {
+        activeScreenLockGenRef.current = undefined;
+      }
+
+      setScreenShareState(nextState);
+      setScreenShareInfo(null);
+      setScreenShareError(null);
+
+      if (outcome.status === 'stopped' && outcome.warningMessage) {
+        showDedupedToast('screen-share-stop-warning', {
+          title: 'Screen Share Notice',
+          description: outcome.warningMessage,
+        });
+      }
+    },
+    [showDedupedToast],
+  );
+
+  useEffect(() => {
+    stopScreenShareInternalRef.current = stopScreenShareInternal;
+  }, [stopScreenShareInternal]);
+
   const startScreenShare = useCallback(async (): Promise<boolean> => {
-    if (screenShareInFlightRef.current || roomSnapshot.isScreenSharing) {
-      return roomSnapshot.isScreenSharing;
+    const coordinator = screenShareCoordinatorRef.current;
+    const currentCall = activeCallRef.current;
+    const activeUserId = userRef.current?.id ? Number(userRef.current.id) : NaN;
+    const callIdNum = currentCall ? currentCall.backendCallId ?? Number(currentCall.callId) : NaN;
+    const sessionGen = sessionInstanceRef.current;
+
+    if (!coordinator || !currentCall || !Number.isFinite(callIdNum) || callIdNum <= 0) {
+      setScreenShareState('failed');
+      setScreenShareError('Screen sharing is available once the call is connected.');
+      return false;
     }
-    const existingRemoteShare =
-      activeCallRef.current?.remoteScreenShare || livekitService.getActiveRemoteScreenShare();
-    if (existingRemoteShare) {
+
+    if (coordinator.isStartInFlight() || coordinator.isStopInFlight()) {
+      return false;
+    }
+
+    if (roomSnapshot.isScreenSharing && coordinator.isLocallyOwningLock(callIdNum)) {
+      return true;
+    }
+
+    const isRemoteOccupied = Boolean(
+      activeCallRef.current?.remoteScreenPresenterId ||
+        activeCallRef.current?.remoteScreenShare ||
+        livekitService.getActiveRemoteScreenShare(),
+    );
+    if (isRemoteOccupied) {
       setScreenShareState('failed');
       setScreenShareInfo(null);
       setScreenShareError(SCREEN_SHARE_OCCUPIED_MESSAGE);
@@ -4185,91 +4483,200 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       return false;
     }
-    if (!isScreenShareSupported) {
-      setScreenShareState('failed');
-      setScreenShareError('Screen sharing is not supported on this browser or device.');
-      return false;
-    }
 
-    screenShareInFlightRef.current = true;
     setScreenShareState('requesting');
     setScreenShareError(null);
     setScreenShareInfo(null);
+    setIsScreenShareServiceUnavailable(false);
 
-    try {
-      const result = await livekitService.setScreenShareEnabled(true);
-      if (result.cancelled || !result.active) {
-        setScreenShareState('idle');
-        setScreenShareError(null);
-        setScreenShareInfo(null);
-        return false;
-      }
+    const isCallLive = Boolean(
+      currentCall.isRoomConnected ||
+        ['connected', 'connecting', 'reconnecting'].includes(currentCall.status),
+    );
+
+    const outcome = await coordinator.start({
+      callId: callIdNum,
+      currentUserId: activeUserId,
+      isSupported: isScreenShareSupported,
+      isCallLive,
+      isLocallySharing: roomSnapshot.isScreenSharing,
+      isRemoteOccupied: Boolean(
+        activeCallRef.current?.remoteScreenPresenterId ||
+          activeCallRef.current?.remoteScreenShare ||
+          livekitService.getActiveRemoteScreenShare(),
+      ),
+      isStale: () =>
+        isLoggingOutRef.current ||
+        intentionalTerminationRef.current ||
+        sessionInstanceRef.current !== sessionGen ||
+        !activeCallRef.current ||
+        (activeCallRef.current.backendCallId ?? Number(activeCallRef.current.callId)) !==
+          callIdNum,
+      captureScreen: captureScreenStream,
+      stopTracks: stopMediaStreamTracks,
+      acquireBackendLock: (cid) => callApiService.startScreenShare(cid),
+      releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+      publishCaptured: (capture) => livekitService.publishCapturedScreenShare(capture),
+      unpublishLocalScreen: async () => {
+        await livekitService.setScreenShareEnabled(false);
+      },
+    });
+
+    if (outcome.status === 'started') {
+      activeScreenLockGenRef.current = outcome.lockGeneration;
       setScreenShareState('active');
-      if (!result.hasAudio) {
-        setScreenShareInfo(
-          'Screen video is active. System/tab audio was not captured.',
-        );
+      setIsScreenShareServiceUnavailable(false);
+      if (!outcome.hasAudio) {
+        setScreenShareInfo('Screen video is active. System/tab audio was not captured.');
       }
       return true;
-    } catch (err: unknown) {
-      const errCode =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: unknown }).code || '')
-          : '';
-      if (errCode === 'SCREEN_SHARE_OCCUPIED') {
-        setScreenShareState('failed');
-        setScreenShareError(SCREEN_SHARE_OCCUPIED_MESSAGE);
-        showDedupedToast('screen-share-occupied', {
-          title: 'Screen Share Unavailable',
-          description: SCREEN_SHARE_OCCUPIED_MESSAGE,
-        });
-        return false;
-      }
-      const normalized = normalizeScreenShareError(err);
-      if (normalized.kind === 'cancelled') {
-        setScreenShareState('idle');
-        setScreenShareError(null);
-        setScreenShareInfo(null);
-        return false;
-      }
-      const msg = mapCallErrorMessage(err, 'screen_share');
-      setScreenShareState('failed');
-      setScreenShareError(msg);
-      return false;
-    } finally {
-      screenShareInFlightRef.current = false;
     }
+
+    if (outcome.status === 'already_active') {
+      setScreenShareState('active');
+      return true;
+    }
+
+    if (outcome.status === 'in_flight') {
+      return false;
+    }
+
+    if (outcome.status === 'cancelled' || outcome.status === 'stale') {
+      setScreenShareState('idle');
+      setScreenShareError(null);
+      setScreenShareInfo(null);
+      return false;
+    }
+
+    if (outcome.status === 'unavailable') {
+      setIsScreenShareServiceUnavailable(true);
+      setScreenShareState('failed');
+      setScreenShareError(outcome.errorMessage);
+      showDedupedToast('screen-share-unavailable', {
+        title: 'Screen Sharing Unavailable',
+        description: outcome.errorMessage,
+      });
+      return false;
+    }
+
+    if (outcome.status === 'occupied') {
+      setScreenShareState('failed');
+      setScreenShareError(outcome.errorMessage);
+      setActiveCall((prev) =>
+        prev &&
+        (prev.backendCallId ?? Number(prev.callId)) === callIdNum &&
+        !prev.remoteScreenPresenterName
+          ? {
+              ...prev,
+              remoteScreenPresenterId: prev.remoteScreenPresenterId ?? 'remote',
+              remoteScreenPresenterName: 'Another participant',
+            }
+          : prev,
+      );
+      showDedupedToast('screen-share-occupied', {
+        title: 'Screen Share Unavailable',
+        description: outcome.errorMessage,
+      });
+      return false;
+    }
+
+    setScreenShareState('failed');
+    setScreenShareError(outcome.errorMessage);
+    showDedupedToast(`screen-share-${outcome.status}`, {
+      title: 'Screen Share Failed',
+      description: outcome.errorMessage,
+    });
+    return false;
   }, [isScreenShareSupported, roomSnapshot.isScreenSharing, showDedupedToast]);
 
-  const stopScreenShare = useCallback((nextState: 'stopped' | 'idle' = 'stopped') => {
-    livekitService
-      .setScreenShareEnabled(false)
-      .catch(() => { })
-      .finally(() => {
-        setScreenShareState(nextState);
-        setScreenShareInfo(null);
+  const stopScreenShare = useCallback(
+    (nextState: 'stopped' | 'idle' = 'stopped') => {
+      void stopScreenShareInternal({
+        nextState,
+        lockGeneration: activeScreenLockGenRef.current,
+        sendStopApi: true,
       });
-  }, []);
+    },
+    [stopScreenShareInternal],
+  );
+
+  const stopRemoteScreenShare = useCallback(async (): Promise<boolean> => {
+    const currentCall = activeCallRef.current;
+    const callIdNum = currentCall ? currentCall.backendCallId ?? Number(currentCall.callId) : NaN;
+    if (!currentCall || !Number.isFinite(callIdNum) || callIdNum <= 0) {
+      return false;
+    }
+    const uid = userRef.current?.id ? String(userRef.current.id) : currentAuthUserId;
+    if (!canEndCallForEveryone(currentCall, uid)) {
+      showDedupedToast('screen-share-stop-forbidden', {
+        title: 'Action Not Permitted',
+        description: 'Only the active presenter or call creator can stop this screen share.',
+      });
+      return false;
+    }
+
+    try {
+      await callApiService.stopScreenShare(callIdNum);
+      setActiveCall((prev) => {
+        if (!prev || (prev.backendCallId ?? Number(prev.callId)) !== callIdNum) {
+          return prev;
+        }
+        const next: CallSession = {
+          ...prev,
+          remoteScreenPresenterId: null,
+          remoteScreenPresenterName: null,
+          remoteScreenShare: null,
+        };
+        activeCallRef.current = next;
+        return next;
+      });
+      return true;
+    } catch (err) {
+      const msg = mapCallErrorMessage(err, 'screen_share');
+      showDedupedToast('screen-share-remote-stop-error', {
+        title: 'Unable to Stop Screen Share',
+        description: msg,
+      });
+      return false;
+    }
+  }, [currentAuthUserId, showDedupedToast]);
 
   const presenterName = user?.name ? `${user.name} (You)` : 'You';
+  const remoteScreenPresenterName =
+    activeCall?.remoteScreenShare?.presenterName ?? activeCall?.remoteScreenPresenterName ?? null;
+  const canStopRemoteScreenShare = Boolean(
+    !roomSnapshot.isScreenSharing &&
+      (activeCall?.remoteScreenShare || activeCall?.remoteScreenPresenterId) &&
+      canEndCallForEveryone(
+        activeCall,
+        user?.id ? String(user.id) : currentAuthUserId,
+      ),
+  );
 
   const screenShareContextValue = useMemo(
     () => ({
       startScreenShare,
       stopScreenShare,
+      stopRemoteScreenShare,
+      canStopRemoteScreenShare,
       screenStream: roomSnapshot.screenStream,
       screenShareState,
       isScreenSharing: roomSnapshot.isScreenSharing,
       isScreenShareSupported,
+      isScreenShareUnavailable: !isScreenShareSupported || isScreenShareServiceUnavailable,
       hasSystemAudio: roomSnapshot.hasScreenSystemAudio,
       displaySurface: roomSnapshot.screenDisplaySurface,
       screenShareInfo,
       screenShareError,
       presenterName,
+      remotePresenterName: remoteScreenPresenterName,
     }),
     [
+      canStopRemoteScreenShare,
+      isScreenShareServiceUnavailable,
       isScreenShareSupported,
       presenterName,
+      remoteScreenPresenterName,
       roomSnapshot.hasScreenSystemAudio,
       roomSnapshot.isScreenSharing,
       roomSnapshot.screenDisplaySurface,
@@ -4278,6 +4685,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       screenShareInfo,
       screenShareState,
       startScreenShare,
+      stopRemoteScreenShare,
       stopScreenShare,
     ],
   );

@@ -390,10 +390,16 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
   }
 
   if (category === 'DUPLICATE_OPERATION' || category === 'CONFLICT_UNKNOWN') {
+    if (context === 'screen_share') {
+      return 'Another participant is already sharing their screen.';
+    }
     return SAFE_ERROR_MESSAGES.CALL_CONFLICT;
   }
 
   if (status === 404 && category === 'UNAVAILABLE') {
+    if (context === 'screen_share') {
+      return 'Screen sharing service is temporarily unavailable. Please try again.';
+    }
     return SAFE_ERROR_MESSAGES.CALL_UNAVAILABLE;
   }
 
@@ -406,6 +412,9 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
       return SAFE_ERROR_MESSAGES.CALL_END_FORBIDDEN;
     }
     if (context === 'screen_share') {
+      if (rawMessage.toLowerCase().includes('stop')) {
+        return 'Only the active presenter or call creator can stop this screen share.';
+      }
       return 'Screen sharing is not permitted for your role or token in this call.';
     }
     return "You don't have permission to perform this call action.";
@@ -414,6 +423,9 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
   if ((status !== undefined && status >= 500) || category === 'UNAVAILABLE') {
     if (context === 'history') {
       return SAFE_ERROR_MESSAGES.CALL_HISTORY_LOAD;
+    }
+    if (context === 'screen_share') {
+      return 'Screen sharing service is temporarily unavailable. Please try again.';
     }
     if (context === 'start' || context === 'accept' || context === 'join') {
       return SAFE_ERROR_MESSAGES.CALL_START_CONNECTION;
@@ -424,6 +436,9 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
   if (isOfflineOrNetworkError(error)) {
     if (context === 'history') {
       return SAFE_ERROR_MESSAGES.CALL_HISTORY_LOAD;
+    }
+    if (context === 'screen_share') {
+      return 'Screen sharing service is temporarily unavailable. Please try again.';
     }
     if (context === 'start' || context === 'accept' || context === 'join') {
       return SAFE_ERROR_MESSAGES.CALL_START_CONNECTION;

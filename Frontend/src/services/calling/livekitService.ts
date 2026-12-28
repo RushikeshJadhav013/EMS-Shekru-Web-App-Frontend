@@ -15,6 +15,7 @@ import {
 import {
   normalizeScreenShareError,
   isLiveKitScreenSharePublishDenied,
+  type ScreenShareCaptureResult,
 } from '@/services/calling/screenShareService';
 import { logCallDiagnostic } from '@/services/calling/callDiagnostics';
 import type { CallType, RemoteScreenShareInfo } from '@/types/calling';
@@ -768,6 +769,33 @@ class LiveKitRoomService {
 
     if (!enabled) {
       await targetRoom.localParticipant.setScreenShareEnabled(false);
+      // Also unpublish any manually published screen-share tracks (publishCapturedScreenShare)
+      const publicationsToUnpublish: Array<MediaStreamTrack | undefined> = [];
+      targetRoom.localParticipant.trackPublications?.forEach((pub) => {
+        if (
+          pub.source === Track.Source.ScreenShare ||
+          pub.source === Track.Source.ScreenShareAudio
+        ) {
+          publicationsToUnpublish.push(pub.track?.mediaStreamTrack);
+          try {
+            pub.track?.stop();
+          } catch {
+            // ignore track stop failure
+          }
+          try {
+            pub.track?.mediaStreamTrack?.stop();
+          } catch {
+            // ignore mediaStreamTrack stop failure
+          }
+        }
+      });
+      if (typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+        for (const mediaTrack of publicationsToUnpublish) {
+          if (mediaTrack) {
+            await targetRoom.localParticipant.unpublishTrack(mediaTrack, true).catch(() => { });
+          }
+        }
+      }
       if (this.room === targetRoom) {
         this.syncSnapshot();
       }
@@ -899,6 +927,132 @@ class LiveKitRoomService {
         displaySurface: this.snapshot.screenDisplaySurface,
         hasAudio: this.snapshot.hasScreenSystemAudio,
       };
+    } finally {
+      this.screenShareRequestInFlight = false;
+    }
+  }
+
+  /**
+   * Publishes a previously captured screen-share MediaStream (obtained via `captureScreenStream()`)
+   * ONLY AFTER the backend `/calls/{call_id}/screen-share/start` presenter lock has succeeded.
+   * Stops all captured tracks if publishing fails or another participant took over before publish.
+   */
+  async publishCapturedScreenShare(capture: ScreenShareCaptureResult): Promise<{
+    active: boolean;
+    stream: MediaStream | null;
+    displaySurface?: string;
+    hasAudio: boolean;
+  }> {
+    const targetRoom = this.room;
+    if (!targetRoom) {
+      stopMediaStreamTracks(capture.stream);
+      throw new StaleCallSessionError('Cannot publish screen share when not connected to a call room.');
+    }
+
+    const existingRemoteShare = this.getActiveRemoteScreenShare();
+    if (existingRemoteShare) {
+      stopMediaStreamTracks(capture.stream);
+      const occupiedErr = new Error(SCREEN_SHARE_OCCUPIED_MESSAGE) as Error & {
+        code?: string;
+        presenterName?: string;
+      };
+      occupiedErr.code = 'SCREEN_SHARE_OCCUPIED';
+      occupiedErr.presenterName = existingRemoteShare.presenterName;
+      throw occupiedErr;
+    }
+
+    const videoTrack = capture.stream.getVideoTracks()[0];
+    const audioTrack = capture.stream.getAudioTracks()[0];
+    if (!videoTrack || videoTrack.readyState === 'ended') {
+      stopMediaStreamTracks(capture.stream);
+      throw new Error('Screen share track is no longer active.');
+    }
+
+    this.screenShareRequestInFlight = true;
+    let publishedVideo = false;
+    let publishedAudio = false;
+
+    try {
+      if (typeof targetRoom.localParticipant.publishTrack !== 'function') {
+        await targetRoom.localParticipant.setScreenShareEnabled(true, {
+          audio: capture.hasAudio,
+        });
+      } else {
+        await targetRoom.localParticipant.publishTrack(videoTrack, {
+          name: 'screen-share',
+          source: Track.Source.ScreenShare,
+        });
+        publishedVideo = true;
+
+        if (audioTrack && audioTrack.readyState !== 'ended') {
+          try {
+            await targetRoom.localParticipant.publishTrack(audioTrack, {
+              name: 'screen-share-audio',
+              source: Track.Source.ScreenShareAudio,
+            });
+            publishedAudio = true;
+          } catch {
+            try {
+              audioTrack.stop();
+            } catch {
+              // ignore audio track stop error
+            }
+          }
+        }
+      }
+
+      if (this.room !== targetRoom) {
+        if (publishedVideo && typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+          await targetRoom.localParticipant.unpublishTrack(videoTrack, true).catch(() => { });
+        }
+        if (publishedAudio && audioTrack && typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+          await targetRoom.localParticipant.unpublishTrack(audioTrack, true).catch(() => { });
+        }
+        stopMediaStreamTracks(capture.stream);
+        throw new StaleCallSessionError('Call room changed while publishing screen share.');
+      }
+
+      const concurrentRemoteShare = this.getActiveRemoteScreenShare();
+      if (concurrentRemoteShare) {
+        if (typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+          if (publishedVideo) {
+            await targetRoom.localParticipant.unpublishTrack(videoTrack, true).catch(() => { });
+          }
+          if (publishedAudio && audioTrack) {
+            await targetRoom.localParticipant.unpublishTrack(audioTrack, true).catch(() => { });
+          }
+        }
+        await targetRoom.localParticipant.setScreenShareEnabled(false).catch(() => { });
+        stopMediaStreamTracks(capture.stream);
+        this.syncSnapshot();
+        const occupiedErr = new Error(SCREEN_SHARE_OCCUPIED_MESSAGE) as Error & {
+          code?: string;
+          presenterName?: string;
+        };
+        occupiedErr.code = 'SCREEN_SHARE_OCCUPIED';
+        occupiedErr.presenterName = concurrentRemoteShare.presenterName;
+        throw occupiedErr;
+      }
+
+      this.syncSnapshot();
+      return {
+        active: this.snapshot.isScreenSharing || publishedVideo,
+        stream: this.snapshot.screenStream ?? capture.stream,
+        displaySurface: this.snapshot.screenDisplaySurface ?? capture.displaySurface,
+        hasAudio: this.snapshot.hasScreenSystemAudio || publishedAudio,
+      };
+    } catch (err) {
+      if (publishedVideo && typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+        await targetRoom.localParticipant.unpublishTrack(videoTrack, true).catch(() => { });
+      }
+      if (publishedAudio && audioTrack && typeof targetRoom.localParticipant.unpublishTrack === 'function') {
+        await targetRoom.localParticipant.unpublishTrack(audioTrack, true).catch(() => { });
+      }
+      stopMediaStreamTracks(capture.stream);
+      if (this.room === targetRoom) {
+        this.syncSnapshot();
+      }
+      throw err;
     } finally {
       this.screenShareRequestInFlight = false;
     }

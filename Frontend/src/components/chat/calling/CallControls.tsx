@@ -41,6 +41,7 @@ interface CallControlsProps {
   isScreenSharing: boolean;
   screenShareState: ScreenShareState;
   isScreenShareSupported: boolean;
+  isScreenShareUnavailable?: boolean;
   remoteScreenSharePresenterName?: string | null;
   canSwitchCamera?: boolean;
   isAudioOutputSupported?: boolean;
@@ -69,6 +70,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
   isScreenSharing,
   screenShareState,
   isScreenShareSupported,
+  isScreenShareUnavailable = false,
   remoteScreenSharePresenterName = null,
   canSwitchCamera = false,
   isAudioOutputSupported = false,
@@ -157,6 +159,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
             isSharing={isScreenSharing}
             screenShareState={screenShareState}
             isSupported={isScreenShareSupported}
+            isUnavailable={isScreenShareUnavailable}
             remotePresenterName={remoteScreenSharePresenterName}
             onStart={onStartScreenShare}
             onStop={onStopScreenShare}

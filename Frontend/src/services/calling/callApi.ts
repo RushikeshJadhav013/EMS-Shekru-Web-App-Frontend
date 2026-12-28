@@ -9,6 +9,7 @@ import { logCallDiagnostic } from './callDiagnostics';
 import type {
   CallHistoryEntry,
   CallHistoryOutcome,
+  CallScreenShareResponse,
   CallStartRequest,
   CallTokenResponse,
 } from '@/types/calling';
@@ -556,6 +557,87 @@ class CallApiService {
   async markMissed(callId: number, signal?: AbortSignal): Promise<unknown> {
     logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/missed' });
     return apiService.markCallMissed(callId, signal);
+  }
+
+  private normalizeScreenShareResponse(
+    raw: unknown,
+    fallbackCallId: number,
+    options: { requirePresenterId: boolean; expectedIsSharing?: boolean },
+  ): CallScreenShareResponse {
+    if (!isRecord(raw)) {
+      throw new Error('Malformed screen-share response from server.');
+    }
+
+    const parsedCallId = readNumber(raw, ['call_id', 'callId']) ?? fallbackCallId;
+    if (!Number.isFinite(parsedCallId) || parsedCallId <= 0) {
+      throw new Error('Invalid call_id in screen-share response.');
+    }
+
+    const rawPresenterId = readNumber(raw, ['presenter_user_id', 'presenterUserId', 'user_id', 'userId']);
+    const presenter_user_id =
+      rawPresenterId !== undefined && Number.isFinite(rawPresenterId) && rawPresenterId > 0
+        ? Math.trunc(rawPresenterId)
+        : null;
+
+    if (options.requirePresenterId && presenter_user_id === null) {
+      throw new Error('Missing valid presenter_user_id in screen-share start response.');
+    }
+
+    if (typeof raw.is_sharing !== 'boolean') {
+      throw new Error('Missing is_sharing status in screen-share response.');
+    }
+
+    if (
+      options.expectedIsSharing !== undefined &&
+      raw.is_sharing !== options.expectedIsSharing
+    ) {
+      throw new Error(
+        options.expectedIsSharing
+          ? 'Server did not grant screen-share lock.'
+          : 'Server did not release screen-share lock.',
+      );
+    }
+
+    const message =
+      readString(raw, ['message']) ||
+      (raw.is_sharing ? 'Screen share lock acquired.' : 'Screen share lock released.');
+
+    return {
+      call_id: Math.trunc(parsedCallId),
+      presenter_user_id,
+      is_sharing: raw.is_sharing,
+      message,
+    };
+  }
+
+  async startScreenShare(
+    callId: number,
+    signal?: AbortSignal,
+  ): Promise<CallScreenShareResponse> {
+    if (!Number.isFinite(callId) || callId <= 0) {
+      throw new Error('Invalid numeric call ID for starting screen share.');
+    }
+    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/screen-share/start' });
+    const raw = await apiService.startScreenShare(callId, signal);
+    return this.normalizeScreenShareResponse(raw, callId, {
+      requirePresenterId: true,
+      expectedIsSharing: true,
+    });
+  }
+
+  async stopScreenShare(
+    callId: number,
+    signal?: AbortSignal,
+  ): Promise<CallScreenShareResponse> {
+    if (!Number.isFinite(callId) || callId <= 0) {
+      throw new Error('Invalid numeric call ID for stopping screen share.');
+    }
+    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/screen-share/stop' });
+    const raw = await apiService.stopScreenShare(callId, signal);
+    return this.normalizeScreenShareResponse(raw, callId, {
+      requirePresenterId: false,
+      expectedIsSharing: false,
+    });
   }
 
   async getHistory(

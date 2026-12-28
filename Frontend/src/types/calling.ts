@@ -16,7 +16,20 @@ export type CallStatus =
   | 'ended'
   | 'error';
 
-export type ScreenShareState = 'idle' | 'requesting' | 'active' | 'failed' | 'stopped';
+export type ScreenShareState =
+  | 'idle'
+  | 'requesting'
+  | 'stopping'
+  | 'active'
+  | 'failed'
+  | 'stopped';
+
+export interface CallScreenShareResponse {
+  call_id: number;
+  presenter_user_id: number | null;
+  is_sharing: boolean;
+  message: string;
+}
 
 export type CallHistoryOutcome =
   | 'completed'
@@ -90,6 +103,8 @@ export interface CallSession {
   endedAt?: string;
   participants: CallParticipantInfo[];
   remoteScreenShare?: RemoteScreenShareInfo | null;
+  remoteScreenPresenterId?: string | null;
+  remoteScreenPresenterName?: string | null;
   statusMessage?: string;
   errorMessage?: string;
   isTransportConnected: boolean;
@@ -187,5 +202,23 @@ export type CallSignalingEvent =
       callId: number;
       missedBy?: number;
       missedUserIds?: number[];
+      status?: string;
+    }
+  | {
+      event: 'call:screen_share_started';
+      callId: number;
+      presenterUserId?: number;
+      presenterName?: string;
+      companySlug?: string;
+      timestamp?: string;
+      status?: string;
+    }
+  | {
+      event: 'call:screen_share_stopped';
+      callId: number;
+      stoppedBy?: number;
+      presenterUserId?: number;
+      companySlug?: string;
+      timestamp?: string;
       status?: string;
     };

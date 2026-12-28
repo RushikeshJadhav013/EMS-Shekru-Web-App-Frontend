@@ -9,6 +9,7 @@ interface ScreenShareButtonProps {
   isSharing: boolean;
   screenShareState: ScreenShareState;
   isSupported: boolean;
+  isUnavailable?: boolean;
   remotePresenterName?: string | null;
   blockedMessage?: string;
   disabled?: boolean;
@@ -21,6 +22,7 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
   isSharing,
   screenShareState,
   isSupported,
+  isUnavailable = false,
   remotePresenterName = null,
   blockedMessage,
   disabled = false,
@@ -29,14 +31,35 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
   compact = false,
 }) => {
   const isRequesting = screenShareState === 'requesting';
+  const isStopping = screenShareState === 'stopping';
   const isBlockedByRemote = !isSharing && Boolean(remotePresenterName);
+  const showUnavailableLabel = !isSupported || (!isSharing && isUnavailable && !isBlockedByRemote);
+
+  const buttonLabel = isStopping
+    ? 'Stopping Screen Share'
+    : isRequesting
+      ? 'Starting Screen Share'
+      : isSharing
+        ? 'Stop Sharing'
+        : isBlockedByRemote
+          ? 'Another participant is sharing'
+          : showUnavailableLabel
+            ? 'Screen sharing temporarily unavailable'
+            : 'Share Screen';
+
   const tooltipText = !isSupported
-    ? 'Screen sharing is not supported on this device/browser'
-    : isSharing
-      ? 'Stop Sharing'
-      : isBlockedByRemote
-        ? blockedMessage || 'Another participant is already sharing their screen.'
-        : 'Share Screen';
+    ? 'Screen sharing temporarily unavailable on this device or browser'
+    : isStopping
+      ? 'Stopping Screen Share'
+      : isRequesting
+        ? 'Starting Screen Share'
+        : isSharing
+          ? 'Stop Sharing'
+          : isBlockedByRemote
+            ? blockedMessage || 'Another participant is already sharing their screen.'
+            : showUnavailableLabel
+              ? 'Screen sharing temporarily unavailable. Click to try again.'
+              : 'Share Screen';
 
   return (
     <Tooltip>
@@ -44,9 +67,9 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
         <Button
           type="button"
           size={compact ? 'icon' : 'default'}
-          disabled={disabled || !isSupported || isRequesting || isBlockedByRemote}
+          disabled={disabled || !isSupported || isRequesting || isStopping || isBlockedByRemote}
           onClick={isSharing ? onStop : onStart}
-          aria-label={isSharing ? 'Stop Sharing' : 'Share Screen'}
+          aria-label={buttonLabel}
           aria-pressed={isSharing}
           title={tooltipText}
           className={cn(
@@ -57,7 +80,7 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
               : 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-700/80 disabled:opacity-40'
           )}
         >
-          {isRequesting ? (
+          {isRequesting || isStopping ? (
             <Loader2 className="h-5 w-5 animate-spin" />
           ) : isSharing ? (
             <MonitorOff className="h-5 w-5" />
@@ -66,7 +89,7 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
           )}
           {!compact && (
             <span className="hidden sm:inline text-xs font-semibold">
-              {isSharing ? 'Stop Sharing' : 'Share Screen'}
+              {buttonLabel}
             </span>
           )}
         </Button>

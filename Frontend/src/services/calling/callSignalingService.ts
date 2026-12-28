@@ -29,6 +29,8 @@ export const BACKEND_CALL_SOCKET_EVENTS = [
   'call:left',
   'call:ended',
   'call:missed',
+  'call:screen_share_started',
+  'call:screen_share_stopped',
 ] as const;
 
 export type BackendCallSocketEventName = (typeof BACKEND_CALL_SOCKET_EVENTS)[number];
@@ -227,6 +229,41 @@ export function parseBackendCallSocketEvent(
         status,
       };
 
+    case 'call:screen_share_started': {
+      const presenterUserId = readPositiveInt(
+        rawPayload.presenter_user_id ?? rawPayload.user_id ?? rawPayload.initiated_by,
+      );
+      return {
+        event: 'call:screen_share_started',
+        callId,
+        presenterUserId,
+        presenterName: readNonEmptyString(
+          rawPayload.presenter_name ??
+            rawPayload.presenterName ??
+            rawPayload.user_name ??
+            rawPayload.name,
+        ),
+        companySlug: readNonEmptyString(rawPayload.company_slug ?? rawPayload.companySlug),
+        timestamp: readNonEmptyString(rawPayload.timestamp),
+        status,
+      };
+    }
+
+    case 'call:screen_share_stopped':
+      return {
+        event: 'call:screen_share_stopped',
+        callId,
+        stoppedBy: readPositiveInt(
+          rawPayload.stopped_by ?? rawPayload.stoppedBy ?? rawPayload.user_id,
+        ),
+        presenterUserId: readPositiveInt(
+          rawPayload.presenter_user_id ?? rawPayload.presenterUserId ?? rawPayload.user_id,
+        ),
+        companySlug: readNonEmptyString(rawPayload.company_slug ?? rawPayload.companySlug),
+        timestamp: readNonEmptyString(rawPayload.timestamp),
+        status,
+      };
+
     default:
       return null;
   }
@@ -237,8 +274,7 @@ export function parseBackendCallSocketEvent(
  * -------------------------------------------------
  * Connects directly to the configured Staffly backend Socket.IO server
  * (`/socket.io`, default namespace `/`, websocket + polling, JWT `auth.token`).
- * Only listens for confirmed inbound events (`call:incoming`, `call:accepted`,
- * `call:rejected`, `call:left`, `call:ended`, `call:missed`) without emitting
+ * Listens for confirmed inbound call & screen-share events without emitting
  * undocumented outbound socket events or touching Chat/Notification systems.
  */
 class CallSignalingService {

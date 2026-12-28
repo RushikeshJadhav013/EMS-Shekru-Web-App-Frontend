@@ -13,6 +13,8 @@ interface ScreenShareLayoutProps {
   participants: CallParticipantInfo[];
   audioOutputDeviceId?: string;
   onStopSharing?: () => void;
+  canStopRemoteSharing?: boolean;
+  onStopRemoteSharing?: () => void;
 }
 
 /**
@@ -30,6 +32,8 @@ export const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
   participants,
   audioOutputDeviceId,
   onStopSharing,
+  canStopRemoteSharing = false,
+  onStopRemoteSharing,
 }) => {
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 p-3 sm:p-4 overflow-hidden">
@@ -43,6 +47,8 @@ export const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
           screenShareInfo={screenShareInfo}
           isTransportConnected={isTransportConnected}
           onStopSharing={onStopSharing}
+          canStopRemoteSharing={canStopRemoteSharing}
+          onStopRemoteSharing={onStopRemoteSharing}
         />
       </div>
 

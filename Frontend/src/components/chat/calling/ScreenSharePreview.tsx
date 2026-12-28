@@ -12,6 +12,8 @@ interface ScreenSharePreviewProps {
   screenShareInfo?: string | null;
   isTransportConnected?: boolean;
   onStopSharing?: () => void;
+  canStopRemoteSharing?: boolean;
+  onStopRemoteSharing?: () => void;
   className?: string;
 }
 
@@ -36,6 +38,8 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
   screenShareInfo,
   isTransportConnected = false,
   onStopSharing,
+  canStopRemoteSharing = false,
+  onStopRemoteSharing,
   className,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -102,6 +106,17 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
             >
               <StopCircle className="h-3.5 w-3.5" />
               Stop Sharing
+            </Button>
+          )}
+          {!isLocalPresenter && canStopRemoteSharing && onStopRemoteSharing && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={onStopRemoteSharing}
+              className="h-8 px-3 rounded-full bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold gap-1.5 shadow-md"
+            >
+              <StopCircle className="h-3.5 w-3.5" />
+              Stop Presenter
             </Button>
           )}
         </div>
