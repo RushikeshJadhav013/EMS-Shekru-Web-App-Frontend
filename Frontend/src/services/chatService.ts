@@ -2,8 +2,16 @@ import { Chat, ChatMessage, CreateChatRequest, User, UserRole } from '@/types';
 import CHAT_CONFIG from '@/config/chat';
 import { apiService } from '@/lib/api';
 import { toISTDateTimeISO } from '@/utils/istCalendar';
+import { isNotFoundError, isUnauthorizedError } from '@/utils/safeUserError';
 
 const { API_BASE_URL } = CHAT_CONFIG;
+const CHAT_REQUEST_TIMEOUT_MS = 15_000;
+
+export interface ConversationVerificationResult {
+  status: 'SUCCESS' | 'CONFIRMED_NOT_FOUND' | 'UNAUTHORIZED' | 'NETWORK_ERROR';
+  chat?: Chat;
+  error?: unknown;
+}
 
 class ChatService {
   // Convert Unix epoch seconds/ms, explicit ISO, or confirmed naive IST strings into explicit +05:30 IST ISO.
@@ -21,82 +29,220 @@ class ChatService {
     return '';
   }
 
-  // Get all chat sessions
-  async getChats(): Promise<Chat[]> {
-    try {
-      const data = await apiService.request('/chats/sessions');
+  // Get all chat sessions — propagates network/auth/server errors instead of masking them as []
+  async getChats(options?: { signal?: AbortSignal }): Promise<Chat[]> {
+    const data = await apiService.request('/chats/sessions', {
+      timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+      signal: options?.signal,
+    });
 
-      return data.map((session: any) => ({
-        id: session.chat_id?.toString(),
-        name: session.name || '',
-        type: session.chat_type === 'private' ? 'individual' : 'group',
-        participants: (session.members || []).map((m: any) => ({
-          userId: m.user_id?.toString(),
-          userName: m.name || '',
-          userRole: m.role || 'employee',
-          isAdmin: m.role === 'admin',
-          branch: m.department || 'N/A',
-          joinedAt: this.formatTimestamp(m.joined_at, true),
-          isOnline: false,
-        })),
-        createdBy: session.created_by_id?.toString(),
-        createdAt: this.formatTimestamp(session.created_at, true),
-        updatedAt:
-          this.formatTimestamp(session.last_message_at, true) ||
-          this.formatTimestamp(session.created_at, true),
-        unreadCount: session.unread_count || 0,
-        isActive: true,
-        memberCount: session.member_count,
-        lastMessage: session.last_message ? (() => {
-          const lm = session.last_message;
-          const rawType = (lm.message_type || lm.type || '').toLowerCase();
-          let messageType: ChatMessage['messageType'] = 'text';
-          if (rawType === 'image' || rawType === 'photo') messageType = 'image';
-          else if (rawType === 'file' || rawType === 'document') messageType = 'file';
-          else if (rawType === 'emoji') messageType = 'emoji';
-
-          let content = lm.content || '';
-          if (messageType === 'text') {
-            if (/\.(jpg|jpeg|png|gif|webp|bmp|svg)(\?.*)?$/i.test(content) || content.startsWith('data:image/')) messageType = 'image';
-            else if (/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv)(\?.*)?$/i.test(content) || content.startsWith('data:application/')) messageType = 'file';
-          }
-
-          return {
-            id: lm.id?.toString() || '',
-            chatId: session.chat_id?.toString(),
-            timestamp:
-              this.formatTimestamp(lm.timestamp, false, lm.time_ist) ||
-              this.formatTimestamp(session.last_message_at, true),
-            content,
-            senderId: lm.sender_id?.toString() || '',
-            senderName: lm.sender_name || '',
-            senderRole: 'employee',
-            messageType,
-            isRead: true
-          };
-        })() : (session.last_message_at ? {
-          id: '',
-          chatId: session.chat_id?.toString(),
-          timestamp: this.formatTimestamp(session.last_message_at, true),
-          content: '',
-          senderId: '',
-          senderName: '',
-          senderRole: 'employee',
-          messageType: 'text',
-          isRead: true
-        } : undefined)
-      }));
-    } catch (error) {
-      console.error('Error fetching chats:', error);
+    if (!Array.isArray(data)) {
       return [];
+    }
+
+    return data.map((session: any) => ({
+      id: session.chat_id?.toString(),
+      name: session.name || '',
+      type: session.chat_type === 'private' ? 'individual' : 'group',
+      participants: (session.members || []).map((m: any) => ({
+        userId: m.user_id?.toString(),
+        userName: m.name || '',
+        userRole: m.role || 'employee',
+        isAdmin: m.role === 'admin',
+        branch: m.department || 'N/A',
+        joinedAt: this.formatTimestamp(m.joined_at, true),
+        isOnline: false,
+      })),
+      createdBy: session.created_by_id?.toString(),
+      createdAt: this.formatTimestamp(session.created_at, true),
+      updatedAt:
+        this.formatTimestamp(session.last_message_at, true) ||
+        this.formatTimestamp(session.created_at, true),
+      unreadCount: session.unread_count || 0,
+      isActive: true,
+      memberCount: session.member_count,
+      lastMessage: session.last_message ? (() => {
+        const lm = session.last_message;
+        const rawType = (lm.message_type || lm.type || '').toLowerCase();
+        let messageType: ChatMessage['messageType'] = 'text';
+        if (rawType === 'image' || rawType === 'photo') messageType = 'image';
+        else if (rawType === 'file' || rawType === 'document') messageType = 'file';
+        else if (rawType === 'emoji') messageType = 'emoji';
+
+        let content = lm.content || '';
+        if (messageType === 'text') {
+          if (/\.(jpg|jpeg|png|gif|webp|bmp|svg)(\?.*)?$/i.test(content) || content.startsWith('data:image/')) messageType = 'image';
+          else if (/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv)(\?.*)?$/i.test(content) || content.startsWith('data:application/')) messageType = 'file';
+        }
+
+        return {
+          id: lm.id?.toString() || '',
+          chatId: session.chat_id?.toString(),
+          timestamp:
+            this.formatTimestamp(lm.timestamp, false, lm.time_ist) ||
+            this.formatTimestamp(session.last_message_at, true),
+          content,
+          senderId: lm.sender_id?.toString() || '',
+          senderName: lm.sender_name || '',
+          senderRole: 'employee',
+          messageType,
+          isRead: true
+        };
+      })() : (session.last_message_at ? {
+        id: '',
+        chatId: session.chat_id?.toString(),
+        timestamp: this.formatTimestamp(session.last_message_at, true),
+        content: '',
+        senderId: '',
+        senderName: '',
+        senderRole: 'employee',
+        messageType: 'text',
+        isRead: true
+      } : undefined)
+    }));
+  }
+
+  /**
+   * Authoritatively verify whether a deep-linked or refreshed conversation ID exists and
+   * is accessible using ONLY existing backend endpoints:
+   * - Individual (`a_b`): GET /chats/private/{chat_id}/messages?limit=50
+   * - Group (`uuid` / non-underscore): GET /chats/group/{chat_id}/members & messages?limit=50
+   */
+  async verifyConversationAccess(
+    chatId: string,
+    options?: {
+      signal?: AbortSignal;
+      chatTypeHint?: 'individual' | 'group';
+      currentUserId?: string;
+    },
+  ): Promise<ConversationVerificationResult> {
+    const cleanId = String(chatId || '').trim();
+    if (!cleanId) {
+      return { status: 'CONFIRMED_NOT_FOUND' };
+    }
+
+    const inferredType: 'individual' | 'group' =
+      options?.chatTypeHint || (cleanId.includes('_') ? 'individual' : 'group');
+    const typePath = inferredType === 'individual' ? 'private' : 'group';
+
+    const classifyError = (err: unknown): ConversationVerificationResult => {
+      if (isUnauthorizedError(err)) {
+        return { status: 'UNAUTHORIZED', error: err };
+      }
+      if (isNotFoundError(err)) {
+        return { status: 'CONFIRMED_NOT_FOUND', error: err };
+      }
+      return { status: 'NETWORK_ERROR', error: err };
+    };
+
+    if (inferredType === 'group') {
+      try {
+        const membersResp = await apiService.request(`/chats/group/${cleanId}/members`, {
+          timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+          signal: options?.signal,
+        });
+        const membersArray = Array.isArray(membersResp)
+          ? membersResp
+          : Array.isArray(membersResp?.members)
+            ? membersResp.members
+            : [];
+
+        // Also confirm message access so removed/unauthorized states surface reliably
+        await apiService.request(`/chats/group/${cleanId}/messages?limit=50`, {
+          timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+          signal: options?.signal,
+        });
+
+        const nowIso = toISTDateTimeISO(new Date());
+        const participants = membersArray
+          .map((m: Record<string, unknown>) => ({
+            userId: m.user_id?.toString() || m.id?.toString() || '',
+            userName: String(m.name || m.user_name || ''),
+            userRole: (String(m.role || 'employee')) as UserRole,
+            isAdmin: m.role === 'admin',
+            branch: String(m.department || 'N/A'),
+            joinedAt: this.formatTimestamp(m.joined_at as string | number | null | undefined, true) || nowIso,
+            isOnline: false,
+          }))
+          .filter((p) => Boolean(p.userId));
+
+        return {
+          status: 'SUCCESS',
+          chat: {
+            id: cleanId,
+            name:
+              typeof membersResp?.name === 'string' && membersResp.name.trim()
+                ? membersResp.name
+                : 'Group Chat',
+            type: 'group',
+            participants,
+            createdBy: membersResp?.created_by_id?.toString() || '',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            unreadCount: 0,
+            isActive: true,
+            memberCount: participants.length || membersResp?.member_count,
+          },
+        };
+      } catch (err) {
+        return classifyError(err);
+      }
+    }
+
+    try {
+      const msgsResp = await apiService.request(`/chats/${typePath}/${cleanId}/messages?limit=50`, {
+        timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+        signal: options?.signal,
+      });
+
+      const parts = cleanId.split('_').filter(Boolean);
+      const nowIso = toISTDateTimeISO(new Date());
+      const participants = parts.map((uid) => ({
+        userId: String(uid),
+        userName: '',
+        userRole: 'employee' as UserRole,
+        branch: 'N/A',
+        joinedAt: nowIso,
+        isOnline: false,
+      }));
+      const messagesList = Array.isArray(msgsResp) ? msgsResp : [];
+      const latestRaw = messagesList[0];
+
+      return {
+        status: 'SUCCESS',
+        chat: {
+          id: cleanId,
+          name: '',
+          type: 'individual',
+          participants,
+          createdBy: parts[0] || '',
+          createdAt: nowIso,
+          updatedAt:
+            (latestRaw && this.formatTimestamp(latestRaw.timestamp, false, latestRaw.time_ist)) ||
+            nowIso,
+          unreadCount: 0,
+          isActive: true,
+        },
+      };
+    } catch (err) {
+      return classifyError(err);
     }
   }
 
   // Get messages for a specific chat
-  async getChatMessages(chatId: string, chatType: 'individual' | 'group', page: number = 1, limit: number = 50): Promise<ChatMessage[]> {
+  async getChatMessages(
+    chatId: string,
+    chatType: 'individual' | 'group',
+    _page: number = 1,
+    limit: number = 50,
+    options?: { signal?: AbortSignal; throwOnError?: boolean },
+  ): Promise<ChatMessage[]> {
     const typePath = chatType === 'individual' ? 'private' : 'group';
     try {
-      const data = await apiService.request(`/chats/${typePath}/${chatId}/messages?limit=${limit}`);
+      const data = await apiService.request(`/chats/${typePath}/${chatId}/messages?limit=${limit}`, {
+        timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+        signal: options?.signal,
+      });
 
       return data.map((msg: any) => {
         const rawType = (msg.message_type || msg.type || '').toLowerCase();
@@ -143,6 +289,9 @@ class ChatService {
         };
       });
     } catch (error) {
+      if (options?.throwOnError) {
+        throw error;
+      }
       console.error('Error fetching messages:', error);
       return [];
     }
@@ -234,6 +383,7 @@ class ChatService {
           message_type: messageType,
           reply_to: replyTo || null
         }),
+        timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
       });
 
       // Resolve messageType: prefer what we sent (we know the type), fallback to backend
@@ -319,9 +469,12 @@ class ChatService {
   }
 
   // Get available users
-  async getAvailableUsers(): Promise<User[]> {
+  async getAvailableUsers(options?: { signal?: AbortSignal }): Promise<User[]> {
     try {
-      const data = await apiService.request('/chats/users');
+      const data = await apiService.request('/chats/users', {
+        timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
+        signal: options?.signal,
+      });
 
       return data.map((u: any) => ({
         id: u.user_id?.toString(),

@@ -1,5 +1,23 @@
 import type { CallMediaError, CallType, MediaDeviceOption } from '@/types/calling';
 
+export const CAMERA_UNAVAILABLE_FALLBACK_MESSAGE =
+  'Camera unavailable. You can continue with audio.';
+
+export function stopMediaStreamTracks(stream: MediaStream | null | undefined): void {
+  if (!stream) return;
+  try {
+    stream.getTracks().forEach((track) => {
+      try {
+        track.stop();
+      } catch {
+        // Ignore individual track stop errors
+      }
+    });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export function isUserMediaSupported(): boolean {
   return (
     typeof window !== 'undefined' &&

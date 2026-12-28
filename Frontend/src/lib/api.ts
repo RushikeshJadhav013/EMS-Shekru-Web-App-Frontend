@@ -34,6 +34,14 @@ export interface ExpenseDocumentFileResult {
   contentType: string;
 }
 
+export interface ApiRequestOptions extends RequestInit {
+  timeoutMs?: number;
+}
+
+const CALL_START_TIMEOUT_MS = 15_000;
+const CALL_ACTION_TIMEOUT_MS = 12_000;
+const CALL_HISTORY_TIMEOUT_MS = 15_000;
+
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "https://api-testing.staffly.space";
 
@@ -454,12 +462,62 @@ class ApiService {
     }
   }
 
-  private getValidCompanySlug(): string | null {
+  public getValidCompanySlug(): string | null {
     const raw = localStorage.getItem("company_slug")?.trim();
     if (!raw || raw === "null" || raw === "undefined") {
       return null;
     }
     return raw;
+  }
+
+  /**
+   * Computes effective multi-tenant isolation scope (company slug, company ID, branch ID).
+   * Combines explicit route slug, authoritative stored user profile fields, and storage fallbacks.
+   * Legitimate branchless/company-wide sessions normalize `branchId` to `""` (`"b-none"` in key).
+   */
+  public getEffectiveScope(routeCompanySlug?: string | null): {
+    companySlug: string;
+    companyId: string;
+    branchId: string;
+    scopeKey: string;
+  } {
+    const normalizeVal = (val: unknown): string => {
+      if (val === undefined || val === null) return "";
+      const str = String(val).trim();
+      if (!str || str === "null" || str === "undefined") return "";
+      return str;
+    };
+
+    const routeSlug = normalizeVal(routeCompanySlug);
+    const companySlug = routeSlug || this.getValidCompanySlug() || "";
+
+    let userCompanyId = "";
+    let userBranchId = "";
+    try {
+      const storedUser = localStorage.getItem("user");
+      if (storedUser) {
+        const parsed = JSON.parse(storedUser) as {
+          company_id?: unknown;
+          companyId?: unknown;
+          branch_id?: unknown;
+          branchId?: unknown;
+        };
+        userCompanyId = normalizeVal(parsed.company_id ?? parsed.companyId);
+        userBranchId = normalizeVal(parsed.branch_id ?? parsed.branchId);
+      }
+    } catch {
+      // Ignore parse errors
+    }
+
+    const companyId = userCompanyId || normalizeVal(localStorage.getItem("companyId"));
+    const branchId = normalizeVal(localStorage.getItem("branchId")) || userBranchId;
+
+    return {
+      companySlug,
+      companyId,
+      branchId,
+      scopeKey: `${companySlug}:${companyId || "c-none"}:${branchId || "b-none"}`,
+    };
   }
 
   private requireCompanySlug(): string {
@@ -493,15 +551,20 @@ class ApiService {
       cause?: unknown;
       requestMethod?: string;
       requestUrl?: string;
+      isNetworkError?: boolean;
+      isOffline?: boolean;
     };
     networkError.name = "NetworkError";
     networkError.cause = error;
     networkError.requestMethod = method;
     networkError.requestUrl = targetUrl;
+    networkError.isNetworkError = true;
+    networkError.isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
     return networkError;
   }
 
-  public async request(endpoint: string, options: RequestInit = {}) {
+  public async request(endpoint: string, options: ApiRequestOptions = {}) {
+    const { timeoutMs, signal: callerSignal, ...fetchOptions } = options;
     let url = `${this.baseURL}${endpoint}`;
 
     // If company_slug is available and the endpoint doesn't already start with it,
@@ -519,22 +582,46 @@ class ApiService {
 
     const headers: Record<string, string> = {
       ...this.getAuthHeader(),
-      ...(options.headers as Record<string, string>),
+      ...(fetchOptions.headers as Record<string, string>),
     };
 
     // Only set Content-Type to application/json if it's not already set
     // and the body is NOT FormData
-    if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
+    if (!(fetchOptions.body instanceof FormData) && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
 
-    const method = (options.method || "GET").toUpperCase();
-    const isMultipart = options.body instanceof FormData;
+    const method = (fetchOptions.method || "GET").toUpperCase();
+    const isMultipart = fetchOptions.body instanceof FormData;
     const isTaskAttachmentRoute = endpoint.includes("/attachments");
 
+    const hasOptInTimeout =
+      typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
+    let timeoutController: AbortController | null = null;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let didTimeout = false;
+    let onCallerAbort: (() => void) | undefined;
+
+    if (hasOptInTimeout) {
+      timeoutController = new AbortController();
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          timeoutController.abort(callerSignal.reason);
+        } else {
+          onCallerAbort = () => timeoutController?.abort(callerSignal.reason);
+          callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+      }
+      timeoutId = setTimeout(() => {
+        didTimeout = true;
+        timeoutController?.abort();
+      }, timeoutMs);
+    }
+
     const config: RequestInit = {
-      ...options,
+      ...fetchOptions,
       headers,
+      signal: timeoutController ? timeoutController.signal : callerSignal,
     };
 
     if (import.meta.env.DEV && isTaskAttachmentRoute) {
@@ -543,7 +630,7 @@ class ApiService {
         url,
         isMultipart,
         fileFieldCount: isMultipart
-          ? (options.body as FormData).getAll("files").length
+          ? (fetchOptions.body as FormData).getAll("files").length
           : 0,
       });
     }
@@ -554,9 +641,18 @@ class ApiService {
       if (!response.ok) {
         // Try to extract error details from response
         let errorMessage = `HTTP error! status: ${response.status}`;
+        let errorCode: string | undefined;
         try {
           const errorData = await response.json();
           errorMessage = this.formatApiErrorMessage(errorData, errorMessage);
+          if (errorData && typeof errorData === "object") {
+            const codeCandidate =
+              (errorData as { code?: unknown; error_code?: unknown }).code ??
+              (errorData as { error_code?: unknown }).error_code;
+            if (typeof codeCandidate === "string" && codeCandidate.trim()) {
+              errorCode = codeCandidate.trim();
+            }
+          }
         } catch (parseError) {
           // If JSON parsing fails, use status text
           errorMessage =
@@ -572,11 +668,22 @@ class ApiService {
           });
         }
 
-        const error = new Error(errorMessage || `HTTP error! status: ${response.status}`);
-        (error as any).status = response.status;
+        const error = new Error(errorMessage || `HTTP error! status: ${response.status}`) as Error & {
+          status?: number;
+          code?: string;
+        };
+        error.status = response.status;
+        if (errorCode) {
+          error.code = errorCode;
+        }
 
-        // Handle common scope conflict error
-        if (response.status === 409 || errorMessage.includes("Scope conflict") || errorMessage.includes("Multiple company")) {
+        // Handle common scope conflict error (without confusing call conflicts for tenant scope errors)
+        if (
+          !endpoint.startsWith("/calls/") &&
+          (response.status === 409 ||
+            errorMessage.includes("Scope conflict") ||
+            errorMessage.includes("Multiple company"))
+        ) {
           window.dispatchEvent(new CustomEvent('scope-conflict'));
         }
 
@@ -612,6 +719,28 @@ class ApiService {
       // If not JSON, return the text as-is
       return text || null;
     } catch (error: any) {
+      if (didTimeout) {
+        const timeoutError = new Error(`Request timed out after ${timeoutMs}ms`) as Error & {
+          isTimeout?: boolean;
+          isNetworkError?: boolean;
+          requestMethod?: string;
+          requestUrl?: string;
+        };
+        timeoutError.name = "TimeoutError";
+        timeoutError.isTimeout = true;
+        timeoutError.isNetworkError = true;
+        timeoutError.requestMethod = method;
+        timeoutError.requestUrl = url;
+        throw timeoutError;
+      }
+
+      if (callerSignal?.aborted || error?.name === "AbortError") {
+        if (error && typeof error === "object") {
+          (error as { isAborted?: boolean }).isAborted = true;
+        }
+        throw error;
+      }
+
       // Handle network/proxy connection drops cleanly while preserving root error & request target
       if (
         error instanceof TypeError &&
@@ -659,6 +788,13 @@ class ApiService {
 
       // Re-throw other errors as-is
       throw error;
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      if (callerSignal && onCallerAbort) {
+        callerSignal.removeEventListener("abort", onCallerAbort);
+      }
     }
   }
 
@@ -4250,59 +4386,76 @@ class ApiService {
   }
 
   // Calls Module APIs
-  async startCall(payload: CallStartRequest): Promise<CallTokenResponse> {
+  async startCall(payload: CallStartRequest, signal?: AbortSignal): Promise<CallTokenResponse> {
     this.requireCompanySlug();
     return (await this.request("/calls/start", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: CALL_START_TIMEOUT_MS,
+      signal,
     })) as CallTokenResponse;
   }
 
-  async acceptCall(callId: number): Promise<unknown> {
+  async acceptCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/accept`, {
       method: "PUT",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     });
   }
 
-  async rejectCall(callId: number): Promise<unknown> {
+  async rejectCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/reject`, {
       method: "PUT",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     });
   }
 
-  async joinCall(callId: number): Promise<CallTokenResponse> {
+  async joinCall(callId: number, signal?: AbortSignal): Promise<CallTokenResponse> {
     this.requireCompanySlug();
     return (await this.request(`/calls/${callId}/join`, {
       method: "POST",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     })) as CallTokenResponse;
   }
 
-  async leaveCall(callId: number): Promise<unknown> {
+  async leaveCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/leave`, {
       method: "PUT",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     });
   }
 
-  async endCall(callId: number): Promise<unknown> {
+  async endCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/end`, {
       method: "PUT",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     });
   }
 
-  async markCallMissed(callId: number): Promise<unknown> {
+  async markCallMissed(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/missed`, {
       method: "PUT",
+      timeoutMs: CALL_ACTION_TIMEOUT_MS,
+      signal,
     });
   }
 
-  async getCallHistory(): Promise<unknown> {
+  async getCallHistory(signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
-    return this.request("/calls/history");
+    return this.request("/calls/history", {
+      timeoutMs: CALL_HISTORY_TIMEOUT_MS,
+      signal,
+    });
   }
 }
 

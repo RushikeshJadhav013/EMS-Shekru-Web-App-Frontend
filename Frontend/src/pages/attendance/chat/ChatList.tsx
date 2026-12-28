@@ -1,12 +1,13 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Plus, Search, Users, MessageCircle, Settings2, Phone } from 'lucide-react';
+import { Plus, Search, Users, MessageCircle, Settings2, Phone, AlertCircle, RefreshCw } from 'lucide-react';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useCall } from '@/contexts/CallContext';
 import { CallHistory } from '@/components/chat/calling/CallHistory';
 import { chatService } from '@/services/chatService';
+import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -20,7 +21,16 @@ import ChatTypeSelectorModal from '@/components/chat/ChatTypeSelectorModal';
 const ChatList: React.FC = () => {
   const navigate = useNavigate();
   const { chatId: activeChatId } = useParams();
-  const { chats, isLoading, setActiveChat, activeChat, availableUsers } = useChat();
+  const {
+    chats,
+    isLoading,
+    chatsLoadStatus,
+    chatsError,
+    retryLoadChats,
+    setActiveChat,
+    activeChat,
+    availableUsers,
+  } = useChat();
   const { user } = useAuth();
   const { themeMode } = useTheme();
   const { callHistory } = useCall();
@@ -171,7 +181,11 @@ const ChatList: React.FC = () => {
     return fullPreview.length > 65 ? `${fullPreview.substring(0, 65)}...` : fullPreview;
   };
 
-  if (isLoading && chats.length === 0) {
+  const showInitialSkeleton =
+    chats.length === 0 &&
+    (isLoading || chatsLoadStatus === 'INITIALIZING' || chatsLoadStatus === 'LOADING');
+
+  if (showInitialSkeleton) {
     return (
       <div className="flex flex-col h-full bg-inherit">
         <div className="p-6 space-y-4">
@@ -279,7 +293,55 @@ const ChatList: React.FC = () => {
         />
       ) : (
         <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
-        {filteredChats.length === 0 ? (
+        {chatsError && chats.length > 0 && (
+          <div
+            className={cn(
+              "mb-2 rounded-xl border px-3 py-2 text-[11px] flex items-center justify-between gap-2",
+              isDark
+                ? "bg-amber-950/30 border-amber-800/50 text-amber-200"
+                : "bg-amber-50 border-amber-200 text-amber-800"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{chatsError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void retryLoadChats();
+              }}
+              className="text-[11px] font-semibold underline shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {(chatsLoadStatus === 'NETWORK_ERROR' || chatsLoadStatus === 'UNAUTHORIZED') && chats.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-64 text-center px-4">
+            <div className="p-4 rounded-2xl bg-rose-500/10 mb-4">
+              <AlertCircle className="h-9 w-9 text-rose-500" />
+            </div>
+            <p className={cn("text-sm font-semibold mb-1", themeClasses.text)}>
+              {chatsLoadStatus === 'UNAUTHORIZED' ? 'Access Restricted' : 'Unable to Load Chats'}
+            </p>
+            <p className={cn("text-xs leading-relaxed mb-4 max-w-[240px]", themeClasses.textSecondary)}>
+              {chatsError || SAFE_ERROR_MESSAGES.CHAT_LOAD}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void retryLoadChats();
+              }}
+              className="h-8 px-3 text-xs font-semibold rounded-xl gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          </div>
+        ) : filteredChats.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center px-4">
             <div className="p-5 rounded-2xl bg-slate-100 dark:bg-slate-800/50 mb-4">
               <Users className="h-10 w-10 text-slate-400" />

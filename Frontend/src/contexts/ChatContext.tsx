@@ -1,12 +1,42 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Chat, ChatMessage, User } from '@/types';
 import { chatService } from '@/services/chatService';
+import { apiService } from '@/lib/api';
 import { useAuth } from './AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { playNotificationChime } from '@/utils/notificationSound';
 import { areAppNotificationsEnabled, showNativeDesktopNotification } from '@/utils/desktopNotifications';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
+import {
+  isAbortedRequestError,
+  isTimeoutError,
+  isUnauthorizedError,
+  mapChatErrorMessage,
+} from '@/utils/safeUserError';
+
+function extractRouteCompanySlug(pathname: string): string | null {
+  const firstSegment = pathname.split('/').filter(Boolean)[0] || '';
+  if (
+    !firstSegment ||
+    ['admin', 'hr', 'manager', 'team_lead', 'teamlead', 'employee', 'staff', 'login', 'register', 'forgot-password', 'reset-pin'].includes(
+      firstSegment.toLowerCase(),
+    )
+  ) {
+    return null;
+  }
+  return firstSegment;
+}
+
+export type ChatLoadStatus =
+  | 'INITIALIZING'
+  | 'LOADING'
+  | 'SUCCESS'
+  | 'EMPTY'
+  | 'NETWORK_ERROR'
+  | 'UNAUTHORIZED'
+  | 'CONFIRMED_NOT_FOUND';
 
 interface ChatContextType {
   chats: Chat[];
@@ -14,12 +44,20 @@ interface ChatContextType {
   messages: ChatMessage[];
   availableUsers: User[];
   isLoading: boolean;
+  chatsLoadStatus: ChatLoadStatus;
+  chatsError: string | null;
+  conversationResolutionStatus: ChatLoadStatus;
+  conversationResolutionError: string | null;
+  resolvedChat: Chat | null;
   unreadCount: number;
   setActiveChat: (chat: Chat | null) => void;
   sendMessage: (content: string, messageType?: 'text' | 'emoji' | 'image' | 'file', replyTo?: string) => Promise<void>;
   sendMessageWithFile: (file: File, content?: string, replyTo?: string) => Promise<void>;
   createChat: (type: 'individual' | 'group', participantIds: string[], name?: string, description?: string) => Promise<Chat>;
   loadChats: (silent?: boolean) => Promise<void>;
+  retryLoadChats: () => Promise<void>;
+  resolveConversation: (chatId: string | null, senderId?: string | null, forceRetry?: boolean) => Promise<void>;
+  retryResolveConversation: () => Promise<void>;
   loadMessages: (chatId: string, type?: 'individual' | 'group') => Promise<void>;
   loadAvailableUsers: () => Promise<void>;
   markAsRead: (chatId: string, messageIds: string[]) => Promise<void>;
@@ -39,18 +77,81 @@ const ChatContext = createContext<ChatContextType | undefined>(undefined);
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [chats, setChats] = useState<Chat[]>([]);
   const [activeChat, setActiveChat] = useState<Chat | null>(null);
+  const [resolvedChat, setResolvedChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [availableUsers, setAvailableUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [chatsLoadStatus, setChatsLoadStatus] = useState<ChatLoadStatus>('INITIALIZING');
+  const [chatsError, setChatsError] = useState<string | null>(null);
+  const [conversationResolutionStatus, setConversationResolutionStatus] =
+    useState<ChatLoadStatus>('INITIALIZING');
+  const [conversationResolutionError, setConversationResolutionError] = useState<string | null>(null);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
-  const { user } = useAuth();
+  const { user, isLoading: authLoading } = useAuth();
+  const location = useLocation();
   const { toast } = useToast();
+
+  // Derive active company + branch scope reliably on auth, navigation, in-tab scope changes, or cross-tab storage changes
+  const [storageTick, setStorageTick] = useState(0);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === 'company_slug' ||
+        event.key === 'companyId' ||
+        event.key === 'branchId' ||
+        event.key === 'user' ||
+        event.key === 'token'
+      ) {
+        setStorageTick((t) => t + 1);
+      }
+    };
+    const onScopeChanged = () => {
+      setStorageTick((t) => t + 1);
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('staffly-scope-changed', onScopeChanged);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('staffly-scope-changed', onScopeChanged);
+    };
+  }, []);
+
+  const routeCompanySlug = React.useMemo(
+    () => extractRouteCompanySlug(location.pathname),
+    [location.pathname],
+  );
+
+  const effectiveScope = React.useMemo(() => {
+    void storageTick;
+    void user?.id;
+    void user?.company_id;
+    void user?.branch_id;
+    return apiService.getEffectiveScope(routeCompanySlug);
+  }, [storageTick, routeCompanySlug, user?.id, user?.company_id, user?.branch_id]);
+
+  const currentScopeKey =
+    !authLoading && user?.id && effectiveScope.companySlug
+      ? `${effectiveScope.scopeKey}:${user.id}`
+      : '';
 
   // Stable refs — lets async callbacks read latest state without stale closures or extra deps
   const chatsRef = useRef<Chat[]>([]);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const chatsLoadStatusRef = useRef<ChatLoadStatus>(chatsLoadStatus);
+  const chatsErrorRef = useRef<string | null>(chatsError);
+  const scopeKeyRef = useRef<string>(currentScopeKey);
   const hasChatBaselineRef = useRef<boolean>(false);
   const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
+  const chatsAbortRef = useRef<AbortController | null>(null);
+  const chatsRequestGenRef = useRef<number>(0);
+  const resolveAbortRef = useRef<AbortController | null>(null);
+  const resolveRequestGenRef = useRef<number>(0);
+  const verifiedKeyCacheRef = useRef<{ key: string; status: ChatLoadStatus } | null>(null);
+  const targetConversationRef = useRef<{ chatId: string | null; senderId: string | null }>({
+    chatId: null,
+    senderId: null,
+  });
+
   useEffect(() => {
     chatsRef.current = chats;
   }, [chats]);
@@ -58,9 +159,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     messagesRef.current = messages;
   }, [messages]);
   useEffect(() => {
-    hasChatBaselineRef.current = false;
-    seenChatMsgIdsRef.current = new Set();
-  }, [user?.id]);
+    chatsLoadStatusRef.current = chatsLoadStatus;
+  }, [chatsLoadStatus]);
+  useEffect(() => {
+    chatsErrorRef.current = chatsError;
+  }, [chatsError]);
+  useEffect(() => {
+    scopeKeyRef.current = currentScopeKey;
+  }, [currentScopeKey]);
 
   // RBAC Filtering logic
   const isUserVisible = useCallback((targetUser: { role: string; department?: string; id: string }) => {
@@ -107,15 +213,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Load chats
   const loadChats = useCallback(async (silent = false) => {
-    if (!user) return;
+    const activeUser = user;
+    const activeScopeKey = scopeKeyRef.current;
+    if (authLoading || !activeUser || !activeScopeKey) {
+      setChatsLoadStatus(!authLoading && !activeUser ? 'EMPTY' : 'INITIALIZING');
+      return;
+    }
 
-    if (!silent && chatsRef.current.length === 0) setIsLoading(true);
+    const requestGen = ++chatsRequestGenRef.current;
+    if (!silent) {
+      chatsAbortRef.current?.abort();
+    }
+    const controller = new AbortController();
+    chatsAbortRef.current = controller;
+
+    if (!silent && chatsRef.current.length === 0) {
+      setIsLoading(true);
+      setChatsLoadStatus('LOADING');
+      setChatsError(null);
+    }
+
     try {
-      const fetchedChats = await chatService.getChats();
+      const fetchedChats = await chatService.getChats({ signal: controller.signal });
+      if (
+        chatsRequestGenRef.current !== requestGen ||
+        scopeKeyRef.current !== activeScopeKey ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
       const prevChats = chatsRef.current;
 
       const notifyIncomingChatMessage = (chat: Chat, msg?: ChatMessage | null) => {
-        if (!user || !msg || !msg.id) return;
+        if (!activeUser || !msg || !msg.id) return;
         if (!areAppNotificationsEnabled()) return;
 
         const msgIdStr = String(msg.id);
@@ -127,7 +258,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         // Never notify for messages sent by the currently logged-in user
-        if (msg.senderId && String(msg.senderId) === String(user.id)) return;
+        if (msg.senderId && String(msg.senderId) === String(activeUser.id)) return;
 
         // Skip alerting if the user is actively viewing this exact open conversation
         const isViewingSameChatFocused =
@@ -152,7 +283,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         playNotificationChime();
 
-        const { url, state } = getChatNavigationUrl(user.role, chat.id, msg.senderId);
+        const { url, state } = getChatNavigationUrl(activeUser.role, chat.id, msg.senderId);
         showNativeDesktopNotification({
           title,
           body,
@@ -206,6 +337,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       });
 
+      setChatsError(null);
+      setChatsLoadStatus(fetchedChats.length === 0 ? 'EMPTY' : 'SUCCESS');
+
       const chatsToSync = fetchedChats.filter(c => {
         if (!c.lastMessage || !c.lastMessage.timestamp) return false;
         if (!c.lastMessage.content) return true;
@@ -221,7 +355,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         Promise.all(chatsToSync.map(async chat => {
           try {
             // Fetch the truly latest message for each chat
-            const msgs = await chatService.getChatMessages(chat.id, chat.type, 1, 1);
+            const msgs = await chatService.getChatMessages(chat.id, chat.type, 1, 1, {
+              signal: controller.signal,
+            });
+            if (
+              chatsRequestGenRef.current !== requestGen ||
+              scopeKeyRef.current !== activeScopeKey
+            ) {
+              return;
+            }
             if (msgs.length > 0) {
               // API returns [newest, second newest, ...] so index 0 is the latest
               const actualLatestMessage = msgs[0];
@@ -238,19 +380,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 return { ...c, lastMessage: actualLatestMessage, updatedAt: actualLatestMessage.timestamp };
               }));
             }
-          } catch (e) { }
+          } catch {
+            // Individual preview message fetch error does not invalidate the loaded session list
+          }
         }));
       }
 
     } catch (error) {
-      console.error('Failed to load chats:', error);
+      if (
+        isAbortedRequestError(error) ||
+        chatsRequestGenRef.current !== requestGen ||
+        scopeKeyRef.current !== activeScopeKey
+      ) {
+        return;
+      }
+
+      const safeMessage = mapChatErrorMessage(error, 'list');
+      setChatsError(safeMessage);
+
+      // Preserve existing valid conversations on transient background refresh failures
+      if (chatsRef.current.length > 0) {
+        setChatsLoadStatus('SUCCESS');
+      } else {
+        setChatsLoadStatus(isUnauthorizedError(error) ? 'UNAUTHORIZED' : 'NETWORK_ERROR');
+      }
     } finally {
-      if (!silent) setIsLoading(false);
+      if (chatsAbortRef.current === controller) {
+        chatsAbortRef.current = null;
+      }
+      if (chatsRequestGenRef.current === requestGen && !silent) {
+        setIsLoading(false);
+      }
     }
-  }, [user]);
+  }, [authLoading, user]);
 
   // Load messages for a specific chat
   const loadMessages = useCallback(async (chatId: string, type?: 'individual' | 'group', silent = false) => {
+    const scopeAtStart = scopeKeyRef.current;
+    if (!scopeAtStart) return;
+
     // Only show loading if we don't have any messages yet for this chat
     const hasMessages = messagesRef.current.some(m => String(m.chatId) === String(chatId));
     if (!silent && !hasMessages) setIsLoading(true);
@@ -264,8 +432,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const fetchedMessages = await chatService.getChatMessages(chatId, chatType);
 
-      // Guard against stale response if user switched to another chat or exited while loading
-      if (!activeChatRef.current || String(activeChatRef.current.id) !== String(chatId)) {
+      // Guard against stale response if scope changed, user switched to another chat, or exited while loading
+      if (
+        scopeKeyRef.current !== scopeAtStart ||
+        !activeChatRef.current ||
+        String(activeChatRef.current.id) !== String(chatId)
+      ) {
         return;
       }
 
@@ -335,15 +507,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user, toast]);
 
-  // Send message – with optimistic UI so files appear instantly
+  // Send message – with optimistic UI and non-retrying timeout reconciliation
   const sendMessage = useCallback(async (content: string, messageType: 'text' | 'emoji' | 'image' | 'file' = 'text', replyTo?: string) => {
     if (!activeChat || !user) return;
+    const targetChatId = activeChat.id;
+    const targetChatType = activeChat.type;
 
     // Build an optimistic message so the UI updates immediately
     const optimisticId = `local_${Date.now()}`;
     const optimisticMessage: ChatMessage = {
       id: optimisticId,
-      chatId: activeChat.id,
+      chatId: targetChatId,
       senderId: user.id?.toString(),
       senderName: 'You',
       senderRole: user.role,
@@ -357,13 +531,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Add optimistically to both messages list and chat preview
     setMessages(prev => [...prev, optimisticMessage]);
     setChats(prev => prev.map(chat =>
-      chat.id === activeChat.id
+      chat.id === targetChatId
         ? { ...chat, lastMessage: optimisticMessage, updatedAt: optimisticMessage.timestamp }
         : chat
     ));
 
     try {
-      const newMessage = await chatService.sendMessage(activeChat.id, activeChat.type, content, messageType, replyTo);
+      const newMessage = await chatService.sendMessage(targetChatId, targetChatType, content, messageType, replyTo);
       if (!newMessage.timestamp) {
         newMessage.timestamp = optimisticMessage.timestamp;
       }
@@ -376,7 +550,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Replace optimistic message with server-confirmed one
       setMessages(prev => prev.map(m => m.id === optimisticId ? newMessage : m));
       setChats(prev => prev.map(chat =>
-        chat.id === activeChat.id
+        chat.id === targetChatId
           ? { ...chat, lastMessage: newMessage, updatedAt: newMessage.timestamp }
           : chat
       ));
@@ -384,14 +558,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.error('Failed to send message:', error);
       if (messageType === 'text' || messageType === 'emoji') {
         setMessages(prev => prev.filter(m => m.id !== optimisticId));
-        toast({
-          title: 'Error',
-          description: 'Failed to send message. Please try again.',
-          variant: 'destructive',
-        });
+        if (isTimeoutError(error)) {
+          // Never auto-replay uncertain POST sends; quietly reconcile via existing GET messages API
+          toast({
+            title: 'Delivery Uncertain',
+            description: 'Message send timed out. Checking conversation for delivery status.',
+          });
+          void loadMessages(targetChatId, targetChatType, true);
+        } else {
+          toast({
+            title: 'Error',
+            description: 'Failed to send message. Please try again.',
+            variant: 'destructive',
+          });
+        }
       }
     }
-  }, [activeChat, user, toast]);
+  }, [activeChat, loadMessages, toast, user]);
 
   // Send message with file – using the new with-file API
   const sendMessageWithFile = useCallback(async (file: File, content?: string, replyTo?: string) => {
@@ -778,6 +961,170 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [loadMessages]);
 
+  const resolveConversation = useCallback(
+    async (chatId: string | null, senderId: string | null = null, forceRetry = false) => {
+      targetConversationRef.current = { chatId, senderId };
+      const activeScopeKey = scopeKeyRef.current;
+
+      if (authLoading || !user || !activeScopeKey) {
+        setConversationResolutionStatus(!authLoading && !user ? 'CONFIRMED_NOT_FOUND' : 'INITIALIZING');
+        setConversationResolutionError(null);
+        return;
+      }
+
+      if (!chatId && !senderId) {
+        resolveAbortRef.current?.abort();
+        verifiedKeyCacheRef.current = null;
+        setResolvedChat(null);
+        setConversationResolutionError(null);
+        setConversationResolutionStatus('SUCCESS');
+        if (activeChatRef.current) {
+          handleSetActiveChat(null);
+        }
+        return;
+      }
+
+      // 1. Check loaded chats cache first (works cleanly for both individual and UUID group chats)
+      const matchedFromList = chatId
+        ? chatsRef.current.find((c) => String(c.id) === String(chatId))
+        : chatsRef.current.find(
+            (c) =>
+              c.type === 'individual' &&
+              c.participants?.some((p) => String(p.userId) === String(senderId)),
+          );
+
+      if (matchedFromList) {
+        verifiedKeyCacheRef.current = null;
+        setResolvedChat(matchedFromList);
+        setConversationResolutionError(null);
+        setConversationResolutionStatus('SUCCESS');
+        if (!activeChatRef.current || String(activeChatRef.current.id) !== String(matchedFromList.id)) {
+          handleSetActiveChat(matchedFromList);
+        }
+        return;
+      }
+
+      // 2. If the initial list load is still in progress and no force retry requested, wait for it
+      const listStatus = chatsLoadStatusRef.current;
+      if (!forceRetry && (listStatus === 'INITIALIZING' || listStatus === 'LOADING')) {
+        setConversationResolutionError(null);
+        setConversationResolutionStatus('LOADING');
+        return;
+      }
+
+      // Determine canonical conversation ID for verification
+      let verificationChatId = chatId;
+      let chatTypeHint: 'individual' | 'group' | undefined = chatId
+        ? chatId.includes('_')
+          ? 'individual'
+          : 'group'
+        : 'individual';
+
+      if (!verificationChatId && senderId) {
+        const myNum = Number(user.id);
+        const peerNum = Number(senderId);
+        if (Number.isFinite(myNum) && Number.isFinite(peerNum) && myNum > 0 && peerNum > 0) {
+          const ordered = [myNum, peerNum].sort((a, b) => a - b);
+          verificationChatId = `${ordered[0]}_${ordered[1]}`;
+          chatTypeHint = 'individual';
+        } else {
+          if (listStatus === 'NETWORK_ERROR' || listStatus === 'UNAUTHORIZED') {
+            setConversationResolutionError(chatsErrorRef.current || mapChatErrorMessage(null, 'conversation'));
+            setConversationResolutionStatus(listStatus);
+          } else {
+            setResolvedChat(null);
+            handleSetActiveChat(null);
+            setConversationResolutionError(null);
+            setConversationResolutionStatus('CONFIRMED_NOT_FOUND');
+          }
+          return;
+        }
+      }
+
+      if (!verificationChatId) return;
+
+      const targetKey = `${activeScopeKey}:${verificationChatId}`;
+      if (!forceRetry && verifiedKeyCacheRef.current?.key === targetKey) {
+        // Already checked or in flight for this exact scope & conversation ID
+        return;
+      }
+
+      const requestGen = ++resolveRequestGenRef.current;
+      resolveAbortRef.current?.abort();
+      const controller = new AbortController();
+      resolveAbortRef.current = controller;
+
+      verifiedKeyCacheRef.current = { key: targetKey, status: 'LOADING' };
+      setConversationResolutionStatus('LOADING');
+      setConversationResolutionError(null);
+
+      const verification = await chatService.verifyConversationAccess(verificationChatId, {
+        signal: controller.signal,
+        chatTypeHint,
+        currentUserId: String(user.id),
+      });
+
+      if (
+        resolveRequestGenRef.current !== requestGen ||
+        scopeKeyRef.current !== activeScopeKey ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
+      if (verification.status === 'SUCCESS' && verification.chat) {
+        verifiedKeyCacheRef.current = { key: targetKey, status: 'SUCCESS' };
+        const verifiedChat = verification.chat;
+        setResolvedChat(verifiedChat);
+        setConversationResolutionError(null);
+        setConversationResolutionStatus('SUCCESS');
+        setChats((prev) =>
+          prev.some((c) => String(c.id) === String(verifiedChat.id)) ? prev : [verifiedChat, ...prev],
+        );
+        handleSetActiveChat(verifiedChat);
+        return;
+      }
+
+      if (verification.status === 'CONFIRMED_NOT_FOUND') {
+        verifiedKeyCacheRef.current = { key: targetKey, status: 'CONFIRMED_NOT_FOUND' };
+        setResolvedChat(null);
+        handleSetActiveChat(null);
+        setConversationResolutionError(null);
+        setConversationResolutionStatus('CONFIRMED_NOT_FOUND');
+        return;
+      }
+
+      if (verification.status === 'UNAUTHORIZED') {
+        verifiedKeyCacheRef.current = { key: targetKey, status: 'UNAUTHORIZED' };
+        setResolvedChat(null);
+        handleSetActiveChat(null);
+        setConversationResolutionError(mapChatErrorMessage(verification.error, 'conversation'));
+        setConversationResolutionStatus('UNAUTHORIZED');
+        return;
+      }
+
+      // Transient network / server failure: NEVER report as "Conversation Not Available"
+      verifiedKeyCacheRef.current = { key: targetKey, status: 'NETWORK_ERROR' };
+      setConversationResolutionError(mapChatErrorMessage(verification.error, 'conversation'));
+      setConversationResolutionStatus('NETWORK_ERROR');
+    },
+    [authLoading, handleSetActiveChat, user],
+  );
+
+  const retryLoadChats = useCallback(async () => {
+    setChatsError(null);
+    await loadChats(false);
+  }, [loadChats]);
+
+  const retryResolveConversation = useCallback(async () => {
+    const { chatId, senderId } = targetConversationRef.current;
+    verifiedKeyCacheRef.current = null;
+    await Promise.all([
+      loadChats(false),
+      resolveConversation(chatId, senderId, true),
+    ]);
+  }, [loadChats, resolveConversation]);
+
   // Refs for polling to avoid interval restarts
   const activeChatRef = React.useRef<Chat | null>(null);
   const loadChatsRef = React.useRef(loadChats);
@@ -795,32 +1142,56 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     loadMessagesRef.current = loadMessages;
   }, [loadMessages]);
 
+  // Reset chat state immediately on auth/company scope changes and run initial scoped load + polling
   useEffect(() => {
-    let intervalId: NodeJS.Timeout;
+    chatsRequestGenRef.current += 1;
+    resolveRequestGenRef.current += 1;
+    chatsAbortRef.current?.abort();
+    resolveAbortRef.current?.abort();
+    hasChatBaselineRef.current = false;
+    seenChatMsgIdsRef.current = new Set();
+    verifiedKeyCacheRef.current = null;
 
-    if (user) {
-      // Initial load
-      loadChats();
-      loadAvailableUsers(); // Load users once on mount — no need to poll this
+    activeChatRef.current = null;
+    chatsRef.current = [];
+    messagesRef.current = [];
+    setChats([]);
+    setActiveChat(null);
+    setResolvedChat(null);
+    setMessages([]);
+    setAvailableUsers([]);
+    setChatsError(null);
+    setConversationResolutionError(null);
 
-      // Stable polling: only chats + active messages, not users
-      intervalId = setInterval(() => {
-        // Use refs to call the latest version of functions without restarting the interval
-        if (loadChatsRef.current) {
-          loadChatsRef.current(true);
-        }
-
-        const currentActive = activeChatRef.current;
-        if (currentActive && loadMessagesRef.current) {
-          loadMessagesRef.current(currentActive.id, currentActive.type, true);
-        }
-      }, 5000);
+    if (!currentScopeKey) {
+      setChatsLoadStatus(!authLoading && !user ? 'EMPTY' : 'INITIALIZING');
+      setConversationResolutionStatus('INITIALIZING');
+      return;
     }
 
+    setChatsLoadStatus('LOADING');
+    setConversationResolutionStatus('LOADING');
+    loadChats(false);
+    loadAvailableUsers();
+
+    // Stable polling: only chats + active messages, not users
+    const intervalId = setInterval(() => {
+      if (loadChatsRef.current) {
+        loadChatsRef.current(true);
+      }
+
+      const currentActive = activeChatRef.current;
+      if (currentActive && loadMessagesRef.current) {
+        loadMessagesRef.current(currentActive.id, currentActive.type, true);
+      }
+    }, 5000);
+
     return () => {
-      if (intervalId) clearInterval(intervalId);
+      clearInterval(intervalId);
+      chatsAbortRef.current?.abort();
+      resolveAbortRef.current?.abort();
     };
-  }, [user]); // Only restart if user changes — loadChats/loadAvailableUsers captured via refs
+  }, [currentScopeKey, authLoading, user, loadChats, loadAvailableUsers]);
 
   const value = {
     chats,
@@ -828,12 +1199,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     messages,
     availableUsers,
     isLoading,
+    chatsLoadStatus,
+    chatsError,
+    conversationResolutionStatus,
+    conversationResolutionError,
+    resolvedChat,
     unreadCount,
     setActiveChat: handleSetActiveChat,
     sendMessage,
     sendMessageWithFile,
     createChat,
     loadChats,
+    retryLoadChats,
+    resolveConversation,
+    retryResolveConversation,
     loadMessages,
     loadAvailableUsers,
     markAsRead,

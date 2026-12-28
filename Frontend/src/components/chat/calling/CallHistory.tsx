@@ -110,14 +110,28 @@ export const CallHistory: React.FC<CallHistoryProps> = ({ isDark = false, onSele
       {historyError && (
         <div
           className={cn(
-            'rounded-xl border px-3 py-2.5 text-[11px] flex items-start gap-2',
+            'rounded-xl border px-3 py-2.5 text-[11px] flex items-center justify-between gap-2',
             isDark
               ? 'bg-rose-950/30 border-rose-800/50 text-rose-300'
               : 'bg-rose-50 border-rose-200 text-rose-700'
           )}
         >
-          <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-          <span>{historyError}</span>
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span className="break-words">{historyError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isLoadingHistory}
+            onClick={() => {
+              void refreshCallHistory();
+            }}
+            className="h-7 px-2.5 text-[11px] shrink-0"
+          >
+            Retry
+          </Button>
         </div>
       )}
 

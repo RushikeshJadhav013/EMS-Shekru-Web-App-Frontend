@@ -51,7 +51,8 @@ interface CallControlsProps {
   onSwitchCamera?: () => void;
   onSelectAudioOutput?: (deviceId: string) => void;
   onLeaveCall?: () => void;
-  onEndCall: () => void;
+  onEndCall?: () => void;
+  canEndForEveryone?: boolean;
 }
 
 export const CallControls: React.FC<CallControlsProps> = ({
@@ -74,9 +75,14 @@ export const CallControls: React.FC<CallControlsProps> = ({
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
+  canEndForEveryone,
 }) => {
   const [confirmEndGroupOpen, setConfirmEndGroupOpen] = useState(false);
-  const isGroupWithLeave = callMode === 'group' && Boolean(onLeaveCall);
+  const isGroupCall = callMode === 'group';
+  const showEndForEveryone =
+    isGroupCall && Boolean(canEndForEveryone) && Boolean(onEndCall);
+  const showIndividualEndCall = !isGroupCall && Boolean(onEndCall);
+  const isGroupWithLeave = isGroupCall && Boolean(onLeaveCall);
 
   return (
     <div className="flex items-center justify-center px-3 pb-4 pt-2 shrink-0">
@@ -200,7 +206,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
           </DropdownMenu>
         )}
 
-        {/* Leave Call (Group Calls) */}
+        {/* Leave Call (Group Calls — available to all group call participants) */}
         {isGroupWithLeave && onLeaveCall && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -220,36 +226,38 @@ export const CallControls: React.FC<CallControlsProps> = ({
           </Tooltip>
         )}
 
-        {/* End Call (or End for Everyone in Group Calls) */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              onClick={() => {
-                if (isGroupWithLeave) {
-                  setConfirmEndGroupOpen(true);
-                } else {
-                  onEndCall();
-                }
-              }}
-              aria-label={isGroupWithLeave ? 'End Call for Everyone' : 'End Call'}
-              className="h-11 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
-            >
-              <PhoneOff className="h-5 w-5" />
-              <span className="hidden sm:inline text-xs">
-                {isGroupWithLeave ? 'End for Everyone' : 'End Call'}
-              </span>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="z-[70]">
-            <p className="text-xs font-medium">
-              {isGroupWithLeave ? 'End Call for Everyone' : 'End Call'}
-            </p>
-          </TooltipContent>
-        </Tooltip>
+        {/* End Call (1:1 calls) or End for Everyone (Group creator only) */}
+        {(showEndForEveryone || showIndividualEndCall) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                onClick={() => {
+                  if (showEndForEveryone) {
+                    setConfirmEndGroupOpen(true);
+                  } else {
+                    onEndCall?.();
+                  }
+                }}
+                aria-label={showEndForEveryone ? 'End Call for Everyone' : 'End Call'}
+                className="h-11 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
+              >
+                <PhoneOff className="h-5 w-5" />
+                <span className="hidden sm:inline text-xs">
+                  {showEndForEveryone ? 'End for Everyone' : 'End Call'}
+                </span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="z-[70]">
+              <p className="text-xs font-medium">
+                {showEndForEveryone ? 'End Call for Everyone' : 'End Call'}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
 
-      {isGroupWithLeave && (
+      {showEndForEveryone && (
         <AlertDialog open={confirmEndGroupOpen} onOpenChange={setConfirmEndGroupOpen}>
           <AlertDialogContent className="z-[80] bg-slate-900 border-slate-700 text-white">
             <AlertDialogHeader>
@@ -265,7 +273,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
               <AlertDialogAction
                 onClick={() => {
                   setConfirmEndGroupOpen(false);
-                  onEndCall();
+                  onEndCall?.();
                 }}
                 className="bg-rose-600 hover:bg-rose-700 text-white"
               >

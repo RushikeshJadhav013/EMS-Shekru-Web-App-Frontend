@@ -18,6 +18,26 @@ export function isScreenShareApiSupported(): boolean {
   );
 }
 
+export function isLiveKitScreenSharePublishDenied(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const domError = error as { name?: string; message?: string; code?: unknown };
+  const name = domError.name || '';
+  if (name === 'AbortError' || name === 'NotAllowedError' || name === 'SecurityError') {
+    return false;
+  }
+  const msg = (domError.message || '').toLowerCase();
+  return (
+    msg.includes('insufficient permissions') ||
+    msg.includes('insufficient_permissions') ||
+    msg.includes('not allowed to publish') ||
+    msg.includes('cannot publish') ||
+    msg.includes('participant is not allowed') ||
+    /publish.*forbidden|forbidden.*publish/i.test(msg)
+  );
+}
+
 export function normalizeScreenShareError(error: unknown): NormalizedScreenShareError {
   if (!error || typeof error !== 'object') {
     return {
@@ -28,19 +48,43 @@ export function normalizeScreenShareError(error: unknown): NormalizedScreenShare
 
   const domError = error as { name?: string; message?: string };
   const name = domError.name || '';
-  const rawMessage = (domError.message || '').toLowerCase();
+  const rawMessage = (domError.message || '').toLowerCase().trim();
 
-  if (name === 'AbortError' || (name === 'NotAllowedError' && rawMessage.includes('cancel'))) {
+  // Distinguish explicit browser/OS policy denials from ordinary picker dismissals.
+  const isSystemOrPolicyDenial =
+    name === 'SecurityError' ||
+    /by system|system permission|permission policy|permissions policy|feature policy|disallowed by|blocked by|not allowed by the user agent|policy|enterprise|disabled by/i.test(
+      rawMessage
+    );
+
+  if (isSystemOrPolicyDenial) {
+    return {
+      kind: 'permission_denied',
+      message: 'Screen sharing permission was blocked by browser or system settings.',
+    };
+  }
+
+  // Browser picker dismissal (Esc / Cancel / Close) yields AbortError or NotAllowedError
+  // with "Permission denied" / "Permission denied by user" / cancel / dismiss wording.
+  const isPickerCancellation =
+    name === 'AbortError' ||
+    ((name === 'NotAllowedError' || name === 'PermissionDeniedError') &&
+      (!rawMessage ||
+        rawMessage === 'permission denied' ||
+        rawMessage === 'permission denied by user' ||
+        /cancel|dismiss|abort|closed|user rejected/i.test(rawMessage)));
+
+  if (isPickerCancellation) {
     return {
       kind: 'cancelled',
       message: 'Screen sharing selection was cancelled.',
     };
   }
 
-  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
     return {
       kind: 'permission_denied',
-      message: 'Screen sharing permission was denied or cancelled by the browser.',
+      message: 'Screen sharing permission was denied by your browser or operating system.',
     };
   }
 

@@ -1,7 +1,10 @@
+import { toISTDateTimeISO } from '@/utils/istCalendar';
+
 export type CallDiagnosticSide = 'caller' | 'receiver' | 'system';
 
 export interface CallDiagnosticEntry {
   timestamp: string;
+  istTimestamp: string;
   correlationId: string;
   side: CallDiagnosticSide;
   elapsedSinceStartMs: number;
@@ -77,6 +80,42 @@ export function sanitizeCorrelationId(rawCallId?: string | number | null): strin
   return `call:${String(rawCallId).replace(/[^a-zA-Z0-9_-]/g, '')}`;
 }
 
+const SENSITIVE_DETAIL_KEY_RE =
+  /(token|authorization|auth|jwt|cookie|secret|password|pin|phone|mobile|email|content|message|body|header|url)/i;
+
+function sanitizeDiagnosticValue(
+  key: string,
+  value: string | number | boolean | undefined,
+): string | number | boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    if (SENSITIVE_DETAIL_KEY_RE.test(key) && /phone|mobile/i.test(key)) {
+      return '[REDACTED]';
+    }
+    return value;
+  }
+  if (SENSITIVE_DETAIL_KEY_RE.test(key)) {
+    return '[REDACTED]';
+  }
+  return value
+    .replace(/Bearer\s+[A-Za-z0-9\-_.]+/gi, 'Bearer [REDACTED]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g, '[REDACTED_JWT]')
+    .replace(/https?:\/\/[^\s)]+/gi, '[URL]')
+    .replace(/wss?:\/\/[^\s)]+/gi, '[WS_URL]')
+    .slice(0, 180);
+}
+
+export function sanitizeDiagnosticDetail(
+  detail?: Record<string, string | number | boolean | undefined>,
+): Record<string, string | number | boolean | undefined> | undefined {
+  if (!detail) return undefined;
+  const sanitized: Record<string, string | number | boolean | undefined> = {};
+  Object.entries(detail).forEach(([k, v]) => {
+    sanitized[k] = sanitizeDiagnosticValue(k, v);
+  });
+  return sanitized;
+}
+
 export function logCallDiagnostic(params: {
   callId?: string | number | null;
   side?: CallDiagnosticSide;
@@ -91,9 +130,11 @@ export function logCallDiagnostic(params: {
   const nowMs = params.nowMs ?? Date.now();
   const correlationId = sanitizeCorrelationId(params.callId);
   const marks = correlationMarksMap.get(correlationId) || {};
+  const sanitizedDetail = sanitizeDiagnosticDetail(params.detail);
 
   const entry: CallDiagnosticEntry = {
     timestamp: new Date(nowMs).toISOString(),
+    istTimestamp: toISTDateTimeISO(new Date(nowMs)) || new Date(nowMs).toISOString(),
     correlationId,
     side: params.side || 'system',
     elapsedSinceStartMs:
@@ -107,7 +148,7 @@ export function logCallDiagnostic(params: {
     nextState: params.nextState,
     visibilityState:
       typeof document !== 'undefined' ? document.visibilityState : 'unknown',
-    detail: params.detail,
+    detail: sanitizedDetail,
   };
 
   recentDiagnosticsBuffer.push(entry);
@@ -121,8 +162,8 @@ export function logCallDiagnostic(params: {
       : '';
 
   console.debug(
-    `[Calling] ${entry.event} (${entry.correlationId}, ${entry.side}, vis=${entry.visibilityState}, +${entry.elapsedSinceStartMs}ms start / +${entry.elapsedSinceAcceptMs}ms accept / +${entry.elapsedSinceConnectMs}ms livekit)${statePart}`,
-    entry.detail || '',
+    `[Calling] ${entry.event} (${entry.correlationId}, ${entry.side}, ist=${entry.istTimestamp}, vis=${entry.visibilityState}, +${entry.elapsedSinceStartMs}ms start / +${entry.elapsedSinceAcceptMs}ms accept / +${entry.elapsedSinceConnectMs}ms livekit)${statePart}`,
+    sanitizedDetail || '',
   );
 }
 

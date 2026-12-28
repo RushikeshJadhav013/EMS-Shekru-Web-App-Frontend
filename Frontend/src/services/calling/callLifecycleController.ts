@@ -1,3 +1,4 @@
+import { ConnectionState, DisconnectReason } from 'livekit-client';
 import type { CallSession } from '@/types/calling';
 
 /**
@@ -226,4 +227,71 @@ export class CallLifecycleTimerManager {
 
     this.handles.set('terminal', handle);
   }
+}
+
+export interface RecoveryEligibilityInput {
+  call: CallSession | null | undefined;
+  connectionState: ConnectionState;
+  disconnectReason?: DisconnectReason;
+  recoveryInFlight: boolean;
+  isLoggingOut: boolean;
+  intentionalTermination: boolean;
+  lastJoinedCallId?: number;
+  recoveryAttempts: number;
+  maxAttempts?: number;
+}
+
+const NON_RECOVERABLE_CALL_STATUSES = new Set([
+  'idle',
+  'requesting_media',
+  'initiating',
+  'ended',
+  'rejected',
+  'missed',
+  'busy',
+  'error',
+]);
+
+const NON_RECOVERABLE_DISCONNECT_REASONS = new Set<DisconnectReason>([
+  DisconnectReason.CLIENT_INITIATED,
+  DisconnectReason.DUPLICATE_IDENTITY,
+  DisconnectReason.PARTICIPANT_REMOVED,
+  DisconnectReason.ROOM_DELETED,
+]);
+
+/**
+ * Determines whether application-level Join/Connect recovery is permitted.
+ * Never competes with active LiveKit SDK reconnection, never restarts ended/rejected/
+ * left/logged-out calls, and strictly caps retries.
+ */
+export function canAttemptCallRecovery(input: RecoveryEligibilityInput): boolean {
+  const {
+    call,
+    connectionState,
+    disconnectReason,
+    recoveryInFlight,
+    isLoggingOut,
+    intentionalTermination,
+    lastJoinedCallId,
+    recoveryAttempts,
+    maxAttempts = 2,
+  } = input;
+
+  if (!call || recoveryInFlight || isLoggingOut || intentionalTermination) {
+    return false;
+  }
+  if (NON_RECOVERABLE_CALL_STATUSES.has(call.status)) {
+    return false;
+  }
+  if (connectionState !== ConnectionState.Disconnected) {
+    // Do not compete with LiveKit SDK internal Reconnecting / SignalReconnecting states
+    return false;
+  }
+  if (disconnectReason !== undefined && NON_RECOVERABLE_DISCONNECT_REASONS.has(disconnectReason)) {
+    return false;
+  }
+  if (!call.backendCallId || lastJoinedCallId !== call.backendCallId) {
+    return false;
+  }
+  return recoveryAttempts < maxAttempts;
 }

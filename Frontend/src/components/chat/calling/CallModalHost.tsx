@@ -1,6 +1,8 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { useCall } from '@/contexts/CallContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { canEndCallForEveryone } from '@/utils/callPermissions';
 import { IncomingCallModal } from './IncomingCallModal';
 import { OutgoingCallModal } from './OutgoingCallModal';
 import { AudioCallScreen } from './AudioCallScreen';
@@ -8,12 +10,14 @@ import { VideoCallScreen } from './VideoCallScreen';
 import { GroupCallScreen } from './GroupCallScreen';
 
 export const CallModalHost: React.FC = () => {
+  const { user } = useAuth();
   const {
     activeCall,
     incomingCall,
     localStream,
     isMuted,
     isCameraOn,
+    mediaErrorMessage,
     videoInputs,
     audioOutputs,
     selectedAudioOutputId,
@@ -50,6 +54,8 @@ export const CallModalHost: React.FC = () => {
     return null;
   }
 
+  const canEndGroupForEveryone = canEndCallForEveryone(activeCall, user?.id);
+
   let content: React.ReactNode;
 
   // Dedicated outgoing / terminal feedback screen before entering the live/preview call stage
@@ -80,6 +86,7 @@ export const CallModalHost: React.FC = () => {
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
         isAudioOutputSupported={isAudioOutputSupported}
+        mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
         onToggleCamera={() => {
@@ -92,7 +99,8 @@ export const CallModalHost: React.FC = () => {
         onLeaveCall={() => {
           void leaveCall();
         }}
-        onEndCall={endCall}
+        onEndCall={canEndGroupForEveryone ? endCall : undefined}
+        canEndForEveryone={canEndGroupForEveryone}
       />
     );
   } else if (activeCall.callType === 'video') {
@@ -106,6 +114,7 @@ export const CallModalHost: React.FC = () => {
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
         isAudioOutputSupported={isAudioOutputSupported}
+        mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
         onToggleCamera={() => {
@@ -130,7 +139,8 @@ export const CallModalHost: React.FC = () => {
         onToggleMute={toggleMute}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}
-        onEndCall={endCall}
+        onEndCall={activeCall.callMode === 'group' && !canEndGroupForEveryone ? undefined : endCall}
+        canEndForEveryone={canEndGroupForEveryone}
       />
     );
   }

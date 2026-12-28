@@ -184,91 +184,103 @@ export function normalizeCallHistoryResponse(
 
 class CallApiService {
   readonly isPersistentHistorySupported = true;
+  private startInFlight = false;
   private acceptInFlightIds = new Set<number>();
+  private joinInFlightIds = new Set<number>();
 
-  async startCall(payload: CallStartRequest): Promise<CallTokenResponse> {
-    logCallDiagnostic({
-      side: 'caller',
-      event: 'API POST /calls/start',
-      detail: { callType: payload.call_type, participantCount: payload.participant_ids.length },
-    });
-    const response = await apiService.startCall(payload);
-    if (!isValidTokenResponse(response)) {
-      throw new Error('Server returned an incomplete LiveKit call token response.');
+  async startCall(payload: CallStartRequest, signal?: AbortSignal): Promise<CallTokenResponse> {
+    if (this.startInFlight) {
+      throw new Error('Call start is already in progress.');
     }
-    logCallDiagnostic({
-      callId: response.call_id,
-      side: 'caller',
-      event: 'API POST /calls/start 201',
-    });
-    return response;
-  }
-
-  async acceptCall(callId: number): Promise<unknown> {
-    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept' });
-    const res = await apiService.acceptCall(callId);
-    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept OK' });
-    return res;
-  }
-
-  async rejectCall(callId: number): Promise<unknown> {
-    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/reject' });
-    return apiService.rejectCall(callId);
-  }
-
-  async joinCall(callId: number): Promise<CallTokenResponse> {
-    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join' });
-    const response = await apiService.joinCall(callId);
-    if (!isValidTokenResponse(response)) {
-      throw new Error('Server returned an incomplete LiveKit join token response.');
+    this.startInFlight = true;
+    try {
+      logCallDiagnostic({
+        side: 'caller',
+        event: 'API POST /calls/start',
+        detail: { callType: payload.call_type, participantCount: payload.participant_ids.length },
+      });
+      const response = await apiService.startCall(payload, signal);
+      if (!isValidTokenResponse(response)) {
+        throw new Error('Server returned an incomplete LiveKit call token response.');
+      }
+      logCallDiagnostic({
+        callId: response.call_id,
+        side: 'caller',
+        event: 'API POST /calls/start 201',
+      });
+      return response;
+    } finally {
+      this.startInFlight = false;
     }
-    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join OK' });
-    return response;
   }
 
-  /**
-   * Confirmed backend incoming call acceptance sequence:
-   * 1. PUT /{company_slug}/calls/{call_id}/accept
-   * 2. POST /{company_slug}/calls/{call_id}/join
-   * Never calls /join before /accept succeeds and prevents duplicate concurrent requests.
-   */
-  async acceptAndJoinCall(callId: number): Promise<CallTokenResponse> {
+  async acceptCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     if (!Number.isFinite(callId) || callId <= 0) {
       throw new Error('Invalid numeric call ID for accepting call.');
     }
     if (this.acceptInFlightIds.has(callId)) {
       throw new Error('Call acceptance is already in progress.');
     }
-
     this.acceptInFlightIds.add(callId);
     try {
-      await this.acceptCall(callId);
-      return await this.joinCall(callId);
+      logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept' });
+      const res = await apiService.acceptCall(callId, signal);
+      logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/accept OK' });
+      return res;
     } finally {
       this.acceptInFlightIds.delete(callId);
     }
   }
 
-  async leaveCall(callId: number): Promise<unknown> {
+  async rejectCall(callId: number, signal?: AbortSignal): Promise<unknown> {
+    logCallDiagnostic({ callId, side: 'receiver', event: 'API PUT /calls/{id}/reject' });
+    return apiService.rejectCall(callId, signal);
+  }
+
+  async joinCall(callId: number, signal?: AbortSignal): Promise<CallTokenResponse> {
+    if (!Number.isFinite(callId) || callId <= 0) {
+      throw new Error('Invalid numeric call ID for joining call.');
+    }
+    if (this.joinInFlightIds.has(callId)) {
+      throw new Error('Call join request is already in progress.');
+    }
+    this.joinInFlightIds.add(callId);
+    try {
+      logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join' });
+      const response = await apiService.joinCall(callId, signal);
+      if (!isValidTokenResponse(response)) {
+        throw new Error('Server returned an incomplete LiveKit join token response.');
+      }
+      logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join OK' });
+      return response;
+    } finally {
+      this.joinInFlightIds.delete(callId);
+    }
+  }
+
+  async leaveCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/leave' });
-    return apiService.leaveCall(callId);
+    return apiService.leaveCall(callId, signal);
   }
 
-  async endCall(callId: number): Promise<unknown> {
+  async endCall(callId: number, signal?: AbortSignal): Promise<unknown> {
     logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/end' });
-    return apiService.endCall(callId);
+    return apiService.endCall(callId, signal);
   }
 
-  async markMissed(callId: number): Promise<unknown> {
+  async markMissed(callId: number, signal?: AbortSignal): Promise<unknown> {
     logCallDiagnostic({ callId, side: 'system', event: 'API PUT /calls/{id}/missed' });
-    return apiService.markCallMissed(callId);
+    return apiService.markCallMissed(callId, signal);
   }
 
-  async getHistory(currentUserId?: string): Promise<{
+  async getHistory(
+    currentUserId?: string,
+    signal?: AbortSignal
+  ): Promise<{
     entries: CallHistoryEntry[];
     rawResponse: unknown;
   }> {
-    const rawResponse = await apiService.getCallHistory();
+    const rawResponse = await apiService.getCallHistory(signal);
     return {
       entries: normalizeCallHistoryResponse(rawResponse, currentUserId),
       rawResponse,

@@ -17,7 +17,8 @@ interface AudioCallScreenProps {
   onToggleMute: () => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
-  onEndCall: () => void;
+  onEndCall?: () => void;
+  canEndForEveryone?: boolean;
 }
 
 export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
@@ -31,6 +32,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
+  canEndForEveryone,
 }) => {
   const remoteParticipants = call.participants.filter((p) => !p.isLocal);
   const primaryPeer = remoteParticipants[0];
@@ -111,20 +113,22 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
               <Users className="h-9 w-9 text-emerald-400" />
             </div>
             <div>
-              <h2 className="text-2xl font-bold tracking-tight">{call.chatName}</h2>
-              <p className="text-xs text-slate-400 mt-1">{call.participants.length} members in group</p>
+              <h2 className="text-2xl font-bold tracking-tight text-white break-words max-w-full px-2">
+                {call.chatName}
+              </h2>
+              <p className="text-xs text-slate-300 mt-1">{call.participants.length} members in group</p>
             </div>
             <div className="flex flex-wrap justify-center gap-2 pt-2">
               {call.participants.map((p) => (
                 <div
                   key={p.userId}
-                  className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs"
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs text-slate-100"
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${p.connectionState === 'connected' ? 'bg-emerald-400' : 'bg-slate-500'
                       }`}
                   />
-                  <span className="truncate max-w-[130px]">
+                  <span className="truncate max-w-[130px] text-slate-100">
                     {p.isLocal ? `${p.name} (You)` : p.name}
                   </span>
                 </div>
@@ -132,7 +136,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4 w-full">
             <Avatar className="h-28 w-28 mx-auto border-4 border-slate-700/80 shadow-2xl">
               <AvatarImage src={primaryPeer?.avatar} alt={resolvedDisplayName} />
               <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-3xl font-bold">
@@ -140,7 +144,9 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
               </AvatarFallback>
             </Avatar>
             <div>
-              <h2 className="text-2xl font-bold tracking-tight">{resolvedDisplayName}</h2>
+              <h2 className="text-2xl font-bold tracking-tight text-white break-words max-w-full px-2">
+                {resolvedDisplayName}
+              </h2>
               <p className="text-sm text-slate-300 mt-1 flex items-center justify-center gap-1.5">
                 <Phone className="h-3.5 w-3.5 text-emerald-400" />
                 <span>{statusText}</span>
@@ -176,6 +182,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         onSelectAudioOutput={onSelectAudioOutput}
         onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}
+        canEndForEveryone={canEndForEveryone}
       />
     </div>
   );

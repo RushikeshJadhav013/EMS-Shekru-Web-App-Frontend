@@ -1,10 +1,10 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { User, LoginCredentials, UserRole } from '@/types';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { User, UserRole } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import { useNavigate } from 'react-router-dom';
-import { isTokenValid, decodeJWT, getUserFromToken } from '@/utils/jwt';
-import { verifyTokenWithBackend } from '@/services/authService';
+import { isTokenValid, getUserFromToken } from '@/utils/jwt';
 import { apiService, API_BASE_URL } from '@/lib/api';
+import { runBoundedPreLogoutCallCleanup } from '@/services/calling/callLogoutCoordinator';
 
 interface LoginResponse {
   user_id: string;
@@ -101,8 +101,9 @@ const mockUsers: Record<string, User> = {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [otpSent, setOtpSent] = useState(false);
+  const [, setOtpSent] = useState(false);
   const [showDeadlineWarnings, setShowDeadlineWarnings] = useState(false);
+  const logoutInFlightRef = useRef(false);
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -298,6 +299,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (branchId) localStorage.setItem('branchId', branchId.toString());
       if (companyId) localStorage.setItem('companyId', companyId.toString());
+      window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
 
       toast({
         variant: 'success',
@@ -358,41 +360,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async (showToast = true) => {
-    // Before logging out, record logout timestamp for pause/resume functionality
+    if (logoutInFlightRef.current) {
+      return;
+    }
+    logoutInFlightRef.current = true;
+
     try {
-      if (user?.id) {
-        // Call the logout endpoint to record pause timestamp
-        await apiService.recordAttendanceLogout(parseInt(user.id), new Date().toISOString());
+      // Coordinate active/incoming call leave/cleanup BEFORE removing auth/tenant credentials
+      await runBoundedPreLogoutCallCleanup();
+
+      // Before logging out, record logout timestamp for pause/resume functionality
+      try {
+        if (user?.id) {
+          await apiService.recordAttendanceLogout(parseInt(user.id), new Date().toISOString());
+        }
+      } catch (error) {
+        // Don't block logout if the API call fails
+        console.warn('Failed to record logout timestamp:', error);
       }
-    } catch (error) {
-      // Don't block logout if the API call fails
-      console.warn('Failed to record logout timestamp:', error);
+    } finally {
+      setUser(null);
+      localStorage.removeItem('user');
+      localStorage.removeItem('token');
+      localStorage.removeItem('userId');
+      localStorage.removeItem('branchId');
+      localStorage.removeItem('companyId');
+
+      // Clear all session-related data
+      sessionStorage.clear();
+      window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
+
+      if (showToast) {
+        toast({
+          title: 'Logged Out',
+          description: 'You have been successfully logged out.',
+        });
+      }
+
+      logoutInFlightRef.current = false;
+      // Use replace to prevent going back to authenticated pages
+      navigate('/login', { replace: true });
     }
-
-    setUser(null);
-    localStorage.removeItem('user');
-    localStorage.removeItem('token');
-    localStorage.removeItem('userId');
-    localStorage.removeItem('branchId');
-    localStorage.removeItem('companyId');
-
-    // Clear all session-related data
-    sessionStorage.clear();
-
-    if (showToast) {
-      toast({
-        title: 'Logged Out',
-        description: 'You have been successfully logged out.',
-      });
-    }
-
-    // Use replace to prevent going back to authenticated pages
-    navigate('/login', { replace: true });
   };
 
   const updateUser = (updatedUser: User) => {
     setUser(updatedUser);
     localStorage.setItem('user', JSON.stringify(updatedUser));
+    window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
   };
 
   const value = {

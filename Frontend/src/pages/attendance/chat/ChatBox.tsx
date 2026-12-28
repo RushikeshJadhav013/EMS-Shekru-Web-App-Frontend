@@ -23,7 +23,9 @@ import {
   Search,
   Image as ImageIcon,
   Paperclip,
-  Loader2
+  Loader2,
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 import { chatService } from '@/services/chatService';
 import { useChat } from '@/contexts/ChatContext';
@@ -39,6 +41,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { formatInstantInIST, getISTDateGroupLabel } from '@/utils/istCalendar';
+import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
 import { cn } from '@/lib/utils';
 
 import MessageBubble, { ImageLightbox } from '@/components/chat/MessageBubble';
@@ -79,8 +82,13 @@ const ChatBox: React.FC = () => {
   const location = useLocation();
   const {
     activeChat,
+    resolvedChat,
     messages,
     isLoading,
+    chatsLoadStatus,
+    conversationResolutionStatus,
+    conversationResolutionError,
+    retryResolveConversation,
     sendMessage,
     sendMessageWithFile,
     setActiveChat,
@@ -185,8 +193,10 @@ const ChatBox: React.FC = () => {
   const displayedChat = useMemo(() => {
     if (activeChat && String(activeChat.id) === String(chatId)) return activeChat;
     const found = chats.find(c => c.id?.toString() === chatId?.toString());
-    return found || activeChat;
-  }, [activeChat, chats, chatId]);
+    if (found) return found;
+    if (resolvedChat && String(resolvedChat.id) === String(chatId)) return resolvedChat;
+    return null;
+  }, [activeChat, chats, resolvedChat, chatId]);
 
   const isCreator = useMemo(() => {
     return displayedChat?.createdBy?.toString() === user?.id?.toString() || user?.role === 'admin';
@@ -540,51 +550,92 @@ const ChatBox: React.FC = () => {
     border: isDark ? 'border-slate-800' : 'border-slate-200',
   };
 
-  if (isLoading && !displayedChat) {
-    return (
-      <div className={cn("flex items-center justify-center h-full", themeClasses.background)}>
-        <div className="flex flex-col items-center gap-3">
-          <div className="animate-spin rounded-full h-10 w-10 border-4 border-green-500 border-t-transparent shadow-lg shadow-green-500/20"></div>
-          <p className={cn("text-xs font-bold uppercase tracking-widest opacity-50", themeClasses.text)}>Loading Session...</p>
-        </div>
-      </div>
-    );
-  }
+  const isConversationPending =
+    isLoading ||
+    chatsLoadStatus === 'INITIALIZING' ||
+    chatsLoadStatus === 'LOADING' ||
+    conversationResolutionStatus === 'INITIALIZING' ||
+    conversationResolutionStatus === 'LOADING';
 
   if (!displayedChat) {
-    if (!isLoading) {
+    if (isConversationPending) {
       return (
-        <div className="flex-1 flex flex-col items-center justify-center space-y-4 p-8 text-center bg-inherit">
-          <div className="p-5 rounded-full bg-slate-100 dark:bg-slate-800/60 text-slate-400">
-            <MessageCircle className="h-10 w-10 opacity-40" />
+        <div className="flex-1 flex flex-col items-center justify-center space-y-4 bg-inherit">
+          <div className="relative">
+            <div className="h-20 w-20 rounded-full border-4 border-slate-100 dark:border-slate-800 border-t-green-500 animate-spin" />
+            <MessageCircle className="h-8 w-8 text-green-500 absolute inset-0 m-auto" />
           </div>
-          <div className="space-y-1">
-            <h3 className={cn("text-base font-bold", themeClasses.text)}>Conversation Not Available</h3>
-            <p className={cn("text-xs opacity-60 max-w-sm", themeClasses.textSecondary)}>
-              This conversation may have been deleted, or you may not be a participant.
-            </p>
+          <div className="text-center">
+            <p className="text-sm font-bold text-slate-500">Restoring conversation...</p>
+            <p className="text-[10px] uppercase tracking-widest text-slate-400 mt-1">Please wait a moment</p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExitChat}
-            className="text-xs font-semibold rounded-xl mt-2"
-          >
-            Back to Chats
-          </Button>
         </div>
       );
     }
+
+    if (
+      conversationResolutionStatus === 'NETWORK_ERROR' ||
+      conversationResolutionStatus === 'UNAUTHORIZED'
+    ) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center space-y-4 p-8 text-center bg-inherit">
+          <div className="p-5 rounded-full bg-rose-500/10 text-rose-500">
+            <AlertCircle className="h-10 w-10" />
+          </div>
+          <div className="space-y-1">
+            <h3 className={cn("text-base font-bold", themeClasses.text)}>
+              {conversationResolutionStatus === 'UNAUTHORIZED'
+                ? 'Conversation Access Restricted'
+                : 'Unable to Load Conversation'}
+            </h3>
+            <p className={cn("text-xs opacity-75 max-w-sm", themeClasses.textSecondary)}>
+              {conversationResolutionError || SAFE_ERROR_MESSAGES.CHAT_LOAD}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 mt-2">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                void retryResolveConversation();
+              }}
+              className="text-xs font-semibold rounded-xl gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExitChat}
+              className="text-xs font-semibold rounded-xl"
+            >
+              Back to Chats
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex-1 flex flex-col items-center justify-center space-y-4 bg-inherit">
-        <div className="relative">
-          <div className="h-20 w-20 rounded-full border-4 border-slate-100 dark:border-slate-800 border-t-green-500 animate-spin" />
-          <MessageCircle className="h-8 w-8 text-green-500 absolute inset-0 m-auto" />
+      <div className="flex-1 flex flex-col items-center justify-center space-y-4 p-8 text-center bg-inherit">
+        <div className="p-5 rounded-full bg-slate-100 dark:bg-slate-800/60 text-slate-400">
+          <MessageCircle className="h-10 w-10 opacity-40" />
         </div>
-        <div className="text-center">
-          <p className="text-sm font-bold text-slate-500">Loading conversation...</p>
-          <p className="text-[10px] uppercase tracking-widest text-slate-400 mt-1">Please wait a moment</p>
+        <div className="space-y-1">
+          <h3 className={cn("text-base font-bold", themeClasses.text)}>Conversation Not Available</h3>
+          <p className={cn("text-xs opacity-60 max-w-sm", themeClasses.textSecondary)}>
+            This conversation may have been deleted, or you may not be a participant.
+          </p>
         </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleExitChat}
+          className="text-xs font-semibold rounded-xl mt-2"
+        >
+          Back to Chats
+        </Button>
       </div>
     );
   }

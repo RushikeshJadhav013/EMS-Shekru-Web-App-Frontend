@@ -87,6 +87,7 @@ const MainLayout: React.FC = () => {
   useEffect(() => {
     if (companySlug && localStorage.getItem('company_slug') !== companySlug) {
       localStorage.setItem('company_slug', companySlug);
+      window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
     }
   }, [companySlug]);
 

@@ -16,6 +16,7 @@ interface GroupCallScreenProps {
   audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   isAudioOutputSupported: boolean;
+  mediaErrorMessage?: string | null;
   screenShare: {
     startScreenShare: () => Promise<boolean>;
     stopScreenShare: (nextState?: 'stopped' | 'idle') => void;
@@ -33,7 +34,8 @@ interface GroupCallScreenProps {
   onSwitchCamera: () => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
-  onEndCall: () => void;
+  onEndCall?: () => void;
+  canEndForEveryone?: boolean;
 }
 
 export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
@@ -45,6 +47,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   audioOutputs,
   selectedAudioOutputId,
   isAudioOutputSupported,
+  mediaErrorMessage,
   screenShare,
   onToggleMute,
   onToggleCamera,
@@ -52,6 +55,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
+  canEndForEveryone,
 }) => {
   const remoteScreenShare = !screenShare.isScreenSharing ? call.remoteScreenShare : undefined;
   const activeScreenStream = screenShare.isScreenSharing
@@ -105,12 +109,18 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
       </div>
 
       {/* Notices */}
-      {(!call.isTransportConnected && call.statusMessage) || screenShare.screenShareError ? (
+      {(!call.isTransportConnected && call.statusMessage) || mediaErrorMessage || screenShare.screenShareError ? (
         <div className="px-4 pt-3 space-y-2 shrink-0">
           {!call.isTransportConnected && call.statusMessage && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
               <span>{call.statusMessage}</span>
+            </div>
+          )}
+          {mediaErrorMessage && (
+            <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+              <span>{mediaErrorMessage}</span>
             </div>
           )}
           {screenShare.screenShareError && (
@@ -173,6 +183,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         onSelectAudioOutput={onSelectAudioOutput}
         onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}
+        canEndForEveryone={canEndForEveryone}
       />
     </div>
   );

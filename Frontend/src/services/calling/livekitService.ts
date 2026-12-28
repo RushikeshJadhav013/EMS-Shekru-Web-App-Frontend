@@ -7,10 +7,26 @@ import {
   RoomEvent,
   Track,
 } from 'livekit-client';
-import { normalizeMediaError } from '@/services/calling/callMediaService';
-import { normalizeScreenShareError } from '@/services/calling/screenShareService';
+import {
+  CAMERA_UNAVAILABLE_FALLBACK_MESSAGE,
+  normalizeMediaError,
+  stopMediaStreamTracks,
+} from '@/services/calling/callMediaService';
+import {
+  normalizeScreenShareError,
+  isLiveKitScreenSharePublishDenied,
+} from '@/services/calling/screenShareService';
 import { logCallDiagnostic } from '@/services/calling/callDiagnostics';
 import type { CallType, RemoteScreenShareInfo } from '@/types/calling';
+
+export class StaleCallSessionError extends Error {
+  readonly isAborted = true;
+
+  constructor(message = 'Call session was replaced or ended before LiveKit connection completed.') {
+    super(message);
+    this.name = 'StaleCallSessionError';
+  }
+}
 
 export interface LiveKitRemoteParticipantSnapshot {
   identity: string;
@@ -151,8 +167,31 @@ function buildParticipantAVState(
  * across snapshots so minimizing Chrome, switching tabs, and active-speaker updates do not
  * reset `<video>` / `<audio>` decoders or prematurely drop active calls.
  */
+function stopRoomLocalTracks(room: Room | null | undefined): void {
+  if (!room?.localParticipant) return;
+  try {
+    room.localParticipant.trackPublications.forEach((pub) => {
+      try {
+        pub.track?.stop();
+      } catch {
+        // Ignore individual track stop failures
+      }
+      if (pub.track?.mediaStreamTrack) {
+        try {
+          pub.track.mediaStreamTrack.stop();
+        } catch {
+          // Ignore MediaStreamTrack stop failures
+        }
+      }
+    });
+  } catch {
+    // Ignore track iteration errors on partially initialized rooms
+  }
+}
+
 class LiveKitRoomService {
   private room: Room | null = null;
+  private sessionGeneration = 0;
   private snapshot: LiveKitRoomSnapshot = EMPTY_SNAPSHOT;
   private listeners = new Set<SnapshotListener>();
   private screenShareEndedListeners = new Set<ScreenShareEndedListener>();
@@ -185,16 +224,47 @@ class LiveKitRoomService {
     return this.room;
   }
 
+  getSessionGeneration(): number {
+    return this.sessionGeneration;
+  }
+
+  private async teardownObsoleteRoom(room: Room | null | undefined): Promise<void> {
+    if (!room) return;
+    room.removeAllListeners();
+    stopRoomLocalTracks(room);
+    try {
+      await room.disconnect(true);
+    } catch {
+      // Ignore disconnect errors on obsolete rooms
+    }
+  }
+
   async connect(
     livekitUrl: string,
     token: string,
-    options: { callType: CallType; videoDeviceId?: string },
-  ): Promise<{ mediaWarnings: string[] }> {
+    options: {
+      callType: CallType;
+      callId?: string | number;
+      videoDeviceId?: string;
+      initialMicEnabled?: boolean;
+      initialCameraEnabled?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<{ mediaWarnings: string[]; cameraUnavailableMessage: string | null }> {
     if (!livekitUrl || !token) {
       throw new Error('LiveKit URL and participant token are required.');
     }
 
-    await this.disconnect();
+    if (options.signal?.aborted) {
+      throw new StaleCallSessionError();
+    }
+
+    const connectGeneration = ++this.sessionGeneration;
+    await this.teardownCurrentRoomOnly(false);
+
+    if (options.signal?.aborted || this.sessionGeneration !== connectGeneration) {
+      throw new StaleCallSessionError();
+    }
 
     // adaptiveStream defaults to pauseVideoInBackground=true and requires track.attach(),
     // so disabling it keeps srcObject streams active across tab switches and Chrome minimize.
@@ -210,51 +280,171 @@ class LiveKitRoomService {
     this.activeSpeakers.clear();
     this.currentVideoDeviceId = options.videoDeviceId;
 
-    this.attachRoomListeners(room);
+    const isCurrentAttempt = (): boolean =>
+      !options.signal?.aborted &&
+      this.room === room &&
+      this.sessionGeneration === connectGeneration;
 
-    await room.connect(livekitUrl, token, {
-      autoSubscribe: true,
-      maxRetries: 3,
+    let rejectPendingConnect: ((err: Error) => void) | null = null;
+    const abortDuringConnectPromise = new Promise<never>((_resolve, reject) => {
+      rejectPendingConnect = reject;
     });
-    this.syncSnapshot();
+    // Prevent unhandled rejection if race settles normally before abort
+    abortDuringConnectPromise.catch(() => { });
 
-    const mediaWarnings: string[] = [];
-
-    // Enable microphone (allow listen-only fallback if hardware mic is absent, block only on permission denial)
-    try {
-      await room.localParticipant.setMicrophoneEnabled(true);
-    } catch (err) {
-      const normalized = normalizeMediaError(err, options.callType);
-      if (normalized.code === 'DEVICE_NOT_FOUND') {
-        mediaWarnings.push('No microphone found — joined in listen-only mode.');
-      } else {
-        throw new Error(normalized.message);
+    const onAbort = () => {
+      if (this.room === room && this.sessionGeneration === connectGeneration) {
+        this.sessionGeneration += 1;
+        this.room = null;
+        void this.teardownObsoleteRoom(room);
+        this.snapshot = {
+          ...EMPTY_SNAPSHOT,
+          disconnectReason: DisconnectReason.CLIENT_INITIATED,
+        };
+        this.emitSnapshot();
       }
-    }
+      rejectPendingConnect?.(new StaleCallSessionError());
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
 
-    // Enable camera for video calls (degrade cleanly to audio-only if camera is missing or held by another app)
-    if (options.callType === 'video') {
-      try {
-        await room.localParticipant.setCameraEnabled(
-          true,
-          this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
-        );
-      } catch (err) {
-        const normalized = normalizeMediaError(err, 'video');
-        if (
-          normalized.code === 'DEVICE_NOT_FOUND' ||
-          normalized.code === 'OVERCONSTRAINED' ||
-          normalized.code === 'IN_USE'
-        ) {
-          mediaWarnings.push(normalized.message);
-        } else {
-          throw new Error(normalized.message);
+    this.attachRoomListeners(room, connectGeneration);
+
+    try {
+      logCallDiagnostic({
+        callId: options.callId,
+        side: 'system',
+        event: 'LiveKit connection started',
+        detail: { callType: options.callType, generation: connectGeneration },
+      });
+
+      const connectPromise = room.connect(livekitUrl, token, {
+        autoSubscribe: true,
+        maxRetries: 3,
+      });
+      connectPromise.catch(() => { });
+
+      await Promise.race([connectPromise, abortDuringConnectPromise]);
+
+      if (!isCurrentAttempt()) {
+        await this.teardownObsoleteRoom(room);
+        throw new StaleCallSessionError();
+      }
+
+      this.syncSnapshot();
+
+      const mediaWarnings: string[] = [];
+      let cameraUnavailableMessage: string | null = null;
+
+      // Enable microphone unless explicitly preserved muted (e.g. during recovery of a muted call)
+      if (options.initialMicEnabled !== false) {
+        try {
+          await room.localParticipant.setMicrophoneEnabled(true);
+          if (!isCurrentAttempt()) {
+            await this.teardownObsoleteRoom(room);
+            throw new StaleCallSessionError();
+          }
+          logCallDiagnostic({
+            callId: options.callId,
+            side: 'system',
+            event: 'Local audio publication succeeded',
+          });
+        } catch (err) {
+          if (err instanceof StaleCallSessionError) {
+            throw err;
+          }
+          if (!isCurrentAttempt()) {
+            await this.teardownObsoleteRoom(room);
+            throw new StaleCallSessionError();
+          }
+          const normalized = normalizeMediaError(err, 'audio');
+          if (normalized.code === 'DEVICE_NOT_FOUND') {
+            mediaWarnings.push('No microphone found — joined in listen-only mode.');
+          } else {
+            await this.teardownObsoleteRoom(room);
+            if (this.room === room) {
+              this.room = null;
+              this.snapshot = EMPTY_SNAPSHOT;
+              this.emitSnapshot();
+            }
+            throw new Error(normalized.message);
+          }
         }
       }
+
+      // Enable camera for video calls: ANY camera failure degrades gracefully to audio-only
+      // instead of terminating the connected call.
+      if (options.callType === 'video' && options.initialCameraEnabled !== false) {
+        try {
+          await room.localParticipant.setCameraEnabled(
+            true,
+            this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
+          );
+          if (!isCurrentAttempt()) {
+            await this.teardownObsoleteRoom(room);
+            throw new StaleCallSessionError();
+          }
+          logCallDiagnostic({
+            callId: options.callId,
+            side: 'system',
+            event: 'Local video publication succeeded',
+          });
+        } catch (err) {
+          if (err instanceof StaleCallSessionError) {
+            throw err;
+          }
+          if (!isCurrentAttempt()) {
+            await this.teardownObsoleteRoom(room);
+            throw new StaleCallSessionError();
+          }
+          const normalized = normalizeMediaError(err, 'video');
+          cameraUnavailableMessage = CAMERA_UNAVAILABLE_FALLBACK_MESSAGE;
+          mediaWarnings.push(cameraUnavailableMessage);
+          logCallDiagnostic({
+            callId: options.callId,
+            side: 'system',
+            event: 'Camera fallback',
+            detail: { cameraErrorCode: normalized.code },
+          });
+        }
+      }
+
+      if (!isCurrentAttempt()) {
+        await this.teardownObsoleteRoom(room);
+        throw new StaleCallSessionError();
+      }
+
+      this.syncSnapshot();
+      return { mediaWarnings, cameraUnavailableMessage };
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  private async teardownCurrentRoomOnly(emitDisconnected: boolean): Promise<void> {
+    const existing = this.room;
+    this.room = null;
+    this.activeSpeakers.clear();
+    this.avStreamCache.clear();
+    this.screenStreamCache.clear();
+
+    if (existing) {
+      await this.teardownObsoleteRoom(existing);
+      logCallDiagnostic({
+        side: 'system',
+        event: 'LiveKit client-initiated disconnect completed',
+      });
     }
 
-    this.syncSnapshot();
-    return { mediaWarnings };
+    this.lastDisconnectReason = DisconnectReason.CLIENT_INITIATED;
+    stopMediaStreamTracks(this.snapshot.localStream);
+    stopMediaStreamTracks(this.snapshot.screenStream);
+    this.snapshot = {
+      ...EMPTY_SNAPSHOT,
+      disconnectReason: DisconnectReason.CLIENT_INITIATED,
+    };
+    if (emitDisconnected) {
+      this.emitSnapshot();
+    }
   }
 
   async resumePlaybackAndSync(): Promise<void> {
@@ -278,32 +468,8 @@ class LiveKitRoomService {
   }
 
   async disconnect(): Promise<void> {
-    const existing = this.room;
-    this.room = null;
-    this.activeSpeakers.clear();
-    this.avStreamCache.clear();
-    this.screenStreamCache.clear();
-
-    if (existing) {
-      existing.removeAllListeners();
-      try {
-        await existing.disconnect(true);
-      } catch {
-        // Ignore teardown errors during disconnect
-      }
-      logCallDiagnostic({
-        side: 'system',
-        event: 'LiveKit client-initiated disconnect completed',
-      });
-    }
-
-    // Mark client-initiated so snapshot subscribers never treat intentional teardown as a background drop
-    this.lastDisconnectReason = DisconnectReason.CLIENT_INITIATED;
-    this.snapshot = {
-      ...EMPTY_SNAPSHOT,
-      disconnectReason: DisconnectReason.CLIENT_INITIATED,
-    };
-    this.emitSnapshot();
+    this.sessionGeneration += 1;
+    await this.teardownCurrentRoomOnly(true);
   }
 
   async setMicrophoneEnabled(enabled: boolean): Promise<boolean> {
@@ -319,17 +485,25 @@ class LiveKitRoomService {
   }
 
   async setCameraEnabled(enabled: boolean): Promise<boolean> {
-    if (!this.room) return false;
+    const targetRoom = this.room;
+    if (!targetRoom) return false;
     try {
-      await this.room.localParticipant.setCameraEnabled(
+      await targetRoom.localParticipant.setCameraEnabled(
         enabled,
         enabled && this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
       );
-      this.syncSnapshot();
-      return this.snapshot.isCameraOn;
+      if (this.room === targetRoom) {
+        this.syncSnapshot();
+      }
+      return this.room === targetRoom ? this.snapshot.isCameraOn : false;
     } catch (err) {
       const normalized = normalizeMediaError(err, 'video');
-      throw new Error(normalized.message);
+      logCallDiagnostic({
+        side: 'system',
+        event: 'Camera toggle failed',
+        detail: { cameraErrorCode: normalized.code, enabled },
+      });
+      throw new Error(CAMERA_UNAVAILABLE_FALLBACK_MESSAGE);
     }
   }
 
@@ -351,71 +525,114 @@ class LiveKitRoomService {
 
   async setScreenShareEnabled(enabled: boolean): Promise<{
     active: boolean;
+    cancelled?: boolean;
     stream: MediaStream | null;
     displaySurface?: string;
     hasAudio: boolean;
   }> {
-    if (!this.room) {
+    const targetRoom = this.room;
+    if (!targetRoom) {
       throw new Error('Cannot toggle screen sharing when not connected to a call room.');
     }
 
     if (!enabled) {
-      await this.room.localParticipant.setScreenShareEnabled(false);
+      await targetRoom.localParticipant.setScreenShareEnabled(false);
       this.syncSnapshot();
       return {
         active: false,
+        cancelled: false,
         stream: null,
         displaySurface: undefined,
         hasAudio: false,
       };
     }
 
+    const cancelledResult = {
+      active: false,
+      cancelled: true,
+      stream: null,
+      displaySurface: undefined,
+      hasAudio: false,
+    };
+
     try {
-      await this.room.localParticipant.setScreenShareEnabled(true, { audio: true });
+      await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: true });
     } catch (err) {
+      if (this.room !== targetRoom) {
+        try {
+          await targetRoom.localParticipant.setScreenShareEnabled(false);
+        } catch {
+          // ignore cleanup failure on stale room
+        }
+        return cancelledResult;
+      }
+
+      if (isLiveKitScreenSharePublishDenied(err)) {
+        throw new Error('Screen sharing is not permitted for your role or token in this call.');
+      }
+
       const normalized = normalizeScreenShareError(err);
       if (normalized.kind === 'cancelled') {
-        return {
-          active: false,
-          stream: null,
-          displaySurface: undefined,
-          hasAudio: false,
-        };
+        return cancelledResult;
       }
-      // Retry video-only screen capture if system audio selection is rejected
+      if (normalized.kind === 'permission_denied') {
+        throw new Error(normalized.message);
+      }
+
+      // Retry video-only screen capture only for non-cancellation, non-policy audio-capture failures
       try {
-        await this.room.localParticipant.setScreenShareEnabled(true, { audio: false });
+        await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: false });
       } catch (retryErr) {
+        if (this.room !== targetRoom) {
+          try {
+            await targetRoom.localParticipant.setScreenShareEnabled(false);
+          } catch {
+            // ignore cleanup failure on stale room
+          }
+          return cancelledResult;
+        }
+
+        if (isLiveKitScreenSharePublishDenied(retryErr)) {
+          throw new Error('Screen sharing is not permitted for your role or token in this call.');
+        }
+
         const retryNorm = normalizeScreenShareError(retryErr);
         if (retryNorm.kind === 'cancelled') {
-          return {
-            active: false,
-            stream: null,
-            displaySurface: undefined,
-            hasAudio: false,
-          };
-        }
-        const rawMsg = retryErr instanceof Error ? retryErr.message : '';
-        if (/permission|insufficient|forbidden|not allowed to publish/i.test(rawMsg)) {
-          throw new Error('Screen sharing is not permitted for your role or token in this call.');
+          return cancelledResult;
         }
         throw new Error(retryNorm.message);
       }
     }
 
+    // If the call ended or room detached while the browser picker was open,
+    // immediately unpublish and stop the newly acquired capture tracks.
+    if (this.room !== targetRoom) {
+      try {
+        await targetRoom.localParticipant.setScreenShareEnabled(false);
+      } catch {
+        // ignore cleanup error on detached room
+      }
+      return cancelledResult;
+    }
+
     this.syncSnapshot();
     return {
       active: this.snapshot.isScreenSharing,
+      cancelled: false,
       stream: this.snapshot.screenStream,
       displaySurface: this.snapshot.screenDisplaySurface,
       hasAudio: this.snapshot.hasScreenSystemAudio,
     };
   }
 
-  private attachRoomListeners(room: Room): void {
-    const sync = () => this.syncSnapshot();
+  private attachRoomListeners(room: Room, connectGeneration: number): void {
+    const sync = () => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
+      this.syncSnapshot();
+    };
 
     room.on(RoomEvent.ConnectionStateChanged, (state) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit ConnectionStateChanged',
@@ -424,6 +641,7 @@ class LiveKitRoomService {
       sync();
     });
     room.on(RoomEvent.Reconnecting, () => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit Reconnecting',
@@ -431,6 +649,7 @@ class LiveKitRoomService {
       sync();
     });
     room.on(RoomEvent.Reconnected, () => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit Reconnected',
@@ -438,6 +657,7 @@ class LiveKitRoomService {
       sync();
     });
     room.on(RoomEvent.SignalReconnecting, () => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit SignalReconnecting',
@@ -445,6 +665,7 @@ class LiveKitRoomService {
       sync();
     });
     room.on(RoomEvent.ParticipantConnected, (remote) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit ParticipantConnected',
@@ -453,6 +674,7 @@ class LiveKitRoomService {
       sync();
     });
     room.on(RoomEvent.ParticipantDisconnected, (remote) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       logCallDiagnostic({
         side: 'system',
         event: 'LiveKit ParticipantDisconnected',
@@ -462,7 +684,15 @@ class LiveKitRoomService {
       this.screenStreamCache.delete(`remote:${remote.identity}:screen`);
       sync();
     });
-    room.on(RoomEvent.TrackSubscribed, sync);
+    room.on(RoomEvent.TrackSubscribed, (_track, publication, remote) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
+      logCallDiagnostic({
+        side: 'system',
+        event: 'Remote track subscribed',
+        detail: { remoteId: remote.identity, kind: publication.kind },
+      });
+      sync();
+    });
     room.on(RoomEvent.TrackUnsubscribed, sync);
     room.on(RoomEvent.TrackPublished, sync);
     room.on(RoomEvent.TrackUnpublished, sync);
@@ -470,16 +700,19 @@ class LiveKitRoomService {
     room.on(RoomEvent.TrackUnmuted, sync);
     room.on(RoomEvent.LocalTrackPublished, sync);
     room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       if (publication.source === Track.Source.ScreenShare) {
         this.screenShareEndedListeners.forEach((cb) => cb());
       }
       sync();
     });
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       this.activeSpeakers = new Set(speakers.map((s) => s.identity));
       sync();
     });
     room.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       this.lastDisconnectReason = reason;
       logCallDiagnostic({
         side: 'system',
