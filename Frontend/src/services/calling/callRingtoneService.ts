@@ -4,6 +4,7 @@ import { logCallDiagnostic } from './callDiagnostics';
 export const INCOMING_CALL_RINGTONE_URL = '/assets/audio/modern-phone-ring.mp3';
 
 type AutoplayListener = (blocked: boolean) => void;
+export type RingtoneRetryOwnershipGuard = (callId: string) => Promise<boolean> | boolean;
 
 /**
  * Singleton audio controller for incoming Audio and Video call ringtones.
@@ -23,6 +24,8 @@ class CallRingtoneService {
   private unlockAttached = false;
   private primerAttached = false;
   private suppressedCallIds = new Set<string>();
+  private retryOwnershipGuard: RingtoneRetryOwnershipGuard | null = null;
+  private retryInFlight = false;
 
   private ensureAudio(): HTMLAudioElement | null {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') {
@@ -93,27 +96,81 @@ class CallRingtoneService {
   }
 
   private handleUnlockInteraction = (): void => {
-    if (!this.isRinging || !this.audio) {
-      this.detachUnlockListeners();
-      return;
+    void this.attemptOwnedUnlockPlayback();
+  };
+
+  setRetryOwnershipGuard(guard: RingtoneRetryOwnershipGuard | null): () => void {
+    this.retryOwnershipGuard = guard;
+    return () => {
+      if (this.retryOwnershipGuard === guard) {
+        this.retryOwnershipGuard = null;
+      }
+    };
+  }
+
+  private async attemptOwnedUnlockPlayback(): Promise<boolean> {
+    if (
+      this.retryInFlight ||
+      !areAppNotificationsEnabled() ||
+      !this.isRinging ||
+      !this.audio ||
+      !this.activeCallId ||
+      this.suppressedCallIds.has(this.activeCallId)
+    ) {
+      if (!this.isRinging || !this.audio) {
+        this.detachUnlockListeners();
+      }
+      return false;
     }
 
-    this.resumeSuspendedAudioContext();
+    const targetCallId = this.activeCallId;
+    const targetAudio = this.audio;
+    this.retryInFlight = true;
 
-    this.audio
-      .play()
-      .then(() => {
-        if (!this.isRinging) {
-          this.audio?.pause();
-          return;
+    try {
+      // Preserve synchronous user gesture activation for AudioContext before async ownership check
+      this.resumeSuspendedAudioContext();
+
+      if (this.retryOwnershipGuard) {
+        let allowed = false;
+        try {
+          allowed = Boolean(await this.retryOwnershipGuard(targetCallId));
+        } catch {
+          allowed = false;
         }
-        this.setAutoplayBlocked(false);
-        this.detachUnlockListeners();
-      })
-      .catch(() => {
-        // Still waiting for an eligible gesture
-      });
-  };
+        if (
+          !allowed ||
+          !areAppNotificationsEnabled() ||
+          !this.isRinging ||
+          this.activeCallId !== targetCallId ||
+          this.suppressedCallIds.has(targetCallId)
+        ) {
+          // Non-owner or stale call: stop local blocked prompt cleanly without touching valid owner
+          this.stop(targetCallId);
+          return false;
+        }
+      }
+
+      await targetAudio.play();
+      if (
+        !this.isRinging ||
+        this.activeCallId !== targetCallId ||
+        this.suppressedCallIds.has(targetCallId)
+      ) {
+        targetAudio.pause();
+        targetAudio.currentTime = 0;
+        return false;
+      }
+      this.setAutoplayBlocked(false);
+      this.detachUnlockListeners();
+      return true;
+    } catch {
+      // Still blocked waiting for an eligible gesture
+      return false;
+    } finally {
+      this.retryInFlight = false;
+    }
+  }
 
   private attachUnlockListeners(): void {
     if (typeof window === 'undefined' || this.unlockAttached) return;
@@ -223,9 +280,8 @@ class CallRingtoneService {
     this.suppressedCallIds.clear();
   }
 
-  retryPlay(): void {
-    if (!areAppNotificationsEnabled() || !this.isRinging || !this.audio) return;
-    this.handleUnlockInteraction();
+  retryPlay(): Promise<boolean> {
+    return this.attemptOwnedUnlockPlayback();
   }
 
   subscribeAutoplayBlocked(listener: AutoplayListener): () => void {

@@ -355,3 +355,75 @@ export function reconcileRingingWithHistory(
 
   return { clearIncoming, clearActiveRinging };
 }
+
+export type IncomingCallDisposition =
+  | { kind: 'ignore'; reason: string }
+  | { kind: 'busy'; isDesignatedHandler: boolean; remoteCallId?: number }
+  | { kind: 'accept_modal' };
+
+const LIVE_ACTIVE_EXCLUSION_STATUSES = new Set(['error', 'ended', 'rejected', 'missed']);
+
+/**
+ * Shared disposition evaluator for `call:incoming` across tabs so secondary tabs
+ * suppress modals, ringtone, and duplicate busy requests whenever the user already
+ * holds a live call locally OR in another browser tab.
+ */
+export function evaluateIncomingCallDisposition(params: {
+  payloadCallId: number;
+  initiatedBy: string;
+  currentUserId: string;
+  incomingStatus?: string;
+  isTokenValid: boolean;
+  isTerminated: boolean;
+  isHandledElsewhere: boolean;
+  hasRemoteOwnerForThisCall: boolean;
+  remoteActiveOwnerCallId?: number;
+  hasAnyRemoteActiveOwner: boolean;
+  localActiveCall: CallSession | null;
+  localIncomingCall: CallSession | null;
+}): IncomingCallDisposition {
+  if (
+    params.initiatedBy === params.currentUserId ||
+    !params.isTokenValid ||
+    ['ended', 'missed', 'rejected', 'cancelled', 'canceled'].includes(
+      (params.incomingStatus || '').toLowerCase(),
+    ) ||
+    params.isTerminated
+  ) {
+    return { kind: 'ignore', reason: 'self_or_terminal_or_unauthorized_incoming' };
+  }
+
+  if (params.isHandledElsewhere || params.hasRemoteOwnerForThisCall) {
+    return { kind: 'ignore', reason: 'already_owned_in_other_tab' };
+  }
+
+  if (
+    params.localIncomingCall?.backendCallId === params.payloadCallId ||
+    params.localActiveCall?.backendCallId === params.payloadCallId
+  ) {
+    return { kind: 'ignore', reason: 'already_present_incoming_or_active' };
+  }
+
+  const hasLocalLiveActive = Boolean(
+    params.localActiveCall && !LIVE_ACTIVE_EXCLUSION_STATUSES.has(params.localActiveCall.status),
+  );
+
+  if (hasLocalLiveActive || params.localIncomingCall) {
+    return {
+      kind: 'busy',
+      isDesignatedHandler: Boolean(hasLocalLiveActive || params.localIncomingCall),
+    };
+  }
+
+  if (params.hasAnyRemoteActiveOwner) {
+    // Another tab owns the active call: secondary tab must NOT display IncomingCallModal,
+    // must NOT start ringing, and must NOT send duplicate busy/reject/missed API requests.
+    return {
+      kind: 'busy',
+      isDesignatedHandler: false,
+      remoteCallId: params.remoteActiveOwnerCallId,
+    };
+  }
+
+  return { kind: 'accept_modal' };
+}

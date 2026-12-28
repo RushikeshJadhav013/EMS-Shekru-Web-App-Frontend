@@ -81,7 +81,7 @@ export function sanitizeCorrelationId(rawCallId?: string | number | null): strin
 }
 
 const SENSITIVE_DETAIL_KEY_RE =
-  /(token|authorization|auth|jwt|cookie|secret|password|pin|phone|mobile|email|content|message|body|header|url)/i;
+  /(token|authorization|auth|jwt|cookie|secret|password|pin|phone|mobile|email|content|message|body|header|url|credential|rawRecord)/i;
 
 function sanitizeDiagnosticValue(
   key: string,

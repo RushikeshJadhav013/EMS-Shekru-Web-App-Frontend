@@ -25,15 +25,20 @@ import {
   resolveBestParticipantName,
 } from '@/services/calling/participantResolution';
 import {
+  BoundedIdCollection,
   CallLifecycleTimerManager,
+  buildRecoveryStopErrorSession,
+  buildRestoredRefreshSession,
   canAttemptCallRecovery,
   isAcceptedOrConnectedSession,
+  shouldSaveRefreshRecoveryCandidate,
 } from '@/services/calling/callLifecycleController';
 import {
   logCallDiagnostic,
   markCallCorrelationTimestamp,
 } from '@/services/calling/callDiagnostics';
 import { registerPreLogoutCallCleanup } from '@/services/calling/callLogoutCoordinator';
+import { callTabLock } from '@/services/calling/callTabLock';
 import { useAuth } from './AuthContext';
 import { useChatSafe } from './ChatContext';
 import { useToast } from '@/hooks/use-toast';
@@ -65,6 +70,7 @@ import {
   applyCallLeftEvent,
   applyCallMissedEvent,
   applyCallRejectedEvent,
+  evaluateIncomingCallDisposition,
   reconcileRingingWithHistory,
 } from '@/services/calling/callEventReducer';
 import { callRingtoneService } from '@/services/calling/callRingtoneService';
@@ -265,8 +271,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   if (!timerManagerRef.current) {
     timerManagerRef.current = new CallLifecycleTimerManager();
   }
-  const busyDeclineIdsRef = useRef<Set<number>>(new Set());
-  const terminatedCallIdsRef = useRef<Set<number>>(new Set());
+  const busyDeclineIdsRef = useRef<BoundedIdCollection<number>>(
+    new BoundedIdCollection<number>({ maxSize: 100, ttlMs: 30 * 60_000 }),
+  );
+  const terminatedCallIdsRef = useRef<BoundedIdCollection<number>>(
+    new BoundedIdCollection<number>({ maxSize: 100, ttlMs: 30 * 60_000 }),
+  );
+  const handledElsewhereCallIdsRef = useRef<BoundedIdCollection<number>>(
+    new BoundedIdCollection<number>({ maxSize: 100, ttlMs: 30 * 60_000 }),
+  );
+  const ringtoneAutoplayRejectedCallsRef = useRef<BoundedIdCollection<string>>(
+    new BoundedIdCollection<string>({ maxSize: 100, ttlMs: 30 * 60_000 }),
+  );
+  const activeOwnershipGenerationRef = useRef<number | undefined>(undefined);
+  const lastToastByKeyRef = useRef<Map<string, number>>(new Map());
   const activeEffectiveScopeRef = useRef<string>('');
   const activeCompanyIdentityRef = useRef<string>('');
   const reconcileInFlightRef = useRef<Promise<void> | null>(null);
@@ -281,21 +299,174 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     routeCompanySlugRef.current = routeCompanySlug;
   }, [routeCompanySlug]);
 
+  const showDedupedToast = useCallback(
+    (
+      key: string,
+      payload: Parameters<typeof toast>[0],
+      cooldownMs: number = 2_500,
+    ) => {
+      const now = Date.now();
+      const prevTs = lastToastByKeyRef.current.get(key);
+      if (prevTs !== undefined && now - prevTs < cooldownMs) {
+        return;
+      }
+      lastToastByKeyRef.current.set(key, now);
+      if (lastToastByKeyRef.current.size > 40) {
+        const oldest = lastToastByKeyRef.current.keys().next().value;
+        if (oldest) lastToastByKeyRef.current.delete(oldest);
+      }
+      toast(payload);
+    },
+    [toast],
+  );
+
+  const coordinateIncomingRingtoneStart = useCallback(
+    async (incoming: CallSession) => {
+      const callIdStr = incoming.callId;
+      const callIdNum = incoming.backendCallId ?? Number(callIdStr);
+      if (!callIdStr) return;
+      if (
+        (Number.isFinite(callIdNum) &&
+          (terminatedCallIdsRef.current.has(callIdNum) ||
+            handledElsewhereCallIdsRef.current.has(callIdNum))) ||
+        callTabLock.hasRemoteOwnerForCall(callIdStr) ||
+        callTabLock.hasRemoteRingtoneOwner(callIdStr)
+      ) {
+        return;
+      }
+
+      const won = await callTabLock.claimRingtoneOwnership({
+        callId: callIdStr,
+        backendCallId: Number.isFinite(callIdNum) ? callIdNum : undefined,
+      });
+
+      if (!won) return;
+      const latestIncoming = incomingCallRef.current;
+      if (
+        !latestIncoming ||
+        latestIncoming.callId !== callIdStr ||
+        isLoggingOutRef.current ||
+        (Number.isFinite(callIdNum) &&
+          (terminatedCallIdsRef.current.has(callIdNum) ||
+            handledElsewhereCallIdsRef.current.has(callIdNum)))
+      ) {
+        callTabLock.releaseRingtoneOwnership(callIdStr, 'terminal');
+        return;
+      }
+
+      callRingtoneService.start(callIdStr);
+    },
+    [],
+  );
+
   const isAudioOutputSupported = useMemo(() => isAudioOutputSelectionSupported(), []);
   const isScreenShareSupported = useMemo(() => isScreenShareApiSupported(), []);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
+    if (shouldSaveRefreshRecoveryCandidate(activeCall)) {
+      const scope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+      const owned = callTabLock.getCurrentOwnership();
+      if (owned && activeCall?.backendCallId) {
+        callTabLock.saveRefreshRecoveryCandidate({
+          callId: activeCall.callId,
+          backendCallId: activeCall.backendCallId,
+          chatId: activeCall.chatId,
+          chatName: activeCall.chatName,
+          callType: activeCall.callType,
+          callMode: activeCall.callMode,
+          direction: activeCall.direction,
+          isAccepted: Boolean(activeCall.isAccepted),
+          callerId: activeCall.callerId,
+          callerName: activeCall.callerName,
+          startedAt: activeCall.startedAt,
+          ownershipKey: owned.ownershipKey,
+          effectiveScopeKey: scope.scopeKey,
+        });
+      }
+    } else if (
+      !activeCall ||
+      ['ringing', 'ended', 'rejected', 'missed'].includes(activeCall.status) ||
+      (activeCall.status === 'error' && !activeCall.isAccepted)
+    ) {
+      callTabLock.clearRefreshRecoveryCandidate();
+    }
   }, [activeCall]);
 
   useEffect(() => {
+    const prevIncoming = incomingCallRef.current;
     incomingCallRef.current = incomingCall;
+    if (prevIncoming && (!incomingCall || prevIncoming.callId !== incomingCall.callId)) {
+      callRingtoneService.stop(prevIncoming.callId);
+      callTabLock.releaseRingtoneOwnership(prevIncoming.callId, 'cleared');
+    }
     if (incomingCall?.callId) {
-      callRingtoneService.start(incomingCall.callId);
-    } else {
+      void coordinateIncomingRingtoneStart(incomingCall);
+    } else if (!prevIncoming) {
       callRingtoneService.stop();
     }
-  }, [incomingCall]);
+  }, [coordinateIncomingRingtoneStart, incomingCall]);
+
+  useEffect(() => {
+    const unsubBlocked = callRingtoneService.subscribeAutoplayBlocked((blocked) => {
+      const currentIncoming = incomingCallRef.current;
+      if (blocked && currentIncoming && callTabLock.hasRingtoneOwnership(currentIncoming.callId)) {
+        ringtoneAutoplayRejectedCallsRef.current.add(currentIncoming.callId);
+        callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'autoplay_blocked');
+      }
+    });
+
+    const unregisterGuard = callRingtoneService.setRetryOwnershipGuard(async (callId) => {
+      const latestIncoming = incomingCallRef.current;
+      if (!latestIncoming || latestIncoming.callId !== callId || isLoggingOutRef.current) {
+        return false;
+      }
+      const callIdNum = latestIncoming.backendCallId ?? Number(callId);
+      if (
+        (Number.isFinite(callIdNum) &&
+          (terminatedCallIdsRef.current.has(callIdNum) ||
+            handledElsewhereCallIdsRef.current.has(callIdNum))) ||
+        callTabLock.hasRemoteOwnerForCall(callId)
+      ) {
+        return false;
+      }
+      if (callTabLock.hasRingtoneOwnership(callId)) {
+        return true;
+      }
+      // Do not interrupt a valid ringtone owner already ringing in another tab
+      if (callTabLock.hasRemoteRingtoneOwner(callId)) {
+        return false;
+      }
+      const acquired = await callTabLock.claimRingtoneOwnership({
+        callId,
+        backendCallId: Number.isFinite(callIdNum) ? callIdNum : undefined,
+        preferVisible: false,
+      });
+      if (!acquired) {
+        return false;
+      }
+      // Re-verify call is still active incoming & ownership was not displaced across async await
+      const afterIncoming = incomingCallRef.current;
+      if (
+        !afterIncoming ||
+        afterIncoming.callId !== callId ||
+        isLoggingOutRef.current ||
+        !callTabLock.hasRingtoneOwnership(callId) ||
+        (Number.isFinite(callIdNum) &&
+          (terminatedCallIdsRef.current.has(callIdNum) ||
+            handledElsewhereCallIdsRef.current.has(callIdNum)))
+      ) {
+        callTabLock.releaseRingtoneOwnership(callId, 'terminal');
+        return false;
+      }
+      return true;
+    });
+
+    return () => {
+      unsubBlocked();
+      unregisterGuard();
+    };
+  }, []);
 
   useEffect(() => {
     userRef.current = user;
@@ -595,10 +766,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           next.disconnectReason === DisconnectReason.DUPLICATE_IDENTITY)
       ) {
         const reasonName = DisconnectReason[next.disconnectReason] || 'UNKNOWN';
+        const isDuplicateIdentity =
+          next.disconnectReason === DisconnectReason.DUPLICATE_IDENTITY;
         logCallDiagnostic({
           callId: currentCall.backendCallId ?? currentCall.callId,
           side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
-          event: 'Disconnect detected',
+          event: isDuplicateIdentity ? 'Duplicate identity detected' : 'Disconnect detected',
           prevState: currentCall.status,
           nextState: 'ended',
           detail: {
@@ -618,17 +791,44 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         recoveryInFlightRef.current = false;
         lastJoinSessionRef.current = null;
         callRingtoneService.stop();
+        callTabLock.clearRefreshRecoveryCandidate();
+        // Do NOT call leave/end on backend for DUPLICATE_IDENTITY so valid owner remains connected
+        void callTabLock.releaseOwnership({
+          backendCallId: currentCall.backendCallId,
+          generation: activeOwnershipGenerationRef.current,
+          reason: isDuplicateIdentity ? 'duplicate_identity' : `livekit_${reasonName}`,
+        });
+        activeOwnershipGenerationRef.current = undefined;
         activeCallRef.current = null;
         setActiveCall(null);
         void resetCallResources();
-        if (next.disconnectReason === DisconnectReason.DUPLICATE_IDENTITY) {
-          toast({
+        if (isDuplicateIdentity) {
+          showDedupedToast('duplicate-identity', {
             title: 'Call Disconnected',
-            description: 'Your account joined this call from another tab or session.',
+            description: SAFE_ERROR_MESSAGES.CALL_ACTIVE_OTHER_TAB_OR_DEVICE,
             variant: 'destructive',
           });
         }
         refreshCallHistory().catch(() => { });
+        return;
+      }
+
+      const ownsCallForRecovery = callTabLock.verifyOwnership({
+        backendCallId: currentCall.backendCallId,
+        generation: activeOwnershipGenerationRef.current,
+      });
+
+      if (
+        next.connectionState === ConnectionState.Disconnected &&
+        !ownsCallForRecovery &&
+        lastJoinSessionRef.current?.callId === currentCall.backendCallId
+      ) {
+        logCallDiagnostic({
+          callId: currentCall.backendCallId ?? currentCall.callId,
+          side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+          event: 'Recovery blocked for secondary tab',
+          detail: { source: 'livekit_snapshot' },
+        });
         return;
       }
 
@@ -643,6 +843,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           intentionalTermination: intentionalTerminationRef.current,
           lastJoinedCallId: lastJoinSessionRef.current?.callId,
           recoveryAttempts: lastJoinSessionRef.current?.recoveryAttempts ?? 0,
+          hasTabOwnership: ownsCallForRecovery,
         })
       ) {
         const sessionInfo = lastJoinSessionRef.current;
@@ -651,6 +852,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sessionInfo.recoveryAttempts += 1;
           const recoveryGen = timerManagerRef.current?.getGeneration() ?? 0;
           const sessionGen = sessionInstanceRef.current;
+          const recoveryLockGen = activeOwnershipGenerationRef.current;
           const recoveryController = new AbortController();
           attemptAbortControllerRef.current = recoveryController;
           const preservedMicEnabled = !lastJoinedMediaPrefsRef.current.isMuted;
@@ -698,7 +900,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 intentionalTerminationRef.current ||
                 sessionInstanceRef.current !== sessionGen ||
                 activeCallRef.current?.backendCallId !== sessionInfo.callId ||
-                timerManagerRef.current?.getGeneration() !== recoveryGen
+                timerManagerRef.current?.getGeneration() !== recoveryGen ||
+                !callTabLock.verifyOwnership({
+                  backendCallId: sessionInfo.callId,
+                  generation: activeOwnershipGenerationRef.current,
+                })
               ) {
                 return;
               }
@@ -743,14 +949,31 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 return;
               }
               if (isTerminatedCallError(err)) {
+                if (
+                  sessionInstanceRef.current !== sessionGen ||
+                  activeCallRef.current?.backendCallId !== sessionInfo.callId
+                ) {
+                  return;
+                }
+                terminatedCallIdsRef.current.add(sessionInfo.callId);
                 acceptedCallIdsRef.current.delete(sessionInfo.callId);
                 sessionInstanceRef.current += 1;
+                intentionalTerminationRef.current = true;
                 lastJoinSessionRef.current = null;
+                callTabLock.clearRefreshRecoveryCandidate();
+                void callTabLock.releaseOwnership({
+                  backendCallId: sessionInfo.callId,
+                  generation: recoveryLockGen,
+                  reason: 'livekit_recovery_terminated',
+                });
+                if (activeOwnershipGenerationRef.current === recoveryLockGen) {
+                  activeOwnershipGenerationRef.current = undefined;
+                }
                 activeCallRef.current = null;
                 setActiveCall(null);
                 void resetCallResources();
                 refreshCallHistory().catch(() => { });
-                toast({
+                showDedupedToast(`ended-${sessionInfo.callId}`, {
                   title: 'Call Ended',
                   description: SAFE_ERROR_MESSAGES.CALL_ALREADY_ENDED,
                 });
@@ -779,17 +1002,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   nextState: 'error',
                   detail: { outcome: 'failed', reason: sanitizeErrorForDiagnostic(err) },
                 });
+                const prevCall = activeCallRef.current;
+                const willRemainEligibleForRetry = Boolean(prevCall?.isAccepted);
+                if (!willRemainEligibleForRetry) {
+                  void callTabLock.releaseOwnership({
+                    backendCallId: sessionInfo.callId,
+                    generation: recoveryLockGen,
+                    reason: 'recovery_abandoned',
+                  });
+                  if (activeOwnershipGenerationRef.current === recoveryLockGen) {
+                    activeOwnershipGenerationRef.current = undefined;
+                  }
+                }
                 setActiveCall((prev) =>
                   prev && prev.backendCallId === sessionInfo.callId
-                    ? {
-                      ...prev,
-                      status: 'error',
-                      isAccepted: true,
-                      errorMessage: safeRecoveryMsg,
-                      statusMessage: safeRecoveryMsg,
-                      isRoomConnected: false,
-                      isTransportConnected: false,
-                    }
+                    ? buildRecoveryStopErrorSession(prev, safeRecoveryMsg)
                     : prev,
                 );
               }
@@ -813,6 +1040,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (next.isRoomConnected && lastJoinSessionRef.current?.callId === currentCall.backendCallId) {
         lastJoinSessionRef.current.recoveryAttempts = 0;
+        callTabLock.updateOwnershipCall({
+          backendCallId: currentCall.backendCallId,
+          state: next.hasRemoteParticipants ? 'connected' : 'connecting',
+          generation: activeOwnershipGenerationRef.current,
+        });
       }
 
       if (next.isRoomConnected) {
@@ -973,6 +1205,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             prevState: prev.status,
             nextState: nextStatus,
           });
+          if (callTabLock.verifyOwnership({ generation: activeOwnershipGenerationRef.current })) {
+            callTabLock.updateOwnershipCall({
+              backendCallId: prev.backendCallId,
+              state: 'connected',
+              generation: activeOwnershipGenerationRef.current,
+            });
+            callTabLock.postCrossTabMessage('CALL_CONNECTED', {
+              callId: prev.callId,
+              backendCallId: prev.backendCallId,
+            });
+          }
         }
 
         const updatedSession: CallSession = {
@@ -1006,7 +1249,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubSnapshot();
       unsubScreenEnded();
     };
-  }, [refreshCallHistory, resetCallResources, resetTimer, resolveMissingParticipantNames, toast]);
+  }, [refreshCallHistory, resetCallResources, resetTimer, resolveMissingParticipantNames, showDedupedToast, toast]);
 
   // Subscribe to signaling transport status once on mount
   useEffect(() => {
@@ -1035,14 +1278,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       historyScopeKeyRef.current = '';
       activeEffectiveScopeRef.current = '';
       activeCompanyIdentityRef.current = '';
+      activeOwnershipGenerationRef.current = undefined;
       historyAbortRef.current?.abort();
       historyAbortRef.current = null;
       acceptedCallIdsRef.current.clear();
       busyDeclineIdsRef.current.clear();
       terminatedCallIdsRef.current.clear();
+      handledElsewhereCallIdsRef.current.clear();
+      ringtoneAutoplayRejectedCallsRef.current.clear();
       resolvedEmployeesRef.current.clear();
       lastJoinSessionRef.current = null;
       callRingtoneService.clearSuppressedHistory();
+      callTabLock.clearRefreshRecoveryCandidate();
+      void callTabLock.cleanup();
       resetCallResources().catch(() => { });
       setActiveCall((prev) => (prev === null ? prev : null));
       setIncomingCall((prev) => (prev === null ? prev : null));
@@ -1058,6 +1306,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const syncInitialScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
     activeEffectiveScopeRef.current = syncInitialScope.scopeKey;
     activeCompanyIdentityRef.current = `${syncInitialScope.companySlug}:${syncInitialScope.companyId || 'c-none'}`;
+    callTabLock.initialize({
+      userId: currentAuthUserId,
+      companySlug: syncInitialScope.companySlug,
+      companyId: syncInitialScope.companyId,
+      branchId: syncInitialScope.branchId,
+    });
 
     const connectSignalingWithLatestSession = () => {
       const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
@@ -1078,8 +1332,37 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return true;
     };
 
+    const refreshCandidateOnBoot = callTabLock.consumeRefreshRecoveryCandidate();
     if (connectSignalingWithLatestSession()) {
-      refreshCallHistory().catch(() => { });
+      void fetchAndSyncCallHistory().then((historyEntries) => {
+        if (!refreshCandidateOnBoot || isLoggingOutRef.current || activeCallRef.current) {
+          return;
+        }
+        const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+        const restoredSession = buildRestoredRefreshSession({
+          candidate: refreshCandidateOnBoot,
+          historyEntries,
+          remoteOwner: callTabLock.getKnownRemoteOwner(),
+          userId: currentAuthUserId,
+          userName: userRef.current?.name,
+          userAvatar: userRef.current?.profilePhoto,
+          companySlug: latestScope.companySlug,
+          companyId: latestScope.companyId,
+          branchId: latestScope.branchId,
+        });
+        if (!restoredSession) {
+          logCallDiagnostic({
+            callId: refreshCandidateOnBoot.backendCallId,
+            side: 'system',
+            event: 'Stale ownership reconciliation',
+            detail: { source: 'refresh_boot', reason: 'ineligible_or_terminal_or_remote_owned' },
+          });
+          return;
+        }
+        acceptedCallIdsRef.current.add(refreshCandidateOnBoot.backendCallId);
+        activeCallRef.current = restoredSession;
+        setActiveCall(restoredSession);
+      }).catch(() => { });
     }
 
     const resetScopedCallData = (clearActiveForCrossCompany: boolean) => {
@@ -1092,12 +1375,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (clearActiveForCrossCompany) {
         const prevActive = activeCallRef.current;
         const prevIncoming = incomingCallRef.current;
+        const ownsPrevCall = prevActive
+          ? callTabLock.verifyOwnership({
+              backendCallId: prevActive.backendCallId,
+              generation: activeOwnershipGenerationRef.current,
+            })
+          : false;
         sessionInstanceRef.current += 1;
         attemptAbortControllerRef.current?.abort();
         attemptAbortControllerRef.current = null;
         intentionalTerminationRef.current = true;
+        callTabLock.clearRefreshRecoveryCandidate();
         if (prevIncoming) {
           callRingtoneService.stop(prevIncoming.callId, true);
+          callTabLock.releaseRingtoneOwnership(prevIncoming.callId, 'company_changed');
           incomingCallRef.current = null;
           setIncomingCall(null);
         }
@@ -1106,7 +1397,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           activeCallRef.current = null;
           setActiveCall(null);
           resetCallResources().catch(() => { });
-          if (Number.isFinite(prevId) && prevId > 0) {
+          if (ownsPrevCall && Number.isFinite(prevId) && prevId > 0) {
             if (prevActive.callMode === 'group') {
               callApiService.leaveCall(prevId).catch(() => { });
             } else if (prevActive.status !== 'error') {
@@ -1114,6 +1405,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
         }
+        activeOwnershipGenerationRef.current = undefined;
       }
     };
 
@@ -1144,6 +1436,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resetScopedCallData(companyChanged);
         activeEffectiveScopeRef.current = nextScope.scopeKey;
         activeCompanyIdentityRef.current = nextCompanyIdentity;
+        callTabLock.initialize({
+          userId: currentAuthUserId,
+          companySlug: nextScope.companySlug,
+          companyId: nextScope.companyId,
+          branchId: nextScope.branchId,
+        });
       }
 
       const rawToken = localStorage.getItem('token');
@@ -1217,10 +1515,27 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setIncomingCall(null);
             }
             if (clearActiveRinging) {
+              const staleActive = activeCallRef.current;
+              const staleBackendId = staleActive?.backendCallId;
+              const staleLockGen = activeOwnershipGenerationRef.current;
               intentionalTerminationRef.current = true;
               sessionInstanceRef.current += 1;
-              resetCallResources().catch(() => { });
+              if (staleBackendId) {
+                terminatedCallIdsRef.current.add(staleBackendId);
+                acceptedCallIdsRef.current.delete(staleBackendId);
+              }
+              callTabLock.clearRefreshRecoveryCandidate();
+              void callTabLock.releaseOwnership({
+                backendCallId: staleBackendId,
+                generation: staleLockGen,
+                reason: 'history_reconcile_terminated',
+              });
+              if (activeOwnershipGenerationRef.current === staleLockGen) {
+                activeOwnershipGenerationRef.current = undefined;
+              }
+              activeCallRef.current = null;
               setActiveCall(null);
+              resetCallResources().catch(() => { });
             }
           } catch {
             // Transient history reconciliation error leaves call state untouched
@@ -1251,6 +1566,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         const sessionInfo = lastJoinSessionRef.current;
+        const ownsForResume = callTabLock.verifyOwnership({
+          backendCallId: currentCall.backendCallId,
+          generation: activeOwnershipGenerationRef.current,
+        });
+        if (!ownsForResume) {
+          logCallDiagnostic({
+            callId: currentCall.backendCallId ?? currentCall.callId,
+            side: 'system',
+            event: 'Recovery blocked for secondary tab',
+            detail: { trigger },
+          });
+          return;
+        }
         if (
           !canAttemptCallRecovery({
             call: currentCall,
@@ -1261,6 +1589,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             intentionalTermination: intentionalTerminationRef.current,
             lastJoinedCallId: sessionInfo?.callId,
             recoveryAttempts: sessionInfo?.recoveryAttempts ?? 0,
+            hasTabOwnership: ownsForResume,
           }) ||
           !sessionInfo
         ) {
@@ -1281,6 +1610,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionInfo.recoveryAttempts += 1;
         const recoveryGen = timerManagerRef.current?.getGeneration() ?? 0;
         const sessionGen = sessionInstanceRef.current;
+        const resumeLockGen = activeOwnershipGenerationRef.current;
         const recoveryController = new AbortController();
         attemptAbortControllerRef.current = recoveryController;
         const preservedMicEnabled = !lastJoinedMediaPrefsRef.current.isMuted;
@@ -1307,7 +1637,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             intentionalTerminationRef.current ||
             sessionInstanceRef.current !== sessionGen ||
             activeCallRef.current?.backendCallId !== sessionInfo.callId ||
-            timerManagerRef.current?.getGeneration() !== recoveryGen
+            timerManagerRef.current?.getGeneration() !== recoveryGen ||
+            !callTabLock.verifyOwnership({
+              backendCallId: sessionInfo.callId,
+              generation: activeOwnershipGenerationRef.current,
+            })
           ) {
             return;
           }
@@ -1352,20 +1686,63 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
           if (isTerminatedCallError(err)) {
+            if (
+              sessionInstanceRef.current !== sessionGen ||
+              activeCallRef.current?.backendCallId !== sessionInfo.callId
+            ) {
+              return;
+            }
             terminatedCallIdsRef.current.add(sessionInfo.callId);
             acceptedCallIdsRef.current.delete(sessionInfo.callId);
             sessionInstanceRef.current += 1;
+            intentionalTerminationRef.current = true;
             lastJoinSessionRef.current = null;
+            callTabLock.clearRefreshRecoveryCandidate();
+            void callTabLock.releaseOwnership({
+              backendCallId: sessionInfo.callId,
+              generation: resumeLockGen,
+              reason: 'recovery_terminated',
+            });
+            if (activeOwnershipGenerationRef.current === resumeLockGen) {
+              activeOwnershipGenerationRef.current = undefined;
+            }
             activeCallRef.current = null;
             setActiveCall(null);
             resetCallResources().catch(() => { });
             refreshCallHistory().catch(() => { });
-            toast({
+            showDedupedToast(`ended-${sessionInfo.callId}`, {
               title: 'Call Ended',
               description: SAFE_ERROR_MESSAGES.CALL_ALREADY_ENDED,
             });
-          } else if (shouldStopCallRecovery(err)) {
-            sessionInfo.recoveryAttempts = 2;
+          } else {
+            const exhausted = shouldStopCallRecovery(err) || sessionInfo.recoveryAttempts >= 2;
+            if (shouldStopCallRecovery(err)) {
+              sessionInfo.recoveryAttempts = 2;
+            }
+            if (
+              exhausted &&
+              activeCallRef.current?.backendCallId === sessionInfo.callId &&
+              timerManagerRef.current?.getGeneration() === recoveryGen &&
+              sessionInstanceRef.current === sessionGen
+            ) {
+              const safeRecoveryMsg = mapCallErrorMessage(err, 'join');
+              const prevCall = activeCallRef.current;
+              if (!prevCall?.isAccepted) {
+                void callTabLock.releaseOwnership({
+                  backendCallId: sessionInfo.callId,
+                  generation: resumeLockGen,
+                  reason: 'resume_recovery_abandoned',
+                });
+                if (activeOwnershipGenerationRef.current === resumeLockGen) {
+                  activeOwnershipGenerationRef.current = undefined;
+                }
+              }
+              setActiveCall((prev) =>
+                prev && prev.backendCallId === sessionInfo.callId
+                  ? buildRecoveryStopErrorSession(prev, safeRecoveryMsg)
+                  : prev,
+              );
+            }
           }
         } finally {
           if (attemptAbortControllerRef.current === recoveryController) {
@@ -1381,7 +1758,81 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return task;
     };
 
+    const performLocalCrossTabLogoutCleanup = (trigger: string) => {
+      if (isLoggingOutRef.current) return;
+      isLoggingOutRef.current = true;
+      intentionalTerminationRef.current = true;
+      sessionInstanceRef.current += 1;
+      attemptAbortControllerRef.current?.abort();
+      attemptAbortControllerRef.current = null;
+      historyAbortRef.current?.abort();
+
+      const pendingIncoming = incomingCallRef.current;
+      const pendingActive = activeCallRef.current;
+      const ownsActive = pendingActive
+        ? callTabLock.verifyOwnership({
+            backendCallId: pendingActive.backendCallId,
+            generation: activeOwnershipGenerationRef.current,
+          })
+        : false;
+
+      logCallDiagnostic({
+        callId: pendingActive?.backendCallId ?? pendingIncoming?.backendCallId,
+        side: 'system',
+        event: 'Logout coordination',
+        detail: { trigger, ownsActive },
+      });
+
+      callTabLock.clearRefreshRecoveryCandidate();
+      if (pendingIncoming) {
+        callRingtoneService.stop(pendingIncoming.callId, true);
+        callTabLock.releaseRingtoneOwnership(pendingIncoming.callId, 'terminal');
+      }
+      incomingCallRef.current = null;
+      activeCallRef.current = null;
+      setIncomingCall(null);
+      setActiveCall(null);
+      resetCallResources().catch(() => { });
+
+      const activeIdNum = pendingActive
+        ? pendingActive.backendCallId ?? Number(pendingActive.callId)
+        : undefined;
+      const rawToken = localStorage.getItem('token');
+      if (
+        ownsActive &&
+        activeIdNum &&
+        Number.isFinite(activeIdNum) &&
+        activeIdNum > 0 &&
+        rawToken &&
+        isTokenValid(rawToken)
+      ) {
+        if (pendingActive?.callMode === 'group') {
+          callApiService.leaveCall(activeIdNum).catch(() => { });
+        } else if (pendingActive?.status === 'error' && pendingActive.isAccepted) {
+          callApiService.leaveCall(activeIdNum).catch(() => { });
+        } else if (pendingActive && pendingActive.status !== 'error') {
+          callApiService.endCall(activeIdNum).catch(() => { });
+        }
+      }
+
+      void callTabLock.releaseOwnership({
+        generation: activeOwnershipGenerationRef.current,
+        reason: trigger,
+      });
+      activeOwnershipGenerationRef.current = undefined;
+      callSignalingService.disconnect();
+    };
+
     const handleStorageChange = (event: StorageEvent) => {
+      if (
+        event.key === 'token' &&
+        !event.newValue &&
+        !localStorage.getItem('token') &&
+        !localStorage.getItem('user')
+      ) {
+        performLocalCrossTabLogoutCleanup('storage_token_removed');
+        return;
+      }
       if (
         event.key === 'token' ||
         event.key === 'company_slug' ||
@@ -1416,8 +1867,37 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void reconcileAfterResume('pageshow');
       }
     };
-    const handlePageHide = () => {
-      // Passive on tab switch / BFCache hide: never terminate calls automatically on hide
+    const handlePageHide = (event: PageTransitionEvent) => {
+      // Passive on BFCache / tab switch: NEVER release active ownership or end call on hide/BFCache.
+      // Release local ringtone/document lock only on real unload so refresh doesn't leak a lock.
+      if (!event.persisted) {
+        const currentIncoming = incomingCallRef.current;
+        if (currentIncoming) {
+          callRingtoneService.stop(currentIncoming.callId);
+          callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'tab_closed');
+        }
+        if (activeOwnershipGenerationRef.current !== undefined) {
+          void callTabLock.releaseOwnership({
+            generation: activeOwnershipGenerationRef.current,
+            reason: 'page_unload',
+          });
+          activeOwnershipGenerationRef.current = undefined;
+        }
+      }
+    };
+    const handleBeforeUnload = () => {
+      const currentIncoming = incomingCallRef.current;
+      if (currentIncoming) {
+        callRingtoneService.stop(currentIncoming.callId);
+        callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'tab_closed');
+      }
+      if (activeOwnershipGenerationRef.current !== undefined) {
+        void callTabLock.releaseOwnership({
+          generation: activeOwnershipGenerationRef.current,
+          reason: 'beforeunload',
+        });
+        activeOwnershipGenerationRef.current = undefined;
+      }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState !== 'visible') {
@@ -1432,6 +1912,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('online', handleOnline);
     window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handleBeforeUnload);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const scheduleAutoCloseForCall = (callIdNum: number) => {
@@ -1440,6 +1921,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         getCurrentCall: () => activeCallRef.current,
         onClose: (closingId) => {
           acceptedCallIdsRef.current.delete(closingId);
+          callTabLock.clearRefreshRecoveryCandidate();
+          void callTabLock.releaseOwnership({
+            backendCallId: closingId,
+            generation: activeOwnershipGenerationRef.current,
+            reason: 'terminal_autoclose',
+          });
+          activeOwnershipGenerationRef.current = undefined;
           resetCallResources().catch(() => { });
           activeCallRef.current = null;
           setActiveCall(null);
@@ -1447,6 +1935,92 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         },
       });
     };
+
+    const unsubCrossTab = callTabLock.subscribeMessages((msg) => {
+      if (msg.type === 'LOGOUT_STARTED') {
+        performLocalCrossTabLogoutCleanup('cross_tab_logout');
+        return;
+      }
+
+      if (
+        msg.type === 'CALL_ACCEPTED' ||
+        msg.type === 'OWNER_ACQUIRED' ||
+        msg.type === 'OWNER_RESPONSE'
+      ) {
+        const currentIncoming = incomingCallRef.current;
+        if (msg.backendCallId !== undefined) {
+          handledElsewhereCallIdsRef.current.add(msg.backendCallId);
+        }
+        const matchesIncoming = Boolean(
+          currentIncoming &&
+            ((msg.backendCallId !== undefined && currentIncoming.backendCallId === msg.backendCallId) ||
+              (msg.callId && currentIncoming.callId === msg.callId)),
+        );
+        const liveRemoteOwner = callTabLock.getKnownRemoteOwner();
+        const isConfirmedActivePeerOwner = Boolean(
+          liveRemoteOwner &&
+            liveRemoteOwner.ownerDocId === msg.senderDocId &&
+            liveRemoteOwner.generation === msg.generation,
+        );
+
+        if (currentIncoming && matchesIncoming) {
+          callRingtoneService.stop(currentIncoming.callId, true);
+          callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'terminal');
+          incomingCallRef.current = null;
+          setIncomingCall(null);
+          showDedupedToast(`answered-other-${msg.backendCallId ?? msg.callId ?? 'call'}`, {
+            title: 'Incoming Call',
+            description: SAFE_ERROR_MESSAGES.CALL_ANSWERED_IN_OTHER_TAB,
+          });
+        } else if (
+          currentIncoming &&
+          !activeCallRef.current &&
+          (msg.type === 'OWNER_ACQUIRED' || msg.type === 'OWNER_RESPONSE') &&
+          isConfirmedActivePeerOwner
+        ) {
+          // Tab 2 had a different incoming call before OWNER_RESPONSE/OWNER_ACQUIRED confirmed Tab 1
+          // already owns an active call: dismiss secondary incoming UI silently without rejecting
+          callRingtoneService.stop(currentIncoming.callId);
+          callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'remote_active_call');
+          incomingCallRef.current = null;
+          setIncomingCall(null);
+        }
+        return;
+      }
+
+      if (msg.type === 'CALL_REJECTED' || msg.type === 'CALL_ENDED') {
+        if (msg.backendCallId !== undefined) {
+          terminatedCallIdsRef.current.add(msg.backendCallId);
+          handledElsewhereCallIdsRef.current.add(msg.backendCallId);
+        }
+        const currentIncoming = incomingCallRef.current;
+        if (
+          currentIncoming &&
+          ((msg.backendCallId !== undefined && currentIncoming.backendCallId === msg.backendCallId) ||
+            (msg.callId && currentIncoming.callId === msg.callId))
+        ) {
+          callRingtoneService.stop(currentIncoming.callId, true);
+          callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'terminal');
+          incomingCallRef.current = null;
+          setIncomingCall(null);
+        }
+        return;
+      }
+
+      if (
+        msg.type === 'RINGTONE_STOPPED' &&
+        (msg.reason === 'tab_closed' || msg.reason === 'autoplay_blocked')
+      ) {
+        const currentIncoming = incomingCallRef.current;
+        if (
+          currentIncoming &&
+          (!msg.callId || currentIncoming.callId === msg.callId) &&
+          !(msg.reason === 'autoplay_blocked' && ringtoneAutoplayRejectedCallsRef.current.has(currentIncoming.callId))
+        ) {
+          void coordinateIncomingRingtoneStart(currentIncoming);
+        }
+      }
+    });
 
     const unsubReconnect = callSignalingService.subscribeReconnect((meta) => {
       if (
@@ -1484,37 +2058,33 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           String(payload.initiatedBy);
         const normalizedCurrentUser =
           extractNumericUserIdFromIdentity(currentUserId) || currentUserId;
-        const incomingStatus = (payload.status || '').toLowerCase();
+        const remoteOwner = callTabLock.getKnownRemoteOwner();
+        const disposition = evaluateIncomingCallDisposition({
+          payloadCallId: payload.callId,
+          initiatedBy: normalizedInitiator,
+          currentUserId: normalizedCurrentUser,
+          incomingStatus: payload.status,
+          isTokenValid: isTokenValid(localStorage.getItem('token')),
+          isTerminated: terminatedCallIdsRef.current.has(payload.callId),
+          isHandledElsewhere: handledElsewhereCallIdsRef.current.has(payload.callId),
+          hasRemoteOwnerForThisCall: callTabLock.hasRemoteOwnerForCall(payload.callId),
+          remoteActiveOwnerCallId: remoteOwner?.backendCallId,
+          hasAnyRemoteActiveOwner: Boolean(remoteOwner),
+          localActiveCall: activeCallRef.current,
+          localIncomingCall: incomingCallRef.current,
+        });
 
-        if (
-          normalizedInitiator === normalizedCurrentUser ||
-          !isTokenValid(localStorage.getItem('token')) ||
-          ['ended', 'missed', 'rejected', 'cancelled', 'canceled'].includes(incomingStatus) ||
-          terminatedCallIdsRef.current.has(payload.callId)
-        ) {
+        if (disposition.kind === 'ignore') {
           logCallDiagnostic({
             callId: payload.callId,
             side: 'receiver',
             event: 'Duplicate event ignored',
-            detail: { reason: 'self_or_terminal_or_unauthorized_incoming' },
+            detail: { reason: disposition.reason },
           });
           return;
         }
 
         const callIdStr = String(payload.callId);
-        if (
-          incomingCallRef.current?.backendCallId === payload.callId ||
-          activeCallRef.current?.backendCallId === payload.callId
-        ) {
-          logCallDiagnostic({
-            callId: payload.callId,
-            side: 'receiver',
-            event: 'Duplicate event ignored',
-            detail: { reason: 'already_present_incoming_or_active' },
-          });
-          return;
-        }
-
         const matchedChat = chatsRef.current.find(
           (c) => String(c.id) === String(payload.chatId),
         );
@@ -1532,17 +2102,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const callerName = callerResolution.name;
         const callerAvatar = callerResolution.avatar;
 
-        // If already on another live active/incoming call, keep it intact & let user decline new invite;
-        // ignore stale terminal/error cards so they never block new incoming calls.
-        const liveActiveCall =
-          activeCallRef.current &&
-            !['error', 'ended', 'rejected', 'missed'].includes(activeCallRef.current.status)
-            ? activeCallRef.current
-            : null;
-        if (liveActiveCall || incomingCallRef.current) {
-          if (!busyDeclineIdsRef.current.has(payload.callId)) {
+        if (disposition.kind === 'busy') {
+          if (disposition.isDesignatedHandler && !busyDeclineIdsRef.current.has(payload.callId)) {
             busyDeclineIdsRef.current.add(payload.callId);
-            toast({
+            showDedupedToast(`busy-incoming-${payload.callId}`, {
               title: `Incoming ${payload.callType === 'video' ? 'Video' : 'Audio'} Call`,
               description: `${callerName} is calling while you are on another call.`,
               action: (
@@ -1557,11 +2120,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 </button>
               ),
             });
+          } else {
+            logCallDiagnostic({
+              callId: payload.callId,
+              side: 'receiver',
+              event: 'Duplicate event suppressed',
+              detail: { reason: 'remote_tab_active_call_busy' },
+            });
           }
           return;
         }
 
-        if (activeCallRef.current && !liveActiveCall) {
+        if (
+          activeCallRef.current &&
+          ['error', 'ended', 'rejected', 'missed'].includes(activeCallRef.current.status)
+        ) {
           setActiveCall(null);
         }
 
@@ -1626,7 +2199,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         setIncomingCall(incoming);
-        callRingtoneService.start(incoming.callId);
 
         const unresolvedIds = participants
           .filter((p) => !p.isLocal && isPlaceholderDisplayName(p.name, p.userId))
@@ -1643,14 +2215,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload.chatId,
           callerIdStr,
         );
-        showNativeDesktopNotification({
-          title: `Incoming ${payload.callType === 'video' ? 'Video' : 'Audio'} Call`,
-          body: `${callerName} is calling${callMode === 'group' ? ' (Group Call)' : ''}...`,
-          tag: `staffly-call-${callIdStr}`,
-          url,
-          state,
-          type: 'chat',
-        });
+        if (callTabLock.claimDesktopNotificationForCall(callIdStr)) {
+          showNativeDesktopNotification({
+            title: `Incoming ${payload.callType === 'video' ? 'Video' : 'Audio'} Call`,
+            body: `${callerName} is calling${callMode === 'group' ? ' (Group Call)' : ''}...`,
+            tag: `staffly-call-${callIdStr}`,
+            url,
+            state,
+            type: 'chat',
+          });
+        }
         return;
       }
 
@@ -1687,6 +2261,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         if (result.dismissIncoming) {
           callRingtoneService.stop(String(payload.callId), true);
+          callTabLock.releaseRingtoneOwnership(String(payload.callId), 'terminal');
           terminatedCallIdsRef.current.add(payload.callId);
           setIncomingCall(null);
           refreshCallHistory().catch(() => { });
@@ -1695,6 +2270,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (result.scheduleAutoClose) {
             terminatedCallIdsRef.current.add(payload.callId);
             timerManagerRef.current?.clearSetupTimers();
+            void callTabLock.releaseOwnership({
+              backendCallId: payload.callId,
+              generation: activeOwnershipGenerationRef.current,
+              reason: 'call_rejected',
+            });
+            activeOwnershipGenerationRef.current = undefined;
           }
           logCallDiagnostic({
             callId: payload.callId,
@@ -1728,6 +2309,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         if (result.dismissIncoming) {
           callRingtoneService.stop(String(payload.callId), true);
+          callTabLock.releaseRingtoneOwnership(String(payload.callId), 'terminal');
           terminatedCallIdsRef.current.add(payload.callId);
           setIncomingCall(null);
           refreshCallHistory().catch(() => { });
@@ -1736,6 +2318,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (result.scheduleAutoClose) {
             terminatedCallIdsRef.current.add(payload.callId);
             timerManagerRef.current?.clearSetupTimers();
+            void callTabLock.releaseOwnership({
+              backendCallId: payload.callId,
+              generation: activeOwnershipGenerationRef.current,
+              reason: 'call_missed',
+            });
+            activeOwnershipGenerationRef.current = undefined;
           }
           logCallDiagnostic({
             callId: payload.callId,
@@ -1759,8 +2347,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (payload.event === 'call:ended') {
         terminatedCallIdsRef.current.add(payload.callId);
+        callTabLock.postCrossTabMessage('CALL_ENDED', {
+          callId: String(payload.callId),
+          backendCallId: payload.callId,
+          reason: 'socket_call_ended',
+        });
         if (incomingCallRef.current?.backendCallId === payload.callId) {
           callRingtoneService.stop(String(payload.callId), true);
+          callTabLock.releaseRingtoneOwnership(String(payload.callId), 'terminal');
           setIncomingCall(null);
           acceptedCallIdsRef.current.delete(payload.callId);
           refreshCallHistory().catch(() => { });
@@ -1783,6 +2377,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           attemptAbortControllerRef.current?.abort();
           attemptAbortControllerRef.current = null;
           acceptedCallIdsRef.current.delete(payload.callId);
+          callTabLock.clearRefreshRecoveryCandidate();
+          void callTabLock.releaseOwnership({
+            backendCallId: payload.callId,
+            generation: activeOwnershipGenerationRef.current,
+            reason: 'socket_call_ended',
+          });
+          activeOwnershipGenerationRef.current = undefined;
           activeCallRef.current = null;
           setActiveCall(null);
           resetCallResources().catch(() => { });
@@ -1799,16 +2400,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      unsubCrossTab();
       unsubReconnect();
       unsubEvents();
       callSignalingService.disconnect();
     };
   }, [
+    coordinateIncomingRingtoneStart,
     currentAuthUserId,
     fetchAndSyncCallHistory,
     refreshCallHistory,
     resetCallResources,
     resolveMissingParticipantNames,
+    showDedupedToast,
     toast,
   ]);
 
@@ -1853,7 +2458,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Acquire synchronous flight lock & advance generation BEFORE awaiting cleanup
+      // Acquire synchronous flight lock & advance generation BEFORE acquiring cross-tab ownership
       startCallInFlightRef.current = true;
       intentionalTerminationRef.current = false;
       const sessionGen = ++sessionInstanceRef.current;
@@ -1867,11 +2472,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       let startedCallId: number | undefined;
+      let acquiredLockGen: number | undefined;
       const pendingCallId = `pending-${Date.now()}`;
 
       try {
         if (existingActive && !hasBlockingActiveCall) {
           await resetCallResources();
+          await callTabLock.releaseOwnership({
+            backendCallId: existingActive.backendCallId,
+            generation: activeOwnershipGenerationRef.current,
+            reason: 'replaced_by_new_start',
+          });
+          activeOwnershipGenerationRef.current = undefined;
           if (
             sessionInstanceRef.current !== sessionGen ||
             attemptController.signal.aborted ||
@@ -1881,6 +2493,26 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
           setActiveCall(null);
         }
+
+        const lockResult = await callTabLock.acquireOwnership({
+          callId: pendingCallId,
+          state: 'starting',
+          reason: 'outgoing_start',
+        });
+        if (!lockResult.acquired || !lockResult.ownership) {
+          showDedupedToast('other-tab-active-call', {
+            title: 'Call Already Active',
+            description: SAFE_ERROR_MESSAGES.CALL_ACTIVE_IN_OTHER_TAB,
+            variant: 'destructive',
+          });
+          return;
+        }
+        acquiredLockGen = lockResult.ownership.generation;
+        activeOwnershipGenerationRef.current = acquiredLockGen;
+        callTabLock.postCrossTabMessage('CALL_STARTING', {
+          callId: pendingCallId,
+          generation: acquiredLockGen,
+        });
 
         const unresolvedPeerIds = participants
           .filter((p) => !p.isLocal && isPlaceholderDisplayName(p.name, p.userId))
@@ -1941,16 +2573,36 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
         startedCallId = tokenResp.call_id;
 
-        // If user cancelled, left, or logged out while POST /calls/start was in flight, clean up orphaned backend call
+        // If user cancelled, left, logged out, or lost ownership while POST /calls/start was in flight, clean up
         if (
           sessionInstanceRef.current !== sessionGen ||
           attemptController.signal.aborted ||
           isLoggingOutRef.current ||
-          intentionalTerminationRef.current
+          intentionalTerminationRef.current ||
+          !callTabLock.verifyOwnership({ generation: acquiredLockGen })
         ) {
           callApiService.endCall(tokenResp.call_id).catch(() => { });
+          await callTabLock.releaseOwnership({
+            generation: acquiredLockGen,
+            reason: 'aborted_or_lost_during_start',
+          });
+          if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+            activeOwnershipGenerationRef.current = undefined;
+          }
           return;
         }
+
+        callTabLock.updateOwnershipCall({
+          callId: String(tokenResp.call_id),
+          backendCallId: tokenResp.call_id,
+          state: 'connecting',
+          generation: acquiredLockGen,
+        });
+        callTabLock.postCrossTabMessage('CALL_RINGING', {
+          callId: String(tokenResp.call_id),
+          backendCallId: tokenResp.call_id,
+          generation: acquiredLockGen,
+        });
 
         markCallCorrelationTimestamp(`call:${tokenResp.call_id}`, 'initiated');
 
@@ -1981,10 +2633,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sessionInstanceRef.current !== sessionGen ||
           attemptController.signal.aborted ||
           isLoggingOutRef.current ||
-          intentionalTerminationRef.current
+          intentionalTerminationRef.current ||
+          !callTabLock.verifyOwnership({ backendCallId: tokenResp.call_id, generation: acquiredLockGen })
         ) {
           await livekitService.disconnect().catch(() => { });
           callApiService.endCall(tokenResp.call_id).catch(() => { });
+          await callTabLock.releaseOwnership({
+            backendCallId: tokenResp.call_id,
+            generation: acquiredLockGen,
+            reason: 'aborted_or_lost_during_connect',
+          });
+          if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+            activeOwnershipGenerationRef.current = undefined;
+          }
           return;
         }
 
@@ -2060,6 +2721,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setActiveCall(missedState);
               if (timedOutCall.backendCallId) {
                 callApiService.markMissed(timedOutCall.backendCallId).catch(() => { });
+                void callTabLock.releaseOwnership({
+                  backendCallId: timedOutCall.backendCallId,
+                  generation: acquiredLockGen,
+                  reason: 'unanswered_ringing_timeout',
+                });
+                if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+                  activeOwnershipGenerationRef.current = undefined;
+                }
                 timerManagerRef.current?.scheduleTerminalAutoClose({
                   backendCallId: timedOutCall.backendCallId,
                   getCurrentCall: () => activeCallRef.current,
@@ -2084,6 +2753,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
       } catch (err: unknown) {
+        if (acquiredLockGen !== undefined) {
+          await callTabLock.releaseOwnership({
+            generation: acquiredLockGen,
+            reason: 'start_exception',
+          });
+          if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+            activeOwnershipGenerationRef.current = undefined;
+          }
+        }
         if (
           isAbortedRequestError(err) ||
           err instanceof StaleCallSessionError ||
@@ -2130,7 +2808,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         // Avoid duplicate toast + modal error when OutgoingCallModal renders the error inline
         if (!displayedInModal) {
-          toast({
+          showDedupedToast('start-call-failed', {
             title: 'Call Failed',
             description: msg,
             variant: 'destructive',
@@ -2150,6 +2828,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       resetCallResources,
       resolveMissingParticipantNames,
       selectedVideoDeviceId,
+      showDedupedToast,
       toast,
       user,
     ],
@@ -2162,12 +2841,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       alreadyAccepted: boolean,
       sessionGen: number,
       signal: AbortSignal,
+      expectedLockGen?: number,
     ) => {
       const isStale = () =>
         signal.aborted ||
         sessionInstanceRef.current !== sessionGen ||
         isLoggingOutRef.current ||
-        intentionalTerminationRef.current;
+        intentionalTerminationRef.current ||
+        (expectedLockGen !== undefined &&
+          !callTabLock.verifyOwnership({ backendCallId: callIdNum, generation: expectedLockGen }));
 
       markCallCorrelationTimestamp(`call:${callIdNum}`, 'accepted');
       const tokenResp = alreadyAccepted
@@ -2179,6 +2861,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             throw new StaleCallSessionError();
           }
           acceptedCallIdsRef.current.add(callIdNum);
+          callTabLock.postCrossTabMessage('CALL_ACCEPTED', {
+            callId: String(callIdNum),
+            backendCallId: callIdNum,
+            generation: expectedLockGen,
+          });
           logCallDiagnostic({
             callId: callIdNum,
             side: 'receiver',
@@ -2197,7 +2884,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })();
 
       if (isStale()) {
-        if (acceptedCallIdsRef.current.has(callIdNum)) {
+        if (acceptedCallIdsRef.current.has(callIdNum) && callTabLock.verifyOwnership({ backendCallId: callIdNum, generation: expectedLockGen })) {
           acceptedCallIdsRef.current.delete(callIdNum);
           callApiService.leaveCall(callIdNum).catch(() => { });
         }
@@ -2317,13 +3004,61 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    if (
+      handledElsewhereCallIdsRef.current.has(callIdNum) ||
+      callTabLock.hasRemoteOwnerForCall(callIdNum)
+    ) {
+      callRingtoneService.stop(incoming.callId, true);
+      callTabLock.releaseRingtoneOwnership(incoming.callId, 'terminal');
+      setIncomingCall(null);
+      showDedupedToast(`answered-other-${callIdNum}`, {
+        title: 'Incoming Call',
+        description: SAFE_ERROR_MESSAGES.CALL_ANSWERED_IN_OTHER_TAB,
+      });
+      return;
+    }
+
     acceptInFlightRef.current = true;
+    let acquiredLockGen: number | undefined;
+    try {
+      const lockResult = await callTabLock.acquireOwnership({
+        callId: incoming.callId,
+        backendCallId: callIdNum,
+        state: 'connecting',
+        reason: 'incoming_accept',
+      });
+
+      if (!lockResult.acquired || !lockResult.ownership) {
+        callRingtoneService.stop(incoming.callId, true);
+        callTabLock.releaseRingtoneOwnership(incoming.callId, 'terminal');
+        setIncomingCall(null);
+        const sameCallAnswered =
+          lockResult.remoteOwner?.backendCallId === callIdNum ||
+          handledElsewhereCallIdsRef.current.has(callIdNum);
+        showDedupedToast(`accept-blocked-${callIdNum}`, {
+          title: sameCallAnswered ? 'Incoming Call' : 'Call Already Active',
+          description: sameCallAnswered
+            ? SAFE_ERROR_MESSAGES.CALL_ANSWERED_IN_OTHER_TAB
+            : SAFE_ERROR_MESSAGES.CALL_ACTIVE_IN_OTHER_TAB,
+          variant: sameCallAnswered ? 'default' : 'destructive',
+        });
+        return;
+      }
+
+      acquiredLockGen = lockResult.ownership.generation;
+      activeOwnershipGenerationRef.current = acquiredLockGen;
+    } catch {
+      acceptInFlightRef.current = false;
+      return;
+    }
+
     intentionalTerminationRef.current = false;
     const sessionGen = ++sessionInstanceRef.current;
     attemptAbortControllerRef.current?.abort();
     const attemptController = new AbortController();
     attemptAbortControllerRef.current = attemptController;
     callRingtoneService.stop(incoming.callId, true);
+    callTabLock.releaseRingtoneOwnership(incoming.callId, 'terminal');
     setMediaErrorMessage(null);
     lastJoinedMediaPrefsRef.current = {
       isMuted: false,
@@ -2350,6 +3085,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         wasAccepted,
         sessionGen,
         attemptController.signal,
+        acquiredLockGen,
       );
     } catch (err: unknown) {
       if (
@@ -2360,6 +3096,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isLoggingOutRef.current ||
         intentionalTerminationRef.current
       ) {
+        await callTabLock.releaseOwnership({
+          backendCallId: callIdNum,
+          generation: acquiredLockGen,
+          reason: 'accept_aborted_or_stale',
+        });
+        if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+          activeOwnershipGenerationRef.current = undefined;
+        }
         return;
       }
       const acceptSucceeded = acceptedCallIdsRef.current.has(callIdNum);
@@ -2375,7 +3119,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await livekitService.disconnect().catch(() => { });
 
       if (acceptSucceeded && !isEnded) {
-        // Keep recovery UI open so the user can retry /join without repeating /accept
+        // Keep recovery UI + ownership open so user can retry /join without repeating /accept
+        callTabLock.updateOwnershipCall({
+          backendCallId: callIdNum,
+          state: 'error',
+          generation: acquiredLockGen,
+        });
         setActiveCall((prev) =>
           prev && sessionInstanceRef.current === sessionGen
             ? {
@@ -2391,12 +3140,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       } else {
         acceptedCallIdsRef.current.delete(callIdNum);
+        await callTabLock.releaseOwnership({
+          backendCallId: callIdNum,
+          generation: acquiredLockGen,
+          reason: isEnded ? 'accept_ended' : 'accept_failed',
+        });
+        if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+          activeOwnershipGenerationRef.current = undefined;
+        }
         await resetCallResources();
         if (sessionInstanceRef.current === sessionGen) {
           setActiveCall(null);
         }
         refreshCallHistory().catch(() => { });
-        toast({
+        showDedupedToast(`accept-failed-${callIdNum}`, {
           title: isEnded ? 'Call Ended' : acceptSucceeded ? 'Join Failed' : 'Cannot Accept Call',
           description: msg,
           variant: isEnded ? 'default' : 'destructive',
@@ -2408,7 +3165,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       acceptInFlightRef.current = false;
     }
-  }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, toast, user]);
+  }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, showDedupedToast, toast, user]);
 
   const retryJoinCall = useCallback(async () => {
     const currentCall = activeCallRef.current;
@@ -2421,6 +3178,31 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       Boolean(currentCall.isAccepted) || acceptedCallIdsRef.current.has(callIdNum);
 
     acceptInFlightRef.current = true;
+    let lockGen = activeOwnershipGenerationRef.current;
+    try {
+      const lockResult = await callTabLock.acquireOwnership({
+        callId: String(callIdNum),
+        backendCallId: callIdNum,
+        state: 'connecting',
+        reason: 'retry_join',
+        allowReuseForCall: true,
+      });
+      if (!lockResult.acquired || !lockResult.ownership) {
+        showDedupedToast(`retry-blocked-${callIdNum}`, {
+          title: 'Call Already Active',
+          description: SAFE_ERROR_MESSAGES.CALL_ACTIVE_IN_OTHER_TAB,
+          variant: 'destructive',
+        });
+        acceptInFlightRef.current = false;
+        return;
+      }
+      lockGen = lockResult.ownership.generation;
+      activeOwnershipGenerationRef.current = lockGen;
+    } catch {
+      acceptInFlightRef.current = false;
+      return;
+    }
+
     intentionalTerminationRef.current = false;
     const sessionGen = ++sessionInstanceRef.current;
     attemptAbortControllerRef.current?.abort();
@@ -2445,6 +3227,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         alreadyAccepted,
         sessionGen,
         attemptController.signal,
+        lockGen,
       );
     } catch (err: unknown) {
       if (
@@ -2470,24 +3253,38 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (isEnded) {
         acceptedCallIdsRef.current.delete(callIdNum);
+        callTabLock.clearRefreshRecoveryCandidate();
+        await callTabLock.releaseOwnership({
+          backendCallId: callIdNum,
+          generation: lockGen,
+          reason: 'retry_join_ended',
+        });
+        if (activeOwnershipGenerationRef.current === lockGen) {
+          activeOwnershipGenerationRef.current = undefined;
+        }
         await resetCallResources();
         if (sessionInstanceRef.current === sessionGen) {
           activeCallRef.current = null;
           setActiveCall(null);
         }
         refreshCallHistory().catch(() => { });
-        toast({
+        showDedupedToast(`ended-${callIdNum}`, {
           title: 'Call Ended',
           description: msg,
         });
       } else {
+        callTabLock.updateOwnershipCall({
+          backendCallId: callIdNum,
+          state: 'error',
+          generation: lockGen,
+        });
         setActiveCall((prev) =>
           prev && sessionInstanceRef.current === sessionGen
             ? {
               ...prev,
               status: 'error',
               errorMessage: msg,
-              statusMessage: 'Unable to connect to the media room.',
+              statusMessage: SAFE_ERROR_MESSAGES.CALL_JOIN_RETRY,
               isTransportConnected: false,
               isRoomConnected: false,
             }
@@ -2500,18 +3297,34 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       acceptInFlightRef.current = false;
     }
-  }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, toast, user]);
+  }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, showDedupedToast, user]);
 
   const rejectIncomingCall = useCallback(async () => {
     const incoming = incomingCallRef.current;
     if (!incoming || !user) return;
 
+    const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
     callRingtoneService.stop(incoming.callId, true);
+    callTabLock.releaseRingtoneOwnership(incoming.callId, 'terminal');
     setIncomingCall(null);
 
-    const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
+    if (
+      Number.isFinite(callIdNum) &&
+      callIdNum > 0 &&
+      (handledElsewhereCallIdsRef.current.has(callIdNum) ||
+        callTabLock.hasRemoteOwnerForCall(callIdNum))
+    ) {
+      // Do not send duplicate/conflicting Reject when another tab already accepted
+      return;
+    }
+
     if (Number.isFinite(callIdNum) && callIdNum > 0) {
       terminatedCallIdsRef.current.add(callIdNum);
+      callTabLock.postCrossTabMessage('CALL_REJECTED', {
+        callId: incoming.callId,
+        backendCallId: callIdNum,
+        reason: 'manual_reject',
+      });
       try {
         await callApiService.rejectCall(callIdNum);
       } catch (err: unknown) {
@@ -2525,6 +3338,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const currentCall = activeCallRef.current;
     if (!currentCall) {
       await resetCallResources();
+      await callTabLock.releaseOwnership({
+        generation: activeOwnershipGenerationRef.current,
+        reason: 'leave_no_active',
+      });
+      activeOwnershipGenerationRef.current = undefined;
       return;
     }
     if (endInFlightRef.current) return;
@@ -2535,23 +3353,32 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     attemptAbortControllerRef.current = null;
 
     const callIdNum = currentCall.backendCallId ?? Number(currentCall.callId);
+    const ownsCall = callTabLock.verifyOwnership({
+      backendCallId: currentCall.backendCallId,
+      generation: activeOwnershipGenerationRef.current,
+    });
     logCallDiagnostic({
       callId: currentCall.backendCallId ?? currentCall.callId,
       side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
       event: 'Disconnect detected',
       prevState: currentCall.status,
       nextState: 'ended',
-      detail: { terminationSource: 'manual:leaveCall' },
+      detail: { terminationSource: 'manual:leaveCall', ownsCall },
     });
     activeCallRef.current = null;
     setActiveCall(null);
+    callTabLock.clearRefreshRecoveryCandidate();
 
     try {
       await resetCallResources();
 
-      if (Number.isFinite(callIdNum) && callIdNum > 0) {
+      if (ownsCall && Number.isFinite(callIdNum) && callIdNum > 0) {
         terminatedCallIdsRef.current.add(callIdNum);
         acceptedCallIdsRef.current.delete(callIdNum);
+        callTabLock.postCrossTabMessage(
+          currentCall.callMode === 'group' ? 'CALL_LEFT' : 'CALL_ENDED',
+          { callId: currentCall.callId, backendCallId: callIdNum },
+        );
         await callApiService.leaveCall(callIdNum);
         await refreshCallHistory();
       }
@@ -2563,6 +3390,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         detail: { reason: sanitizeErrorForDiagnostic(err) },
       });
     } finally {
+      await callTabLock.releaseOwnership({
+        backendCallId: currentCall.backendCallId,
+        generation: activeOwnershipGenerationRef.current,
+        reason: 'manual_leave',
+      });
+      activeOwnershipGenerationRef.current = undefined;
       endInFlightRef.current = false;
     }
   }, [refreshCallHistory, resetCallResources]);
@@ -2571,6 +3404,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const currentCall = activeCallRef.current;
     if (!currentCall) {
       await resetCallResources();
+      await callTabLock.releaseOwnership({
+        generation: activeOwnershipGenerationRef.current,
+        reason: 'end_no_active',
+      });
+      activeOwnershipGenerationRef.current = undefined;
       return;
     }
     if (endInFlightRef.current) return;
@@ -2585,6 +3423,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const isAllowedToEnd = canEndCallForEveryone(currentCall, currentUserId);
     const shouldLeaveInsteadOfEnd =
       currentCall.callMode === 'group' && !isAllowedToEnd;
+    const ownsCall = callTabLock.verifyOwnership({
+      backendCallId: currentCall.backendCallId,
+      generation: activeOwnershipGenerationRef.current,
+    });
 
     logCallDiagnostic({
       callId: currentCall.backendCallId ?? currentCall.callId,
@@ -2596,16 +3438,23 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         terminationSource: shouldLeaveInsteadOfEnd
           ? 'manual:leaveCall_nonCreatorGuard'
           : 'manual:endCall',
+        ownsCall,
       },
     });
     activeCallRef.current = null;
     setActiveCall(null);
+    callTabLock.clearRefreshRecoveryCandidate();
 
     try {
       await resetCallResources();
 
-      if (Number.isFinite(callIdNum) && callIdNum > 0) {
+      if (ownsCall && Number.isFinite(callIdNum) && callIdNum > 0) {
         acceptedCallIdsRef.current.delete(callIdNum);
+        terminatedCallIdsRef.current.add(callIdNum);
+        callTabLock.postCrossTabMessage(
+          shouldLeaveInsteadOfEnd ? 'CALL_LEFT' : 'CALL_ENDED',
+          { callId: currentCall.callId, backendCallId: callIdNum },
+        );
         if (currentCall.status === 'error' && currentCall.isAccepted) {
           await callApiService.leaveCall(callIdNum);
         } else if (shouldLeaveInsteadOfEnd && currentCall.status !== 'error') {
@@ -2627,15 +3476,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? Number((err as { status?: unknown }).status)
           : undefined;
       if (status === 403) {
-        toast({
+        showDedupedToast('end-forbidden', {
           title: 'Cannot End Group Call',
           description: SAFE_ERROR_MESSAGES.CALL_END_FORBIDDEN,
         });
       }
     } finally {
+      await callTabLock.releaseOwnership({
+        backendCallId: currentCall.backendCallId,
+        generation: activeOwnershipGenerationRef.current,
+        reason: 'manual_end',
+      });
+      activeOwnershipGenerationRef.current = undefined;
       endInFlightRef.current = false;
     }
-  }, [currentAuthUserId, refreshCallHistory, resetCallResources, toast]);
+  }, [currentAuthUserId, refreshCallHistory, resetCallResources, showDedupedToast]);
 
   // Register bounded authenticated pre-logout cleanup while JWT/tenant headers are still intact
   useEffect(() => {
@@ -2650,7 +3505,31 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const pendingIncoming = incomingCallRef.current;
       const pendingActive = activeCallRef.current;
+      const ownsActive = pendingActive
+        ? callTabLock.verifyOwnership({
+            backendCallId: pendingActive.backendCallId,
+            generation: activeOwnershipGenerationRef.current,
+          })
+        : false;
 
+      logCallDiagnostic({
+        callId: pendingActive?.backendCallId ?? pendingIncoming?.backendCallId,
+        side: 'system',
+        event: 'Logout coordination',
+        detail: { trigger: 'local_logout', ownsActive },
+      });
+
+      callTabLock.clearRefreshRecoveryCandidate();
+      callTabLock.postCrossTabMessage('LOGOUT_STARTED', {
+        callId: pendingActive?.callId ?? pendingIncoming?.callId,
+        backendCallId: pendingActive?.backendCallId ?? pendingIncoming?.backendCallId,
+        reason: 'logout_initiated',
+      });
+
+      if (pendingIncoming) {
+        callRingtoneService.stop(pendingIncoming.callId, true);
+        callTabLock.releaseRingtoneOwnership(pendingIncoming.callId, 'terminal');
+      }
       incomingCallRef.current = null;
       activeCallRef.current = null;
       setIncomingCall(null);
@@ -2659,6 +3538,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await resetCallResources().catch(() => { });
 
       if (endInFlightRef.current) {
+        await callTabLock.releaseOwnership({
+          generation: activeOwnershipGenerationRef.current,
+          reason: 'logout_cleanup',
+        });
+        activeOwnershipGenerationRef.current = undefined;
         return;
       }
       endInFlightRef.current = true;
@@ -2666,7 +3550,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const activeIdNum = pendingActive
           ? pendingActive.backendCallId ?? Number(pendingActive.callId)
           : undefined;
-        if (pendingActive && activeIdNum && Number.isFinite(activeIdNum) && activeIdNum > 0) {
+        if (ownsActive && pendingActive && activeIdNum && Number.isFinite(activeIdNum) && activeIdNum > 0) {
           acceptedCallIdsRef.current.delete(activeIdNum);
           if (pendingActive.callMode === 'group') {
             await callApiService.leaveCall(activeIdNum).catch(() => { });
@@ -2685,11 +3569,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           incomingIdNum &&
           Number.isFinite(incomingIdNum) &&
           incomingIdNum > 0 &&
-          incomingIdNum !== activeIdNum
+          incomingIdNum !== activeIdNum &&
+          !handledElsewhereCallIdsRef.current.has(incomingIdNum) &&
+          !callTabLock.hasRemoteOwnerForCall(incomingIdNum)
         ) {
           await callApiService.rejectCall(incomingIdNum).catch(() => { });
         }
       } finally {
+        await callTabLock.releaseOwnership({
+          generation: activeOwnershipGenerationRef.current,
+          reason: 'logout_cleanup',
+        });
+        activeOwnershipGenerationRef.current = undefined;
         endInFlightRef.current = false;
         acceptedCallIdsRef.current.clear();
         busyDeclineIdsRef.current.clear();
@@ -2700,7 +3591,27 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const markCallMissed = useCallback(
     async (callId: number) => {
       if (!Number.isFinite(callId) || callId <= 0) return;
+      if (
+        handledElsewhereCallIdsRef.current.has(callId) ||
+        callTabLock.hasRemoteOwnerForCall(callId)
+      ) {
+        return;
+      }
+      terminatedCallIdsRef.current.add(callId);
+      callTabLock.postCrossTabMessage('CALL_ENDED', {
+        callId: String(callId),
+        backendCallId: callId,
+        reason: 'missed_timeout',
+      });
       await callApiService.markMissed(callId);
+      await callTabLock.releaseOwnership({
+        backendCallId: callId,
+        generation: activeOwnershipGenerationRef.current,
+        reason: 'mark_missed',
+      });
+      if (activeCallRef.current?.backendCallId === callId) {
+        activeOwnershipGenerationRef.current = undefined;
+      }
       await refreshCallHistory();
     },
     [refreshCallHistory],

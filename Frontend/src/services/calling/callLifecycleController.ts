@@ -1,5 +1,10 @@
 import { ConnectionState, DisconnectReason } from 'livekit-client';
-import type { CallSession } from '@/types/calling';
+import type { CallHistoryEntry, CallSession } from '@/types/calling';
+import {
+  buildCallOwnershipScope,
+  type CallOwnershipRecord,
+  type RefreshCallRecoveryCandidate,
+} from './callTabLock';
 
 /**
  * Matches the backend specification (`Staffly_LiveKit_Frontend_Implementation_Handoff.pdf`, Section 7):
@@ -239,6 +244,7 @@ export interface RecoveryEligibilityInput {
   lastJoinedCallId?: number;
   recoveryAttempts: number;
   maxAttempts?: number;
+  hasTabOwnership?: boolean;
 }
 
 const NON_RECOVERABLE_CALL_STATUSES = new Set([
@@ -275,9 +281,10 @@ export function canAttemptCallRecovery(input: RecoveryEligibilityInput): boolean
     lastJoinedCallId,
     recoveryAttempts,
     maxAttempts = 2,
+    hasTabOwnership = true,
   } = input;
 
-  if (!call || recoveryInFlight || isLoggingOut || intentionalTermination) {
+  if (!call || !hasTabOwnership || recoveryInFlight || isLoggingOut || intentionalTermination) {
     return false;
   }
   if (NON_RECOVERABLE_CALL_STATUSES.has(call.status)) {
@@ -294,4 +301,219 @@ export function canAttemptCallRecovery(input: RecoveryEligibilityInput): boolean
     return false;
   }
   return recoveryAttempts < maxAttempts;
+}
+
+const TERMINAL_REFRESH_HISTORY_OUTCOMES = new Set([
+  'completed',
+  'missed',
+  'rejected',
+  'cancelled',
+  'failed',
+  'busy',
+  'unavailable',
+]);
+
+const TERMINAL_REFRESH_RAW_STATUSES = new Set([
+  'ended',
+  'missed',
+  'rejected',
+  'declined',
+  'cancelled',
+  'canceled',
+  'left',
+  'completed',
+  'failed',
+]);
+
+/**
+ * Reconciles an interrupted-call refresh candidate with backend call history so refreshed
+ * tabs never offer resuming an ended/missed/rejected call and never store tokens.
+ */
+export function reconcileInterruptedCallWithHistory(
+  candidate: RefreshCallRecoveryCandidate | null,
+  historyEntries: CallHistoryEntry[],
+): RefreshCallRecoveryCandidate | null {
+  if (!candidate) {
+    return null;
+  }
+  const match = historyEntries.find(
+    (entry) => entry.backendCallId === candidate.backendCallId,
+  );
+  if (!match) {
+    return candidate;
+  }
+  const cStatus = (match.callStatus || '').toLowerCase();
+  const pStatus = (match.participantStatus || '').toLowerCase();
+  if (
+    TERMINAL_REFRESH_RAW_STATUSES.has(cStatus) ||
+    TERMINAL_REFRESH_RAW_STATUSES.has(pStatus) ||
+    (match.outcome && TERMINAL_REFRESH_HISTORY_OUTCOMES.has(match.outcome) && cStatus !== 'ongoing' && cStatus !== 'active')
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
+/**
+ * Only persist a refresh-recovery candidate once the call has been accepted or
+ * entered media connection/active states; unaccepted outgoing ringing calls are
+ * intentionally excluded so reload never offers an invalid Retry Join screen.
+ */
+export function shouldSaveRefreshRecoveryCandidate(
+  session: CallSession | null | undefined,
+): boolean {
+  if (!session || !session.backendCallId || !Number.isFinite(session.backendCallId)) {
+    return false;
+  }
+  if (!session.isAccepted && !session.isTransportConnected) {
+    return false;
+  }
+  return ['connecting', 'connected', 'reconnecting'].includes(session.status);
+}
+
+/**
+ * Builds a manual-only post-refresh Retry Join session strictly for validated,
+ * already-accepted, non-terminal sessions owned by the current user/company
+ * without storing tokens or auto-enabling camera/microphone.
+ */
+export function buildRestoredRefreshSession(params: {
+  candidate: RefreshCallRecoveryCandidate | null;
+  historyEntries: CallHistoryEntry[];
+  remoteOwner: CallOwnershipRecord | null;
+  userId: string;
+  userName?: string;
+  userAvatar?: string;
+  companySlug?: string | null;
+  companyId?: string | number | null;
+  branchId?: string | number | null;
+}): CallSession | null {
+  const { candidate } = params;
+  if (!candidate || !candidate.isAccepted) {
+    return null;
+  }
+  if (params.remoteOwner) {
+    return null;
+  }
+  const scope = buildCallOwnershipScope({
+    userId: params.userId,
+    companySlug: params.companySlug,
+    companyId: params.companyId,
+    branchId: params.branchId,
+  });
+  if (!scope || candidate.ownershipKey !== scope.ownershipKey) {
+    return null;
+  }
+
+  const reconciled = reconcileInterruptedCallWithHistory(candidate, params.historyEntries);
+  if (!reconciled || !reconciled.isAccepted) {
+    return null;
+  }
+
+  return {
+    callId: reconciled.callId,
+    backendCallId: reconciled.backendCallId,
+    chatId: reconciled.chatId,
+    chatName: reconciled.chatName,
+    callType: reconciled.callType,
+    callMode: reconciled.callMode,
+    direction: reconciled.direction,
+    status: 'error',
+    isAccepted: true,
+    errorMessage: 'Previous call session was interrupted by page reload. Click Retry Join to reconnect.',
+    statusMessage: 'Previous call session was interrupted by page reload. Click Retry Join to reconnect.',
+    callerId: reconciled.callerId,
+    callerName: reconciled.callerName,
+    startedAt: reconciled.startedAt,
+    participants: [
+      {
+        userId: String(params.userId),
+        name: params.userName || 'You',
+        avatar: params.userAvatar,
+        isLocal: true,
+        connectionState: 'left',
+      },
+    ],
+    isTransportConnected: false,
+    isRoomConnected: false,
+  };
+}
+
+/**
+ * Shared terminal recovery-stop transition so LiveKit snapshot recovery and
+ * resume reconciliation consistently surface the same error/Retry UI state.
+ */
+export function buildRecoveryStopErrorSession(
+  call: CallSession,
+  message: string,
+): CallSession {
+  return {
+    ...call,
+    status: 'error',
+    errorMessage: message,
+    statusMessage: message,
+    isRoomConnected: false,
+    isTransportConnected: false,
+  };
+}
+
+/**
+ * Bounded retention collection preventing unbounded memory growth across long-lived
+ * sessions while automatically expiring entries older than `ttlMs`.
+ */
+export class BoundedIdCollection<T> {
+  private entries = new Map<T, number>();
+  private readonly maxSize: number;
+  private readonly ttlMs: number;
+  private readonly nowFn: () => number;
+
+  constructor(options?: { maxSize?: number; ttlMs?: number; now?: () => number }) {
+    this.maxSize = Math.max(1, options?.maxSize ?? 100);
+    this.ttlMs = Math.max(1_000, options?.ttlMs ?? 30 * 60_000);
+    this.nowFn = options?.now ?? (() => Date.now());
+  }
+
+  private pruneExpired(now: number): void {
+    this.entries.forEach((ts, key) => {
+      if (now - ts >= this.ttlMs) {
+        this.entries.delete(key);
+      }
+    });
+  }
+
+  add(id: T): void {
+    const now = this.nowFn();
+    this.pruneExpired(now);
+    if (this.entries.has(id)) {
+      this.entries.delete(id);
+    }
+    this.entries.set(id, now);
+    while (this.entries.size > this.maxSize) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  has(id: T): boolean {
+    const ts = this.entries.get(id);
+    if (ts === undefined) return false;
+    if (this.nowFn() - ts >= this.ttlMs) {
+      this.entries.delete(id);
+      return false;
+    }
+    return true;
+  }
+
+  delete(id: T): boolean {
+    return this.entries.delete(id);
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  get size(): number {
+    this.pruneExpired(this.nowFn());
+    return this.entries.size;
+  }
 }
