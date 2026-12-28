@@ -59,7 +59,7 @@ import {
   parseCalendarYMDParts,
   parseYMDToLocalPickerDate,
 } from '@/utils/istCalendar';
-import { apiService, type EmployeeData } from '@/lib/api';
+import { apiService, resolveSafeProfilePhotoUrl, type EmployeeData } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 import { UserCheck, UserX, UserPlus } from 'lucide-react';
 import { DatePicker } from '@/components/ui/date-picker';
@@ -262,21 +262,14 @@ const mapEmployeeData = (emp: any): EmployeeRecord => {
     rawAlternatePhone || getStoredAlternatePhone(mapped.id, mapped.employeeId);
   mapped.address = normalizeStringField(mapped.address);
 
-  // ✅ Fix photo URLs to include backend base URL
-  const baseUrl = import.meta.env.VITE_API_BASE_URL || 'https://api-testing.staffly.space';
-  if (typeof mapped.profilePhoto === 'string' && mapped.profilePhoto && !mapped.profilePhoto.startsWith('http')) {
-    mapped.profilePhoto = `${baseUrl}/${mapped.profilePhoto}`;
-  } else if (typeof mapped.profilePhoto !== 'string') {
-    mapped.profilePhoto = undefined;
-  }
-  if (typeof mapped.photoUrl === 'string' && mapped.photoUrl && !mapped.photoUrl.startsWith('http')) {
-    mapped.photoUrl = `${baseUrl}/${mapped.photoUrl}`;
-  } else if (typeof mapped.photoUrl !== 'string') {
-    mapped.photoUrl = undefined;
-  }
-  if (!mapped.photoUrl && mapped.profilePhoto) {
-    mapped.photoUrl = mapped.profilePhoto;
-  }
+  // ✅ Normalize photo URLs cleanly without duplicate prefixes, slashes, or invalid literals
+  mapped.profilePhoto = resolveSafeProfilePhotoUrl(
+    typeof mapped.profilePhoto === 'string' ? mapped.profilePhoto : undefined,
+  );
+  mapped.photoUrl =
+    resolveSafeProfilePhotoUrl(
+      typeof mapped.photoUrl === 'string' ? mapped.photoUrl : undefined,
+    ) ?? mapped.profilePhoto;
 
   // ✅ Map is_active/isActive to status robustly
   // Backend might return is_active as "true"/"false" strings or boolean
@@ -910,6 +903,7 @@ export default function EmployeeManagement() {
   const [isExporting, setIsExporting] = useState(false);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string>('');
+  const [brokenPreviewUrl, setBrokenPreviewUrl] = useState<string | null>(null);
   const [managers, setManagers] = useState<ManagerOption[]>([]);
   const [isManagersLoading, setIsManagersLoading] = useState(false);
   const [managerLoadError, setManagerLoadError] = useState<string | null>(null);
@@ -2964,10 +2958,8 @@ export default function EmployeeManagement() {
       const companyId = data['companyId'] ?? data['company_id'];
       const branchId = data['branchId'] ?? data['branch_id'];
 
-      let photoUrl = String(data['photoUrl'] ?? data['photo_url'] ?? data['profilePhoto'] ?? data['profile_photo'] ?? '');
-      if (photoUrl && !photoUrl.startsWith('http')) {
-        photoUrl = `${import.meta.env.VITE_API_BASE_URL || 'https://api-testing.staffly.space'}/${photoUrl}`;
-      }
+      const rawPhotoUrl = String(data['photoUrl'] ?? data['photo_url'] ?? data['profilePhoto'] ?? data['profile_photo'] ?? '');
+      const photoUrl = resolveSafeProfilePhotoUrl(rawPhotoUrl) ?? '';
 
       const rawPhone = String(data['phone'] ?? '');
       let countryCode = String(data['countryCode'] ?? '+91');
@@ -3488,11 +3480,12 @@ export default function EmployeeManagement() {
                         className="relative w-28 h-28 cursor-pointer group"
                         onClick={() => createFileInputRef.current?.click()}
                       >
-                        {imagePreview ? (
+                        {imagePreview && imagePreview !== brokenPreviewUrl ? (
                           <>
                             <img
                               src={imagePreview}
                               alt="Preview"
+                              onError={() => setBrokenPreviewUrl(imagePreview)}
                               className="w-full h-full object-cover rounded-full border-4 border-blue-200 shadow-lg group-hover:shadow-xl transition-shadow"
                             />
                             <Button
@@ -4739,10 +4732,11 @@ export default function EmployeeManagement() {
                 className="relative w-24 h-24 sm:w-28 sm:h-28 cursor-pointer group flex-shrink-0"
                 onClick={() => editFileInputRef.current?.click()}
               >
-                {imagePreview ? (
+                {imagePreview && imagePreview !== brokenPreviewUrl ? (
                   <img
                     src={imagePreview}
                     alt="Preview"
+                    onError={() => setBrokenPreviewUrl(imagePreview)}
                     className="w-full h-full object-cover rounded-full border-4 border-blue-200 shadow-lg group-hover:shadow-xl transition-shadow"
                   />
                 ) : (
@@ -5420,12 +5414,12 @@ export default function EmployeeManagement() {
                 <div className="flex flex-col items-center space-y-4 min-w-0">
                   <Avatar className="w-24 h-24 border-4 border-blue-100 dark:border-blue-900 shadow-lg flex-shrink-0">
                     <AvatarImage
-                      src={viewEmployee.photoUrl || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(viewName || viewEmployee.name || 'employee')}`}
+                      src={viewEmployee.photoUrl}
                       alt={viewName || viewEmployee.name || 'Employee'}
                       className="object-cover"
                     />
                     <AvatarFallback className="bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-200 text-xl font-bold">
-                      {getEmployeeInitials(viewEmployee.name)}
+                      {getEmployeeInitials(viewEmployee.name) || 'E'}
                     </AvatarFallback>
                   </Avatar>
                   <div className="text-center w-full min-w-0 px-1">

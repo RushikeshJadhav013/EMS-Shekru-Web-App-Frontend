@@ -55,7 +55,6 @@ coverage/
 .next
 .nuxt
 public/fallback.js
-public/sw.js
 public/workbox-*.js
 
 # Editor and IDEs
