@@ -4,6 +4,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { callRingtoneService } from '@/services/calling/callRingtoneService';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import type { CallSession } from '@/types/calling';
 
 interface IncomingCallModalProps {
@@ -54,7 +55,10 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
           <div className="relative">
             <div className="absolute inset-0 rounded-full bg-emerald-500/25 animate-ping" />
             <Avatar className="h-24 w-24 border-4 border-emerald-500/70 relative shadow-xl">
-              <AvatarImage src={call.callerAvatar} alt={call.callerName} />
+              <AvatarImage
+                src={resolveSafeProfilePhotoUrl(call.callerAvatar)}
+                alt={call.callerName}
+              />
               <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-2xl font-bold">
                 {initials}
               </AvatarFallback>

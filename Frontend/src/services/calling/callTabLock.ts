@@ -145,7 +145,9 @@ export interface RefreshCallRecoveryCandidate {
   isAccepted: boolean;
   callerId: string;
   callerName: string;
+  callerAvatar?: string;
   startedAt: string;
+  connectedAt?: string;
   ownershipKey: string;
   effectiveScopeKey: string;
   docId: string;

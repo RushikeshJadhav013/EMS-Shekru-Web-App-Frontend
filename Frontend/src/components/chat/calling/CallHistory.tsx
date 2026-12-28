@@ -61,7 +61,7 @@ const EMPTY_CACHE = {
   get: () => undefined,
 };
 
-function getOutcomeBadge(outcome: CallHistoryEntry['outcome']) {
+function getOutcomeBadge(outcome: CallHistoryEntry['outcome'], callStatus?: string) {
   switch (outcome) {
     case 'completed':
       return {
@@ -69,10 +69,15 @@ function getOutcomeBadge(outcome: CallHistoryEntry['outcome']) {
         className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
       };
     case 'ongoing':
-      return {
-        label: 'Ongoing',
-        className: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
-      };
+      return (callStatus || '').toLowerCase() === 'ringing'
+        ? {
+            label: 'Ringing',
+            className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
+          }
+        : {
+            label: 'Ongoing',
+            className: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
+          };
     case 'missed':
       return {
         label: 'Missed',
@@ -381,7 +386,7 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
         <>
           <div className="space-y-1.5">
             {paged.map((entry) => {
-              const badge = getOutcomeBadge(entry.outcome);
+              const badge = getOutcomeBadge(entry.outcome, entry.callStatus);
               const initials =
                 entry.chatName
                   .split(' ')
@@ -469,7 +474,7 @@ export const CallHistoryView: React.FC<CallHistoryViewProps> = ({
                       <Badge variant="outline" className={cn('text-[10px] px-1.5 py-0 font-medium', badge.className)}>
                         {badge.label}
                       </Badge>
-                      {entry.durationSeconds > 0 && (
+                      {(entry.durationSeconds > 0 || entry.outcome === 'completed') && (
                         <span className="inline-flex items-center gap-0.5 text-slate-400">
                           <Clock className="h-3 w-3" aria-hidden="true" />
                           {formatCallDuration(entry.durationSeconds)}

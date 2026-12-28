@@ -3,6 +3,7 @@ import { Mic, MicOff, MonitorUp, VideoOff } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
 import type { CallParticipantInfo } from '@/types/calling';
 
@@ -96,7 +97,10 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
           <div className="flex flex-col items-center justify-center gap-2 p-4 pb-10 text-center">
             <div className="relative">
               <Avatar className={cn('border-2 border-slate-700 shadow-md', compact ? 'h-12 w-12' : 'h-16 w-16 sm:h-20 sm:w-20')}>
-                <AvatarImage src={participant.avatar} alt={participant.name} />
+                <AvatarImage
+                  src={resolveSafeProfilePhotoUrl(participant.avatar)}
+                  alt={participant.name}
+                />
                 <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white font-bold text-base">
                   {initials}
                 </AvatarFallback>

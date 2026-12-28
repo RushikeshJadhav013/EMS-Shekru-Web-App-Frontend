@@ -52,6 +52,8 @@ export interface CallTokenResponse {
   room_name: string;
   livekit_url: string;
   token: string;
+  connected_at?: string | null;
+  started_at?: string | null;
 }
 
 export interface CallParticipantInfo {
@@ -172,11 +174,26 @@ export type CallSignalingEvent =
       callType: CallType;
       roomName?: string;
       status?: string;
+      initiatorName?: string;
+      initiatorProfilePhoto?: string;
+      timestamp?: string;
     }
   | {
       event: 'call:accepted';
       callId: number;
       acceptedBy?: number;
+      status?: string;
+      connectedAt?: string;
+      timestamp?: string;
+    }
+  | {
+      event: 'call:joined';
+      callId: number;
+      userId?: number;
+      participantId?: number;
+      connectedAt?: string;
+      timestamp?: string;
+      companySlug?: string;
       status?: string;
     }
   | {

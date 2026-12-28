@@ -1,5 +1,8 @@
 import { ConnectionState, DisconnectReason } from 'livekit-client';
 import type { CallHistoryEntry, CallSession } from '@/types/calling';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
+import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
+import { getSyncedNowMs } from '@/services/serverTime';
 import {
   buildCallOwnershipScope,
   type CallOwnershipRecord,
@@ -357,6 +360,46 @@ export function reconcileInterruptedCallWithHistory(
 }
 
 /**
+ * Safely selects and preserves an authoritative original connection timestamp:
+ * - Rejects missing, malformed, or far-future timestamps (> now + maxFutureSkewMs).
+ * - Never overwrites an existing valid timestamp with a later participant rejoin timestamp.
+ * - Accepts a strictly earlier valid timestamp (e.g., recovered from backend history/session).
+ */
+export function pickPreservedConnectedAt(
+  existingConnectedAt: string | undefined | null,
+  incomingConnectedAt: string | undefined | null,
+  referenceNowMs: number = getSyncedNowMs(),
+  maxFutureSkewMs: number = 60_000,
+): string | undefined {
+  const existingParsed = existingConnectedAt ? parseISTInstant(existingConnectedAt) : null;
+  const validExisting =
+    existingParsed &&
+    existingParsed.getTime() > 0 &&
+    existingParsed.getTime() <= referenceNowMs + maxFutureSkewMs
+      ? toISTDateTimeISO(existingParsed) || existingConnectedAt || undefined
+      : undefined;
+
+  const incomingParsed = incomingConnectedAt ? parseISTInstant(incomingConnectedAt) : null;
+  const validIncoming =
+    incomingParsed &&
+    incomingParsed.getTime() > 0 &&
+    incomingParsed.getTime() <= referenceNowMs + maxFutureSkewMs
+      ? toISTDateTimeISO(incomingParsed) || incomingConnectedAt || undefined
+      : undefined;
+
+  if (!validIncoming) {
+    return validExisting;
+  }
+  if (!validExisting) {
+    return validIncoming;
+  }
+
+  const existingMs = parseISTInstant(validExisting)?.getTime() ?? Infinity;
+  const incomingMs = parseISTInstant(validIncoming)?.getTime() ?? Infinity;
+  return incomingMs < existingMs ? validIncoming : validExisting;
+}
+
+/**
  * Only persist a refresh-recovery candidate once the call has been accepted or
  * entered media connection/active states; unaccepted outgoing ringing calls are
  * intentionally excluded so reload never offers an invalid Retry Join screen.
@@ -411,6 +454,14 @@ export function buildRestoredRefreshSession(params: {
     return null;
   }
 
+  const historyMatch = params.historyEntries.find(
+    (entry) => entry.backendCallId === reconciled.backendCallId,
+  );
+  const restoredConnectedAt = pickPreservedConnectedAt(
+    reconciled.connectedAt,
+    historyMatch && historyMatch.outcome === 'ongoing' ? historyMatch.connectedAt : undefined,
+  );
+
   return {
     callId: reconciled.callId,
     backendCallId: reconciled.backendCallId,
@@ -425,12 +476,14 @@ export function buildRestoredRefreshSession(params: {
     statusMessage: 'Previous call session was interrupted by page reload. Click Retry Join to reconnect.',
     callerId: reconciled.callerId,
     callerName: reconciled.callerName,
+    callerAvatar: resolveSafeProfilePhotoUrl(reconciled.callerAvatar),
     startedAt: reconciled.startedAt,
+    connectedAt: restoredConnectedAt,
     participants: [
       {
         userId: String(params.userId),
         name: params.userName || 'You',
-        avatar: params.userAvatar,
+        avatar: resolveSafeProfilePhotoUrl(params.userAvatar),
         isLocal: true,
         connectionState: 'left',
       },

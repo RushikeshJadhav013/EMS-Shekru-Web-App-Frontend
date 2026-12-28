@@ -1,4 +1,7 @@
-import { isAcceptedOrConnectedSession } from './callLifecycleController';
+import {
+  isAcceptedOrConnectedSession,
+  pickPreservedConnectedAt,
+} from './callLifecycleController';
 import type {
   CallHistoryEntry,
   CallParticipantInfo,
@@ -63,9 +66,15 @@ export function applyCallAcceptedEvent(
     activeCall.status === 'connected' ||
     Boolean(activeCall.connectedAt);
 
+  const preservedConnectedAt = pickPreservedConnectedAt(
+    activeCall.connectedAt,
+    event.connectedAt,
+  );
+
   return {
     ...activeCall,
     isAccepted: true,
+    connectedAt: preservedConnectedAt,
     participants,
     status: alreadyConnected
       ? 'connected'
@@ -77,6 +86,75 @@ export function applyCallAcceptedEvent(
       : activeCall.status === 'reconnecting'
         ? activeCall.statusMessage
         : 'Call accepted. Connecting media tracks...',
+  };
+}
+
+export interface JoinedEventResult {
+  updateActiveCall: CallSession | null;
+  changed: boolean;
+  joinedUserId?: string;
+}
+
+/**
+ * Applies `call:joined` Socket.IO signaling safely:
+ * - Ignores unrelated call_ids and already-terminated sessions.
+ * - Updates only the matching participant's signaling status (`invited`/`ringing` -> `connecting`).
+ * - Never fabricates `isTransportConnected` (LiveKit media tracks govern actual media transport).
+ * - Never overwrites an already-established earlier `connectedAt` timer anchor.
+ */
+export function applyCallJoinedEvent(
+  activeCall: CallSession | null,
+  event: Extract<CallSignalingEvent, { event: 'call:joined' }>,
+): JoinedEventResult {
+  if (!activeCall || activeCall.backendCallId !== event.callId) {
+    return { updateActiveCall: activeCall, changed: false };
+  }
+
+  if (
+    activeCall.status === 'ended' ||
+    activeCall.status === 'rejected' ||
+    activeCall.status === 'missed'
+  ) {
+    return { updateActiveCall: activeCall, changed: false };
+  }
+
+  const rawJoinedId = event.userId ?? event.participantId;
+  const joinedUserId = rawJoinedId !== undefined ? String(rawJoinedId) : undefined;
+  if (!joinedUserId) {
+    return { updateActiveCall: activeCall, changed: false };
+  }
+
+  let participantChanged = false;
+  const participants = activeCall.participants.map((p) => {
+    if (p.userId !== joinedUserId) return p;
+    if (p.connectionState === 'connected' || p.connectionState === 'connecting') {
+      return p;
+    }
+    participantChanged = true;
+    return {
+      ...p,
+      connectionState: 'connecting' as const,
+    };
+  });
+
+  // Preserve any existing valid connectedAt; do not set/overwrite timer anchor if not yet connected
+  const preservedConnectedAt = activeCall.connectedAt
+    ? pickPreservedConnectedAt(activeCall.connectedAt, event.connectedAt)
+    : undefined;
+
+  if (!participantChanged && activeCall.isAccepted && preservedConnectedAt === activeCall.connectedAt) {
+    return { updateActiveCall: activeCall, changed: false, joinedUserId };
+  }
+
+  return {
+    updateActiveCall: {
+      ...activeCall,
+      isAccepted: true,
+      connectedAt: preservedConnectedAt,
+      participants,
+    },
+    changed: true,
+    joinedUserId,
   };
 }
 

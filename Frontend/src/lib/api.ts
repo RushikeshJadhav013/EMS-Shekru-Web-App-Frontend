@@ -95,10 +95,13 @@ export function resolveSafeProfilePhotoUrl(
 ): string | undefined {
   if (typeof rawUrl !== "string") return undefined;
   const trimmed = rawUrl.trim();
+  const lower = trimmed.toLowerCase();
   if (
     !trimmed ||
-    trimmed.toLowerCase() === "null" ||
-    trimmed.toLowerCase() === "undefined"
+    lower === "null" ||
+    lower === "undefined" ||
+    lower === "[object object]" ||
+    lower === "nan"
   ) {
     return undefined;
   }

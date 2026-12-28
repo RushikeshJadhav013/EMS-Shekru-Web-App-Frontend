@@ -1,5 +1,5 @@
-import { apiService } from '@/lib/api';
-import { parseISTInstant } from '@/utils/istCalendar';
+import { apiService, resolveSafeProfilePhotoUrl } from '@/lib/api';
+import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
 import {
   derivePeerIdsFromIndividualChatId,
   extractNumericUserIdFromIdentity,
@@ -84,7 +84,8 @@ function extractUserObjectFields(obj: unknown): ExtractedParticipantRecord {
   const employeeCode = readString(obj, ['employee_id', 'employeeId', 'employee_code', 'emp_id']);
   const rawName = readString(obj, ['full_name', 'fullName', 'name', 'user_name', 'userName', 'display_name']);
   const name = rawName && !isPlaceholderDisplayName(rawName, normalizedUserId) ? rawName : undefined;
-  const avatar = readString(obj, ['profile_photo', 'profilePhoto', 'avatar', 'photo_url', 'image_url']);
+  const rawAvatar = readString(obj, ['profile_photo', 'profilePhoto', 'avatar', 'photo_url', 'image_url']);
+  const avatar = resolveSafeProfilePhotoUrl(rawAvatar);
   const participantStatus = readString(obj, ['participant_status', 'status', 'outcome']);
   return {
     userId: normalizedUserId,
@@ -192,18 +193,41 @@ export function computeSafeCallDurationSeconds(params: {
   return 0;
 }
 
-function isValidTokenResponse(value: unknown): value is CallTokenResponse {
-  if (!isRecord(value)) return false;
-  return (
-    typeof value.call_id === 'number' &&
-    Number.isFinite(value.call_id) &&
-    typeof value.room_name === 'string' &&
-    value.room_name.trim().length > 0 &&
-    typeof value.livekit_url === 'string' &&
-    value.livekit_url.trim().length > 0 &&
-    typeof value.token === 'string' &&
-    value.token.trim().length > 0
-  );
+function normalizeValidBackendIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  // Accept explicit offset-aware ISO strings (+05:30 / -HH:MM / Z) without adding manual offsets
+  if (!/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = parseISTInstant(trimmed);
+  if (!parsed) return undefined;
+  return toISTDateTimeISO(parsed) || undefined;
+}
+
+function normalizeTokenResponse(value: unknown): CallTokenResponse | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.call_id !== 'number' ||
+    !Number.isFinite(value.call_id) ||
+    typeof value.room_name !== 'string' ||
+    value.room_name.trim().length === 0 ||
+    typeof value.livekit_url !== 'string' ||
+    value.livekit_url.trim().length === 0 ||
+    typeof value.token !== 'string' ||
+    value.token.trim().length === 0
+  ) {
+    return null;
+  }
+
+  return {
+    call_id: Math.trunc(value.call_id),
+    room_name: value.room_name.trim(),
+    livekit_url: value.livekit_url.trim(),
+    token: value.token.trim(),
+    connected_at: normalizeValidBackendIsoTimestamp(value.connected_at) ?? null,
+    started_at: normalizeValidBackendIsoTimestamp(value.started_at) ?? null,
+  };
 }
 
 /**
@@ -347,11 +371,12 @@ export function normalizeCallHistoryResponse(
       ? extractedParticipants.find((p) => p.userId === normalizedCurrentUserId)
       : undefined;
 
-    const startedAt =
+    const startedAtRaw =
       readString(item, ['started_at', 'created_at', 'missed_at', 'accepted_at', 'ended_at', 'startedAt']) || '';
-    const connectedAt = readString(item, ['connected_at', 'connectedAt']);
-    const acceptedAt = readString(item, ['accepted_at', 'acceptedAt']);
-    const endedAt = readString(item, ['ended_at', 'endedAt']);
+    const startedAt = normalizeValidBackendIsoTimestamp(startedAtRaw) || startedAtRaw;
+    const connectedAt = normalizeValidBackendIsoTimestamp(readString(item, ['connected_at', 'connectedAt']));
+    const acceptedAt = normalizeValidBackendIsoTimestamp(readString(item, ['accepted_at', 'acceptedAt']));
+    const endedAt = normalizeValidBackendIsoTimestamp(readString(item, ['ended_at', 'endedAt']));
 
     const callStatus = readString(item, ['call_status', 'status', 'state']);
     const participantStatus =
@@ -391,14 +416,15 @@ export function normalizeCallHistoryResponse(
         : sanitizedExplicitPeerName) ||
       (callMode === 'group' ? 'Group Call' : `Chat ${chatId || callIdNum || index + 1}`);
 
-    const peerAvatar =
+    const rawPeerAvatar =
       peerRecord.avatar ||
       readString(
         item,
         direction === 'incoming'
-          ? ['peer_avatar', 'caller_avatar', 'profile_photo']
-          : ['peer_avatar', 'receiver_avatar', 'profile_photo'],
+          ? ['initiator_profile_photo', 'initiator_avatar', 'caller_photo', 'caller_avatar', 'peer_avatar', 'profile_photo']
+          : ['peer_avatar', 'receiver_avatar', 'callee_avatar', 'profile_photo'],
       );
+    const peerAvatar = resolveSafeProfilePhotoUrl(rawPeerAvatar);
 
     const entry: CallHistoryEntry = {
       id: `call-hist-${callIdNum ?? index}-${startedAt || 'pending'}`,
@@ -485,8 +511,9 @@ class CallApiService {
         event: 'API POST /calls/start',
         detail: { callType: payload.call_type, participantCount: payload.participant_ids.length },
       });
-      const response = await apiService.startCall(payload, signal);
-      if (!isValidTokenResponse(response)) {
+      const rawResp = await apiService.startCall(payload, signal);
+      const response = normalizeTokenResponse(rawResp);
+      if (!response) {
         throw new Error('Server returned an incomplete LiveKit call token response.');
       }
       logCallDiagnostic({
@@ -533,8 +560,9 @@ class CallApiService {
     this.joinInFlightIds.add(callId);
     try {
       logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join' });
-      const response = await apiService.joinCall(callId, signal);
-      if (!isValidTokenResponse(response)) {
+      const rawResp = await apiService.joinCall(callId, signal);
+      const response = normalizeTokenResponse(rawResp);
+      if (!response) {
         throw new Error('Server returned an incomplete LiveKit join token response.');
       }
       logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/join OK' });

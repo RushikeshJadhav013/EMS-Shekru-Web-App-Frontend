@@ -1,4 +1,5 @@
 import { io, Socket } from 'socket.io-client';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { isTokenValid } from '@/utils/jwt';
 import { logCallDiagnostic } from './callDiagnostics';
 import type { CallSignalingEvent, CallType, SignalingCapabilities } from '@/types/calling';
@@ -25,6 +26,7 @@ export const SOCKET_RECONNECTION_ATTEMPTS = 10;
 export const BACKEND_CALL_SOCKET_EVENTS = [
   'call:incoming',
   'call:accepted',
+  'call:joined',
   'call:rejected',
   'call:left',
   'call:ended',
@@ -177,6 +179,12 @@ export function parseBackendCallSocketEvent(
         return null;
       }
       const callType: CallType = rawType;
+      const rawPhoto = readNonEmptyString(
+        rawPayload.initiator_profile_photo ??
+          rawPayload.caller_photo ??
+          rawPayload.caller_avatar ??
+          rawPayload.profile_photo,
+      );
       return {
         event: 'call:incoming',
         callId,
@@ -185,6 +193,11 @@ export function parseBackendCallSocketEvent(
         callType,
         roomName: readNonEmptyString(rawPayload.room_name),
         status,
+        initiatorName: readNonEmptyString(
+          rawPayload.initiator_name ?? rawPayload.caller_name,
+        ),
+        initiatorProfilePhoto: resolveSafeProfilePhotoUrl(rawPhoto),
+        timestamp: readNonEmptyString(rawPayload.timestamp),
       };
     }
 
@@ -193,6 +206,20 @@ export function parseBackendCallSocketEvent(
         event: 'call:accepted',
         callId,
         acceptedBy: readPositiveInt(rawPayload.accepted_by),
+        status,
+        connectedAt: readNonEmptyString(rawPayload.connected_at),
+        timestamp: readNonEmptyString(rawPayload.timestamp),
+      };
+
+    case 'call:joined':
+      return {
+        event: 'call:joined',
+        callId,
+        userId: readPositiveInt(rawPayload.user_id ?? rawPayload.joined_by),
+        participantId: readPositiveInt(rawPayload.participant_id),
+        connectedAt: readNonEmptyString(rawPayload.connected_at),
+        timestamp: readNonEmptyString(rawPayload.timestamp),
+        companySlug: readNonEmptyString(rawPayload.company_slug ?? rawPayload.companySlug),
         status,
       };
 

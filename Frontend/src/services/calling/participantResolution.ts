@@ -1,5 +1,6 @@
 import type { Chat } from '@/types';
 import type { CallHistoryEntry } from '@/types/calling';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { isValidNumericEmployeeId, normalizeValidEmployeeId } from '@/utils/employeeLookup';
 
 export const UNKNOWN_EMPLOYEE_LABEL = 'Unknown Employee';
@@ -226,9 +227,13 @@ export function resolveBestParticipantName(
     (c) => typeof c === 'string' && !isPlaceholderDisplayName(c, normalizedId),
   );
 
+  const safeAvatar = resolveSafeProfilePhotoUrl(
+    availMatch?.profilePhoto || empMatch?.avatar,
+  );
+
   return {
     name: resolvedName ? resolvedName.trim() : `User ${normalizedId}`,
-    avatar: availMatch?.profilePhoto || empMatch?.avatar,
+    avatar: safeAvatar,
     role: availMatch?.role || empMatch?.role || chatMemberMatch?.userRole,
     isResolved: Boolean(resolvedName),
   };
@@ -293,7 +298,7 @@ export function resolveCallHistoryDisplayInfo(
     return {
       displayName,
       peerUserId: undefined,
-      peerAvatar: entry.peerAvatar || matchedChat?.groupAvatar,
+      peerAvatar: resolveSafeProfilePhotoUrl(entry.peerAvatar || matchedChat?.groupAvatar),
       isPeerResolved: Boolean(resolvedGroupName || fallbackMemberNames.length > 0),
       needsEmployeeLookup: false,
     };
@@ -365,9 +370,10 @@ export function resolveCallHistoryDisplayInfo(
       sources: options.sources,
     });
 
-    const peerAvatar =
+    const peerAvatar = resolveSafeProfilePhotoUrl(
       resolution.avatar ||
-      (entry.peerAvatar && entry.peerAvatar.trim() ? entry.peerAvatar.trim() : undefined);
+        (entry.peerAvatar && entry.peerAvatar.trim() ? entry.peerAvatar.trim() : undefined),
+    );
 
     if (resolution.isResolved) {
       return {
@@ -404,7 +410,7 @@ export function resolveCallHistoryDisplayInfo(
   return {
     displayName: UNKNOWN_EMPLOYEE_LABEL,
     peerUserId: undefined,
-    peerAvatar: entry.peerAvatar,
+    peerAvatar: resolveSafeProfilePhotoUrl(entry.peerAvatar),
     isPeerResolved: false,
     needsEmployeeLookup: false,
   };

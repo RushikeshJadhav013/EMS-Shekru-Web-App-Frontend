@@ -3,6 +3,7 @@ import { Phone, Users, AlertTriangle, Radio } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { CallControls } from './CallControls';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
 import { isPlaceholderDisplayName } from '@/services/calling/participantResolution';
 import type { CallSession, MediaDeviceOption } from '@/types/calling';
@@ -147,7 +148,10 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         ) : (
           <div className="space-y-4 w-full">
             <Avatar className="h-28 w-28 mx-auto border-4 border-slate-700/80 shadow-2xl">
-              <AvatarImage src={primaryPeer?.avatar} alt={resolvedDisplayName} />
+              <AvatarImage
+                src={resolveSafeProfilePhotoUrl(primaryPeer?.avatar || call.callerAvatar)}
+                alt={resolvedDisplayName}
+              />
               <AvatarFallback className="bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-3xl font-bold">
                 {initials}
               </AvatarFallback>

@@ -14,8 +14,11 @@ import { Chat } from '@/types';
 import {
   apiService,
   extractRouteCompanySlug,
+  resolveSafeProfilePhotoUrl,
   STAFFLY_SCOPE_CHANGED_EVENT,
 } from '@/lib/api';
+import { getSyncedNowDate } from '@/services/serverTime';
+import { toISTDateTimeISO } from '@/utils/istCalendar';
 import { isTokenValid } from '@/utils/jwt';
 import { isValidNumericEmployeeId } from '@/utils/employeeLookup';
 import {
@@ -35,6 +38,7 @@ import {
   canAttemptCallRecovery,
   canStartIncomingCallAction,
   isAcceptedOrConnectedSession,
+  pickPreservedConnectedAt,
   shouldClearSetupTimersOnSnapshot,
   shouldReleaseCallOwnershipOnLifecycleEvent,
   shouldRestoreIncomingCallAfterRejectFailure,
@@ -81,6 +85,7 @@ import { callSignalingService } from '@/services/calling/callSignalingService';
 import { callApiService } from '@/services/calling/callApi';
 import {
   applyCallAcceptedEvent,
+  applyCallJoinedEvent,
   applyCallLeftEvent,
   applyCallMissedEvent,
   applyCallRejectedEvent,
@@ -433,7 +438,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isAccepted: Boolean(activeCall.isAccepted),
           callerId: activeCall.callerId,
           callerName: activeCall.callerName,
+          callerAvatar: activeCall.callerAvatar,
           startedAt: activeCall.startedAt,
+          connectedAt: activeCall.connectedAt,
           ownershipKey: owned.ownershipKey,
           effectiveScopeKey: scope.scopeKey,
         });
@@ -726,7 +733,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               if (empName) {
                 resolvedEmployeesRef.current.set(uid, {
                   name: empName,
-                  avatar: typeof emp.profile_photo === 'string' ? emp.profile_photo : undefined,
+                  avatar: resolveSafeProfilePhotoUrl(
+                    typeof emp.profile_photo === 'string' ? emp.profile_photo : undefined,
+                  ),
                   role: typeof emp.role === 'string' ? emp.role : undefined,
                   employeeCode:
                     typeof emp.employee_id === 'string' ? emp.employee_id : undefined,
@@ -852,6 +861,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const { elapsedSeconds, formattedDuration, resetTimer } = useCallTimer(isActuallyConnected, {
     callId: activeCall?.callId ?? null,
     isSessionActive: isCallSessionActive,
+    connectedAt: activeCall?.connectedAt,
   });
 
   const currentAuthUserId = user?.id ? String(user.id) : null;
@@ -1579,8 +1589,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isAccepted: prev.isAccepted || isPeerConnected,
           status: nextStatus,
           statusMessage: isPeerConnected ? undefined : prev.statusMessage,
-          connectedAt:
-            isPeerConnected && !prev.connectedAt ? new Date().toISOString() : prev.connectedAt,
+          connectedAt: pickPreservedConnectedAt(
+            prev.connectedAt,
+            isPeerConnected ? toISTDateTimeISO(getSyncedNowDate()) : undefined,
+          ),
         };
         activeCallRef.current = updatedSession;
         return updatedSession;
@@ -2447,7 +2459,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const callerResolution = resolveBestParticipantName(callerIdStr, {
           chatId: String(payload.chatId),
           preferredName:
-            matchedChat?.type === 'individual' ? matchedChat.name : undefined,
+            payload.initiatorName ||
+            (matchedChat?.type === 'individual' ? matchedChat.name : undefined),
           sources: {
             availableUsers: availableUsersRef.current,
             chats: chatsRef.current,
@@ -2455,7 +2468,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
         });
         const callerName = callerResolution.name;
-        const callerAvatar = callerResolution.avatar;
+        const callerAvatar = callerResolution.avatar || payload.initiatorProfilePhoto;
 
         if (disposition.kind === 'busy') {
           if (disposition.isDesignatedHandler && !busyDeclineIdsRef.current.has(payload.callId)) {
@@ -2525,6 +2538,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
           ];
 
+        const resolvedParticipants = participants.map((p) =>
+          p.userId === callerIdStr && !p.avatar && callerAvatar
+            ? { ...p, avatar: callerAvatar }
+            : p,
+        );
+
         const resolvedChatTitle =
           callMode === 'group' && matchedChat?.name
             ? matchedChat.name
@@ -2547,8 +2566,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           callerId: callerIdStr,
           callerName,
           callerAvatar,
-          startedAt: new Date().toISOString(),
-          participants,
+          startedAt: payload.timestamp || toISTDateTimeISO(getSyncedNowDate()),
+          participants: resolvedParticipants,
           isTransportConnected: false,
           isRoomConnected: false,
         };
@@ -2609,8 +2628,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (
           updated &&
           updated.status === 'connecting' &&
-          !updated.isTransportConnected &&
-          !updated.connectedAt
+          !updated.isTransportConnected
         ) {
           timerManagerRef.current?.scheduleConnectingTimeout({
             sessionCallId: updated.callId,
@@ -2646,6 +2664,37 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setActiveCall(errored);
             },
           });
+        }
+        return;
+      }
+
+      if (payload.event === 'call:joined') {
+        const currentSlug = apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug;
+        if (payload.companySlug && currentSlug && payload.companySlug !== currentSlug) {
+          return;
+        }
+        if (terminatedCallIdsRef.current.has(payload.callId)) {
+          return;
+        }
+        const current = activeCallRef.current;
+        if (!current || current.backendCallId !== payload.callId) {
+          return;
+        }
+        const joinedResult = applyCallJoinedEvent(current, payload);
+        if (joinedResult.changed && joinedResult.updateActiveCall) {
+          activeCallRef.current = joinedResult.updateActiveCall;
+          setActiveCall(joinedResult.updateActiveCall);
+          if (joinedResult.joinedUserId) {
+            const p = joinedResult.updateActiveCall.participants.find(
+              (m) => m.userId === joinedResult.joinedUserId,
+            );
+            if (!p || isPlaceholderDisplayName(p.name, p.userId)) {
+              void resolveMissingParticipantNames(
+                [joinedResult.joinedUserId],
+                joinedResult.updateActiveCall.chatId,
+              );
+            }
+          }
         }
         return;
       }
@@ -3057,8 +3106,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           statusMessage: 'Starting call and requesting LiveKit room...',
           callerId: currentUserId,
           callerName: user.name || 'You',
-          callerAvatar: user.profilePhoto,
-          startedAt: new Date().toISOString(),
+          callerAvatar: resolveSafeProfilePhotoUrl(user.profilePhoto),
+          startedAt: toISTDateTimeISO(getSyncedNowDate()),
           participants,
           isTransportConnected: false,
           isRoomConnected: false,
@@ -3117,6 +3166,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             backendCallId: tokenResp.call_id,
             roomName: tokenResp.room_name,
             livekitUrl: tokenResp.livekit_url,
+            startedAt: tokenResp.started_at || prev.startedAt,
+            connectedAt: pickPreservedConnectedAt(prev.connectedAt, tokenResp.connected_at),
             statusMessage: 'Connecting to LiveKit media room...',
           };
           activeCallRef.current = next;
@@ -3249,8 +3300,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isRoomConnected: snap.isRoomConnected,
             isTransportConnected: isPeerConnected,
             isAccepted: prev.isAccepted || isPeerConnected,
-            connectedAt:
-              isPeerConnected && !prev.connectedAt ? new Date().toISOString() : prev.connectedAt,
+            connectedAt: pickPreservedConnectedAt(
+              prev.connectedAt,
+              isPeerConnected ? toISTDateTimeISO(getSyncedNowDate()) : undefined,
+            ),
             status: nextStatus,
             statusMessage: isPeerConnected
               ? undefined
@@ -3549,8 +3602,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isAccepted: true,
           isRoomConnected: snap.isRoomConnected,
           isTransportConnected: isPeerConnected,
-          connectedAt:
-            isPeerConnected && !prev.connectedAt ? new Date().toISOString() : prev.connectedAt,
+          connectedAt: pickPreservedConnectedAt(
+            pickPreservedConnectedAt(prev.connectedAt, tokenResp.connected_at),
+            isPeerConnected ? toISTDateTimeISO(getSyncedNowDate()) : undefined,
+          ),
           status: isPeerConnected ? 'connected' : 'connecting',
           statusMessage: isPeerConnected ? undefined : 'Waiting for participant media...',
           errorMessage: undefined,

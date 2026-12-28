@@ -3,6 +3,7 @@ import { PhoneOff, AlertCircle, Loader2, Video, Phone, RotateCcw } from 'lucide-
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import type { CallSession } from '@/types/calling';
 
 interface OutgoingCallModalProps {
@@ -31,7 +32,10 @@ export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
   }, [localStream]);
 
   const peer = call.participants.find((p) => !p.isLocal);
-  const avatarSrc = call.callMode === 'group' ? undefined : peer?.avatar;
+  const avatarSrc =
+    call.callMode === 'group'
+      ? undefined
+      : resolveSafeProfilePhotoUrl(peer?.avatar || call.callerAvatar);
   const initials = call.chatName
     .split(' ')
     .filter(Boolean)
