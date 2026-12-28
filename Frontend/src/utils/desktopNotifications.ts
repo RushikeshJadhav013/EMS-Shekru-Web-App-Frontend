@@ -22,8 +22,37 @@ export interface DesktopNotificationPayload {
   state?: NotificationNavigationTarget['state'];
   notificationId?: string;
   type?: string;
+  userId?: string;
+  companySlug?: string;
   /** Bypasses visibility/focus and deduplication checks (used for Settings "Test Notification"). */
   force?: boolean;
+}
+
+export interface NotificationNavigateDetail {
+  url?: string;
+  state?: NotificationNavigationTarget['state'];
+  notificationId?: string;
+  userId?: string;
+  companySlug?: string;
+}
+
+export function isNotificationClickInScope(
+  detail: NotificationNavigateDetail | undefined,
+  currentUserId?: string | number | null,
+  currentCompanySlug?: string | null,
+): boolean {
+  if (!detail) return false;
+  if (detail.userId && currentUserId && String(detail.userId) !== String(currentUserId)) {
+    return false;
+  }
+  if (
+    detail.companySlug &&
+    currentCompanySlug &&
+    detail.companySlug.trim().toLowerCase() !== currentCompanySlug.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isDesktopNotificationsSupported(): boolean {
@@ -233,6 +262,8 @@ export async function showNativeDesktopNotification(
       state: payload.state,
       notificationId: payload.notificationId,
       type: payload.type,
+      userId: payload.userId,
+      companySlug: payload.companySlug,
     },
   };
 
@@ -257,6 +288,8 @@ export async function showNativeDesktopNotification(
               url: targetUrl,
               state: payload.state,
               notificationId: payload.notificationId,
+              userId: payload.userId,
+              companySlug: payload.companySlug,
             },
           })
         );

@@ -7,6 +7,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { useCall } from '@/contexts/CallContext';
 import { CallHistory } from '@/components/chat/calling/CallHistory';
 import { chatService } from '@/services/chatService';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,6 +31,7 @@ const ChatList: React.FC = () => {
     setActiveChat,
     activeChat,
     availableUsers,
+    getUserPresence,
   } = useChat();
   const { user } = useAuth();
   const { themeMode } = useTheme();
@@ -76,12 +78,12 @@ const ChatList: React.FC = () => {
   };
 
   const getChatAvatar = (chat: any) => {
-    if (chat.type === 'group') return chat.groupAvatar || '';
+    if (chat.type === 'group') return resolveSafeProfilePhotoUrl(chat.groupAvatar) || '';
     const currentUserId = user?.id?.toString();
     const otherParticipant = chat.participants?.find((p: any) => p.userId?.toString() !== currentUserId);
     if (otherParticipant && availableUsers) {
       const userData = availableUsers.find(u => u.id?.toString() === otherParticipant.userId?.toString());
-      return userData?.profilePhoto || '';
+      return resolveSafeProfilePhotoUrl(userData?.profilePhoto || otherParticipant.profilePhoto) || '';
     }
     return '';
   };
@@ -135,6 +137,11 @@ const ChatList: React.FC = () => {
     if (!chat || !chat.lastMessage) {
       if (chat?.unreadCount > 0) return 'New message received';
       return 'No messages yet';
+    }
+
+    if (typeof chat.lastMessage !== 'string' && chat.lastMessage.messageType === 'call_log') {
+      const summary = chat.lastMessage.callLog?.summaryText || chat.lastMessage.content || 'Call summary';
+      return summary.trim().startsWith('{') ? '📞 Call summary' : summary;
     }
 
     // Try to extract content flexibly, in case backend sends it directly as a string or inside an object
@@ -357,7 +364,8 @@ const ChatList: React.FC = () => {
             const otherParticipant = chat.type === 'individual'
               ? chat.participants?.find((p: any) => p.userId?.toString() !== user?.id?.toString())
               : null;
-            const isOnline = otherParticipant?.isOnline === true;
+            const livePresence = otherParticipant ? getUserPresence(otherParticipant.userId) : undefined;
+            const isOnline = livePresence ?? otherParticipant?.isOnline;
 
             return (
               <div
@@ -384,11 +392,26 @@ const ChatList: React.FC = () => {
                       {getChatName(chat).trim().charAt(0).toUpperCase() || 'C'}
                     </AvatarFallback>
                   </Avatar>
-                  <div className={cn(
-                    "absolute -bottom-0.5 -right-0.5 h-3 w-3 border rounded-full",
-                    isDark ? "border-[#0a1628]" : "border-white",
-                    chat.type === 'group' ? "bg-indigo-500" : isOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600"
-                  )}>
+                  <div
+                    title={
+                      chat.type === 'group'
+                        ? 'Group chat'
+                        : isOnline === true
+                          ? 'Online'
+                          : isOnline === false
+                            ? 'Offline'
+                            : 'Presence unknown'
+                    }
+                    className={cn(
+                      "absolute -bottom-0.5 -right-0.5 h-3 w-3 border rounded-full",
+                      isDark ? "border-[#0a1628]" : "border-white",
+                      chat.type === 'group'
+                        ? "bg-indigo-500"
+                        : isOnline === true
+                          ? "bg-green-500"
+                          : "bg-slate-300 dark:bg-slate-600"
+                    )}
+                  >
                     {chat.type === 'group' && <Users className="h-1.5 w-1.5 text-white absolute inset-0 m-auto" />}
                   </div>
                 </div>

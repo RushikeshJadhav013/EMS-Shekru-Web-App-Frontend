@@ -284,6 +284,10 @@ class CallRingtoneService {
     return this.attemptOwnedUnlockPlayback();
   }
 
+  isRingingActive(): boolean {
+    return this.isRinging;
+  }
+
   subscribeAutoplayBlocked(listener: AutoplayListener): () => void {
     this.autoplayListeners.add(listener);
     listener(this.autoplayBlocked);

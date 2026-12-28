@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { ChatPermissions } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,7 +25,7 @@ interface AddChatModalProps {
 
 const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permissions, initialTab = 'individual' }) => {
   const navigate = useNavigate();
-  const { availableUsers, createChat, loadAvailableUsers, setActiveChat, chats, loadChats } = useChat();
+  const { availableUsers, createChat, loadAvailableUsers, setActiveChat, chats, loadChats, getUserPresence } = useChat();
   const { user } = useAuth();
   const { toast } = useToast();
   const { themeMode } = useTheme();
@@ -221,6 +222,7 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
                       c.type === 'individual' &&
                       c.participants.some(p => p.userId === u.id)
                     );
+                    const liveOnline = getUserPresence(u.id) ?? u.isOnline;
 
                     return (
                       <div
@@ -234,14 +236,14 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
                       >
                         <div className="relative">
                           <Avatar className="h-12 w-12 border-2 border-white dark:border-slate-800 shadow-md">
-                            <AvatarImage src={u.profilePhoto} />
+                            <AvatarImage src={resolveSafeProfilePhotoUrl(u.profilePhoto)} />
                             <AvatarFallback className="bg-gradient-to-br from-green-500 to-green-600 text-white font-black text-sm">
                               {u.name.charAt(0).toUpperCase()}
                             </AvatarFallback>
                           </Avatar>
                           <div className={cn(
                             "absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 border-2 border-white dark:border-slate-800 rounded-full transition-colors duration-500",
-                            u.isOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600"
+                            liveOnline === true ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600"
                           )} />
                         </div>
                         <div className="ml-4 flex-1 min-w-0">
@@ -249,10 +251,14 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
                           <p className={cn("text-xs font-medium opacity-60 truncate", isDark ? "text-slate-400" : "text-slate-500")}>
                             {existingChat?.lastMessage ? (
                               <span className="text-green-500 italic">
-                                Last: {typeof existingChat.lastMessage === 'string' ? existingChat.lastMessage : (existingChat.lastMessage.content || 'Message received')}
+                                Last: {typeof existingChat.lastMessage === 'string'
+                                  ? existingChat.lastMessage
+                                  : existingChat.lastMessage.messageType === 'call_log'
+                                    ? (existingChat.lastMessage.callLog?.summaryText || 'Call summary')
+                                    : (existingChat.lastMessage.content || 'Message received')}
                               </span>
                             ) : (
-                              `${u.designation || 'Staff'} ${u.department ? `• ${u.department}` : ''}`
+                              `${u.designation || 'Staff'}${u.department ? ` • ${u.department}` : ''}${u.employeeId ? ` • ${u.employeeId}` : ''}`
                             )}
                           </p>
                         </div>
@@ -365,7 +371,7 @@ const AddChatModal: React.FC<AddChatModalProps> = ({ isOpen, onClose, permission
                             "h-10 w-10 border-2 shadow-sm transition-transform duration-300 group-active:scale-95",
                             isSelected ? "border-green-500/50 shadow-md shadow-green-500/10" : "border-white dark:border-slate-800"
                           )}>
-                            <AvatarImage src={u.profilePhoto} />
+                            <AvatarImage src={resolveSafeProfilePhotoUrl(u.profilePhoto)} />
                             <AvatarFallback className={cn(
                               "font-black text-sm text-white",
                               isSelected ? "bg-green-500" : "bg-slate-400"

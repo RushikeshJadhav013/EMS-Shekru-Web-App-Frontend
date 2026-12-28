@@ -40,7 +40,9 @@ import { useToast } from '@/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { formatInstantInIST, getISTDateGroupLabel } from '@/utils/istCalendar';
+import { formatInstantInIST, getISTDateGroupLabel, parseISTInstant } from '@/utils/istCalendar';
+import { getSyncedNowMs } from '@/services/serverTime';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
 import { cn } from '@/lib/utils';
 
@@ -104,6 +106,7 @@ const ChatBox: React.FC = () => {
     removeParticipants,
     loadMessages,
     loadAvailableUsers,
+    getUserPresence,
     setIsLightboxOpen
   } = useChat();
 
@@ -202,27 +205,45 @@ const ChatBox: React.FC = () => {
     return displayedChat?.createdBy?.toString() === user?.id?.toString() || user?.role === 'admin';
   }, [displayedChat, user]);
 
-  const isOtherParticipantOnline = useMemo(() => {
-    if (!displayedChat || displayedChat.type === 'group') return false;
+  const otherParticipantPresence = useMemo<boolean | undefined>(() => {
+    if (!displayedChat || displayedChat.type === 'group') return undefined;
     const currentUserId = user?.id?.toString();
     const otherParticipant = displayedChat.participants?.find(
       (p) => p.userId?.toString() !== currentUserId
     );
-    if (!otherParticipant) return false;
-    if (otherParticipant.isOnline === true) return true;
+    if (!otherParticipant) return undefined;
+    const livePresence = getUserPresence(otherParticipant.userId);
+    if (typeof livePresence === 'boolean') return livePresence;
+    if (typeof otherParticipant.isOnline === 'boolean') return otherParticipant.isOnline;
     const matchedUser = availableUsers?.find(
       (u) => u.id?.toString() === otherParticipant.userId?.toString()
     );
-    return matchedUser?.isOnline === true;
-  }, [displayedChat, availableUsers, user?.id]);
+    return typeof matchedUser?.isOnline === 'boolean' ? matchedUser.isOnline : undefined;
+  }, [displayedChat, availableUsers, user?.id, getUserPresence]);
 
   useEffect(() => {
-    if (activeChat && chatId && String(activeChat.id) === String(chatId) && messages.length > 0) {
-      const unreadMessageIds = messages
-        .filter(m => String(m.chatId) === String(chatId) && !m.isRead && m.senderId?.toString() !== user?.id?.toString())
-        .map(m => m.id);
-      if (unreadMessageIds.length > 0) markAsRead(activeChat.id, unreadMessageIds);
-    }
+    const syncReadIfVisible = () => {
+      if (typeof document !== 'undefined' && (document.hidden || document.visibilityState !== 'visible')) {
+        return;
+      }
+      if (activeChat && chatId && String(activeChat.id) === String(chatId) && messages.length > 0) {
+        const unreadMessageIds = messages
+          .filter(m => String(m.chatId) === String(chatId) && !m.isRead && m.senderId?.toString() !== user?.id?.toString())
+          .map(m => m.id);
+        if (unreadMessageIds.length > 0) {
+          void markAsRead(activeChat.id, unreadMessageIds);
+        }
+      }
+    };
+
+    syncReadIfVisible();
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    document.addEventListener('visibilitychange', syncReadIfVisible);
+    window.addEventListener('focus', syncReadIfVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', syncReadIfVisible);
+      window.removeEventListener('focus', syncReadIfVisible);
+    };
   }, [activeChat, chatId, messages, markAsRead, user?.id]);
 
   const handleExitChat = useCallback(() => {
@@ -348,9 +369,9 @@ const ChatBox: React.FC = () => {
   };
 
   const handleEditClick = (message: any) => {
-    // Check if within 2 minutes
-    const sentTime = new Date(message.timestamp).getTime();
-    const now = new Date().getTime();
+    // Check if within 2 minutes using synchronized server clock
+    const sentTime = parseISTInstant(message.timestamp)?.getTime() ?? new Date(message.timestamp).getTime();
+    const now = getSyncedNowMs();
     const diffMins = (now - sentTime) / (1000 * 60);
 
     if (diffMins > 2) {
@@ -499,12 +520,12 @@ const ChatBox: React.FC = () => {
 
   const chatAvatar = useMemo(() => {
     if (!displayedChat) return '';
-    if (displayedChat.type === 'group') return displayedChat.groupAvatar || '';
+    if (displayedChat.type === 'group') return resolveSafeProfilePhotoUrl(displayedChat.groupAvatar) || '';
     const currentUserId = user?.id?.toString();
     const otherParticipant = displayedChat.participants?.find((p: any) => p.userId?.toString() !== currentUserId);
     if (otherParticipant && availableUsers) {
       const userData = availableUsers.find(u => u.id?.toString() === otherParticipant.userId?.toString());
-      return userData?.profilePhoto || '';
+      return resolveSafeProfilePhotoUrl(userData?.profilePhoto || otherParticipant.profilePhoto) || '';
     }
     return '';
   }, [displayedChat, availableUsers, user]);
@@ -522,7 +543,7 @@ const ChatBox: React.FC = () => {
           ...msg,
           senderName: 'You',
           senderRole: user?.role,
-          senderAvatar: user?.profilePhoto
+          senderAvatar: resolveSafeProfilePhotoUrl(user?.profilePhoto),
         };
       }
 
@@ -533,7 +554,10 @@ const ChatBox: React.FC = () => {
         ...msg,
         senderName: userDetails?.name || participantDetails?.userName || msg.senderName || 'Team Member',
         senderRole: userDetails?.role || participantDetails?.userRole || msg.senderRole || 'employee',
-        senderAvatar: userDetails?.profilePhoto || msg.senderAvatar
+        senderEmployeeId: msg.senderEmployeeId || userDetails?.employeeId || participantDetails?.employeeId,
+        senderAvatar: resolveSafeProfilePhotoUrl(
+          userDetails?.profilePhoto || participantDetails?.profilePhoto || msg.senderAvatar,
+        ),
       };
     });
   }, [messages, availableUsers, displayedChat, chatId, user]);
@@ -690,7 +714,11 @@ const ChatBox: React.FC = () => {
             <div className={cn(
               "absolute -bottom-0.5 -right-0.5 h-3 w-3 border-2 rounded-full shadow-sm",
               isDark ? "border-[#202c33]" : "border-white",
-              displayedChat?.type === 'group' ? "bg-indigo-500" : (isOtherParticipantOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600")
+              displayedChat?.type === 'group'
+                ? "bg-indigo-500"
+                : otherParticipantPresence === true
+                  ? "bg-green-500"
+                  : "bg-slate-300 dark:bg-slate-600"
             )} />
           </div>
 
@@ -719,7 +747,11 @@ const ChatBox: React.FC = () => {
               </p>
             ) : (
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                {isOtherParticipantOnline ? 'Online' : 'Offline'}
+                {otherParticipantPresence === true
+                  ? 'Online'
+                  : otherParticipantPresence === false
+                    ? 'Offline'
+                    : ''}
               </p>
             )}
           </div>
@@ -1150,12 +1182,15 @@ const ChatBox: React.FC = () => {
                       <div key={p.userId} className="flex items-center justify-between p-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors group">
                         <div className="flex items-center gap-3">
                           <Avatar className="h-9 w-9">
-                            <AvatarImage src={memberDetails?.profilePhoto} />
+                            <AvatarImage src={resolveSafeProfilePhotoUrl(memberDetails?.profilePhoto || p.profilePhoto)} />
                             <AvatarFallback className="bg-slate-100 font-bold text-xs">{(memberDetails?.name || p.userName || 'M').charAt(0).toUpperCase()}</AvatarFallback>
                           </Avatar>
                           <div>
                             <p className="text-sm font-bold leading-none mb-1">{memberDetails?.name || p.userName} {p.userId === user?.id && <span className="text-[10px] text-green-500 font-black ml-1">(You)</span>}</p>
-                            <p className="text-[10px] font-medium text-slate-500 uppercase tracking-tighter">{memberDesignation}</p>
+                            <p className="text-[10px] font-medium text-slate-500 uppercase tracking-tighter">
+                              {memberDesignation}
+                              {(memberDetails?.employeeId || p.employeeId) ? ` • ${memberDetails?.employeeId || p.employeeId}` : ''}
+                            </p>
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -1262,7 +1297,7 @@ const ChatBox: React.FC = () => {
                     >
                       <div className="flex items-center gap-3">
                         <Avatar className="h-9 w-9">
-                          <AvatarImage src={u.profilePhoto} />
+                          <AvatarImage src={resolveSafeProfilePhotoUrl(u.profilePhoto)} />
                           <AvatarFallback className="bg-slate-100 font-bold text-xs">{u.name.charAt(0)}</AvatarFallback>
                         </Avatar>
                         <div>

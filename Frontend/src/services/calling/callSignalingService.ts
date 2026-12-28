@@ -13,6 +13,11 @@ export interface SignalingEventMeta {
 type SignalingListener = (payload: CallSignalingEvent, meta: SignalingEventMeta) => void;
 type StatusListener = (status: SignalingCapabilities) => void;
 type ReconnectListener = (meta: SignalingEventMeta) => void;
+export type RawSocketEventListener = (
+  eventName: string,
+  payload: unknown,
+  meta: SignalingEventMeta,
+) => void;
 
 export const CONFIRMED_SOCKET_PATH = '/socket.io';
 export const CONFIRMED_SOCKET_NAMESPACE = '/';
@@ -318,6 +323,8 @@ class CallSignalingService {
   private listeners = new Set<SignalingListener>();
   private statusListeners = new Set<StatusListener>();
   private reconnectListeners = new Set<ReconnectListener>();
+  private customEventListeners = new Map<string, Set<RawSocketEventListener>>();
+  private boundCustomHandlers = new Map<string, (rawPayload: unknown) => void>();
   private currentUserId: string | null = null;
   private currentToken: string | null = null;
   private currentCompanySlug: string | null = null;
@@ -795,6 +802,10 @@ class CallSignalingService {
           }
         });
       });
+
+      this.customEventListeners.forEach((_listeners, eventName) => {
+        this.attachCustomEventToSocket(eventName, socket, myGen);
+      });
     } catch {
       this.updateCapabilities({
         configured: true,
@@ -851,7 +862,72 @@ class CallSignalingService {
     return this.currentUserId;
   }
 
+  getActiveSessionMeta(): SignalingEventMeta {
+    return {
+      userId: this.currentUserId,
+      scopeKey: this.currentScopeKey,
+      socketGeneration: this.socketGeneration,
+    };
+  }
+
+  /**
+   * Registers a scoped raw event listener on the shared authenticated Socket.IO client
+   * (used by non-calling modules like Chat without opening duplicate sockets or
+   * disturbing calling event listeners).
+   */
+  subscribeEvent(eventName: string, listener: RawSocketEventListener): () => void {
+    const cleanEvent = (eventName || '').trim();
+    if (!cleanEvent) {
+      return () => {};
+    }
+    let set = this.customEventListeners.get(cleanEvent);
+    if (!set) {
+      set = new Set();
+      this.customEventListeners.set(cleanEvent, set);
+    }
+    set.add(listener);
+
+    if (this.socket && !this.boundCustomHandlers.has(cleanEvent)) {
+      this.attachCustomEventToSocket(cleanEvent, this.socket, this.socketGeneration);
+    }
+
+    return () => {
+      const targetSet = this.customEventListeners.get(cleanEvent);
+      if (!targetSet) return;
+      targetSet.delete(listener);
+      if (targetSet.size === 0) {
+        this.customEventListeners.delete(cleanEvent);
+        const handler = this.boundCustomHandlers.get(cleanEvent);
+        if (handler && this.socket) {
+          this.socket.off(cleanEvent, handler);
+        }
+        this.boundCustomHandlers.delete(cleanEvent);
+      }
+    };
+  }
+
+  private attachCustomEventToSocket(eventName: string, socket: Socket, myGen: number): void {
+    const existing = this.boundCustomHandlers.get(eventName);
+    if (existing) {
+      socket.off(eventName, existing);
+    }
+    const handler = (rawPayload: unknown) => {
+      if (this.socket !== socket || this.socketGeneration !== myGen) return;
+      const set = this.customEventListeners.get(eventName);
+      if (!set || set.size === 0) return;
+      const meta: SignalingEventMeta = {
+        userId: this.currentUserId,
+        scopeKey: this.currentScopeKey,
+        socketGeneration: myGen,
+      };
+      set.forEach((cb) => cb(eventName, rawPayload, meta));
+    };
+    this.boundCustomHandlers.set(eventName, handler);
+    socket.on(eventName, handler);
+  }
+
   private teardownSocket(): void {
+    this.boundCustomHandlers.clear();
     if (this.socket) {
       this.socket.io?.removeAllListeners();
       this.socket.removeAllListeners();

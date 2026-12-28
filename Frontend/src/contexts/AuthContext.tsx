@@ -33,7 +33,7 @@ interface AuthContextType {
   setShowDeadlineWarnings: (show: boolean) => void;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 // Mock user data for demo
 const mockUsers: Record<string, User> = {

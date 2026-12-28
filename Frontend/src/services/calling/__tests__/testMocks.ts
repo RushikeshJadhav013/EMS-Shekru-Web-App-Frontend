@@ -65,6 +65,8 @@ export function installGlobalMocks(): void {
       triggerMockWindowEvent(evt.type, evt);
       return true;
     },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
     location: {
       origin: 'https://testing.staffly.space',
       href: 'https://testing.staffly.space',
@@ -314,6 +316,15 @@ export class Room {
     set.add(fn);
     return this;
   }
+
+  off(event: string, fn?: (...args: unknown[]) => void) {
+    if (!fn) {
+      this.handlers.delete(event);
+      return this;
+    }
+    this.handlers.get(event)?.delete(fn);
+    return this;
+  }
   emit(event: string, ...args: unknown[]) {
     this.handlers.get(event)?.forEach((fn) => fn(...args));
   }
@@ -364,6 +375,15 @@ export class MockSocketManager {
       this.handlers.set(event, set);
     }
     set.add(fn);
+    return this;
+  }
+
+  off(event: string, fn?: (...args: unknown[]) => void) {
+    if (!fn) {
+      this.handlers.delete(event);
+      return this;
+    }
+    this.handlers.get(event)?.delete(fn);
     return this;
   }
   emit(event: string, ...args: unknown[]) {
@@ -421,6 +441,15 @@ export class MockSocket {
       this.handlers.set(event, set);
     }
     set.add(fn);
+    return this;
+  }
+
+  off(event: string, fn?: (...args: unknown[]) => void) {
+    if (!fn) {
+      this.handlers.delete(event);
+      return this;
+    }
+    this.handlers.get(event)?.delete(fn);
     return this;
   }
 

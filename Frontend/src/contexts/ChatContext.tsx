@@ -3,6 +3,21 @@ import { useLocation } from 'react-router-dom';
 import { Chat, ChatMessage, User } from '@/types';
 import { chatService } from '@/services/chatService';
 import {
+  chatRealtimeService,
+  normalizePresenceUserId,
+} from '@/services/chat/chatRealtimeService';
+import {
+  applyIncomingChatNotificationToChats,
+  applyPresenceListToMap,
+  applyPresenceTransitionToMap,
+  BoundedChatKeyCache,
+  mergeChatsPreservingFreshState,
+  mergeOrDeduplicateMessages,
+  resolveUserOnlineStatus,
+  upsertChatSession,
+} from '@/services/chat/chatStateHelpers';
+import { callRingtoneService } from '@/services/calling/callRingtoneService';
+import {
   apiService,
   extractRouteCompanySlug,
   STAFFLY_SCOPE_CHANGED_EVENT,
@@ -35,6 +50,8 @@ interface ChatContextType {
   activeChat: Chat | null;
   messages: ChatMessage[];
   availableUsers: User[];
+  presenceByUserId: Record<string, boolean>;
+  getUserPresence: (userId?: string | number | null) => boolean | undefined;
   isLoading: boolean;
   chatsLoadStatus: ChatLoadStatus;
   chatsError: string | null;
@@ -50,7 +67,7 @@ interface ChatContextType {
   retryLoadChats: () => Promise<void>;
   resolveConversation: (chatId: string | null, senderId?: string | null, forceRetry?: boolean) => Promise<void>;
   retryResolveConversation: () => Promise<void>;
-  loadMessages: (chatId: string, type?: 'individual' | 'group') => Promise<void>;
+  loadMessages: (chatId: string, type?: 'individual' | 'group', silent?: boolean) => Promise<void>;
   loadAvailableUsers: () => Promise<void>;
   markAsRead: (chatId: string, messageIds: string[]) => Promise<void>;
   deleteMessage: (messageId: string) => Promise<void>;
@@ -66,12 +83,26 @@ interface ChatContextType {
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
+function isActiveChatWindowFocused(targetChatId?: string | null, activeChat?: Chat | null): boolean {
+  if (!targetChatId || !activeChat || String(activeChat.id) !== String(targetChatId)) {
+    return false;
+  }
+  if (typeof document === 'undefined') return false;
+  return (
+    !document.hidden &&
+    document.visibilityState === 'visible' &&
+    typeof document.hasFocus === 'function' &&
+    document.hasFocus()
+  );
+}
+
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [chats, setChats] = useState<Chat[]>([]);
   const [activeChat, setActiveChat] = useState<Chat | null>(null);
   const [resolvedChat, setResolvedChat] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [availableUsers, setAvailableUsers] = useState<User[]>([]);
+  const [presenceByUserId, setPresenceByUserId] = useState<Record<string, boolean>>({});
   const [isLoading, setIsLoading] = useState(false);
   const [chatsLoadStatus, setChatsLoadStatus] = useState<ChatLoadStatus>('INITIALIZING');
   const [chatsError, setChatsError] = useState<string | null>(null);
@@ -129,13 +160,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Stable refs — lets async callbacks read latest state without stale closures or extra deps
   const chatsRef = useRef<Chat[]>([]);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const availableUsersRef = useRef<User[]>([]);
+  const presenceRef = useRef<Record<string, boolean>>({});
   const chatsLoadStatusRef = useRef<ChatLoadStatus>(chatsLoadStatus);
   const chatsErrorRef = useRef<string | null>(chatsError);
   const scopeKeyRef = useRef<string>(currentScopeKey);
+  const companySlugRef = useRef<string>(effectiveScope.companySlug || '');
   const hasChatBaselineRef = useRef<boolean>(false);
-  const seenChatMsgIdsRef = useRef<Set<string>>(new Set());
+  const seenChatMsgIdsRef = useRef<BoundedChatKeyCache>(new BoundedChatKeyCache({ maxSize: 600 }));
+  const recentlyReadMsgIdsRef = useRef<BoundedChatKeyCache>(new BoundedChatKeyCache({ maxSize: 600, ttlMs: 120_000 }));
   const chatsAbortRef = useRef<AbortController | null>(null);
   const chatsRequestGenRef = useRef<number>(0);
+  const chatsInFlightRef = useRef<{ scopeKey: string; promise: Promise<void> } | null>(null);
+  const usersInFlightRef = useRef<{ scopeKey: string; promise: Promise<void> } | null>(null);
+  const messagesInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+  const privateChatInFlightRef = useRef<Map<string, Promise<Chat>>>(new Map());
   const resolveAbortRef = useRef<AbortController | null>(null);
   const resolveRequestGenRef = useRef<number>(0);
   const verifiedKeyCacheRef = useRef<{ key: string; status: ChatLoadStatus } | null>(null);
@@ -144,72 +183,111 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     senderId: null,
   });
 
-  useEffect(() => {
-    chatsRef.current = chats;
-  }, [chats]);
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-  useEffect(() => {
-    chatsLoadStatusRef.current = chatsLoadStatus;
-  }, [chatsLoadStatus]);
-  useEffect(() => {
-    chatsErrorRef.current = chatsError;
-  }, [chatsError]);
-  useEffect(() => {
-    scopeKeyRef.current = currentScopeKey;
-  }, [currentScopeKey]);
+  chatsRef.current = chats;
+  messagesRef.current = messages;
+  availableUsersRef.current = availableUsers;
+  presenceRef.current = presenceByUserId;
+  chatsLoadStatusRef.current = chatsLoadStatus;
+  chatsErrorRef.current = chatsError;
+  scopeKeyRef.current = currentScopeKey;
+  companySlugRef.current = effectiveScope.companySlug || '';
 
-  // RBAC Filtering logic
-  const isUserVisible = useCallback((targetUser: { role: string; department?: string; id: string }) => {
-    if (!user) return false;
-    if (user.id === targetUser.id) return true;
+  const getUserPresence = useCallback((userId?: string | number | null): boolean | undefined => {
+    const uid = normalizePresenceUserId(userId);
+    if (!uid) return undefined;
+    const matchedUser = availableUsersRef.current.find(
+      (u) => normalizePresenceUserId(u.id) === uid || String(u.id) === String(userId),
+    );
+    return resolveUserOnlineStatus(uid, {
+      presenceByUserId: presenceRef.current,
+      userRecord: matchedUser,
+    });
+  }, []);
 
-    const cr = user.role;
-    const cd = user.department || '';
-    const tr = targetUser.role;
-    const td = targetUser.department || '';
+  const notifyIncomingChatMessage = useCallback(
+    (
+      chat: Pick<Chat, 'id' | 'name' | 'type'> | undefined,
+      msg: ChatMessage | null | undefined,
+      targetScopeKey: string,
+      targetUser: { id?: string | number; role?: string } | null | undefined,
+    ) => {
+      if (!targetUser?.id || !msg || !msg.id) return;
+      const chatId = String(chat?.id || msg.chatId || '').trim();
+      const msgIdStr = String(msg.id).trim();
+      if (!chatId || !msgIdStr) return;
 
-    // Admin & HR: Can chat with everyone
-    if (cr === 'admin' || cr === 'hr') return true;
+      const scopedDedupKey = `${targetScopeKey}:${chatId}:${msgIdStr}`;
+      if (seenChatMsgIdsRef.current.has(scopedDedupKey)) return;
+      seenChatMsgIdsRef.current.add(scopedDedupKey);
 
-    // Manager Visibility
-    if (cr === 'manager') {
-      // Admin, HR, All Managers
-      if (['admin', 'hr', 'manager'].includes(tr)) return true;
-      // Own department (TL, Employee)
-      return td === cd;
-    }
+      if (!areAppNotificationsEnabled()) return;
 
-    // Team Lead Visibility
-    if (cr === 'team_lead') {
-      // Admin, HR
-      if (['admin', 'hr'].includes(tr)) return true;
-      // Own department (Manager, TL, Emp)
-      return td === cd;
-    }
+      // Never alert for messages sent by the currently logged-in user
+      if (
+        msg.senderId &&
+        normalizePresenceUserId(msg.senderId) === normalizePresenceUserId(targetUser.id)
+      ) {
+        return;
+      }
 
-    // Employee Visibility
-    if (cr === 'employee') {
-      // Admin, HR
-      if (['admin', 'hr'].includes(tr)) return true;
-      // Own department (Manager, TL, Emp)
-      return td === cd;
-    }
+      // Never alert or play duplicate sound if already genuinely visible in focused active chat
+      if (isActiveChatWindowFocused(chatId, activeChatRef.current)) {
+        return;
+      }
 
-    return false;
-  }, [user]);
+      // Never disturb an active incoming call ringtone
+      if (!callRingtoneService.isRingingActive()) {
+        playNotificationChime();
+      }
+
+      const senderName = msg.senderName || chat?.name || 'Teammate';
+      const title =
+        chat?.type === 'group'
+          ? `${chat?.name || 'Group Chat'} • ${senderName}`
+          : `New message from ${senderName}`;
+      const body =
+        msg.messageType === 'call_log'
+          ? msg.callLog?.summaryText || 'Call summary'
+          : msg.messageType === 'image'
+            ? 'Sent an image'
+            : msg.messageType === 'file'
+              ? 'Sent a file'
+              : msg.content || 'Sent you a message';
+
+      const { url, state } = getChatNavigationUrl(
+        targetUser.role,
+        chatId,
+        msg.senderId,
+        companySlugRef.current || undefined,
+      );
+      showNativeDesktopNotification({
+        title,
+        body,
+        tag: `staffly-chat-msg-${msgIdStr}`,
+        url,
+        state,
+        type: 'chat',
+        userId: String(targetUser.id),
+        companySlug: companySlugRef.current || undefined,
+      });
+    },
+    [],
+  );
 
   // Calculate total unread count
   const unreadCount = chats.reduce((total, chat) => total + chat.unreadCount, 0);
 
-  // Load chats
-  const loadChats = useCallback(async (silent = false) => {
+  // Load chats (with in-flight deduplication and stale-response protection)
+  const loadChats = useCallback(async (silent = false): Promise<void> => {
     const activeUser = user;
     const activeScopeKey = scopeKeyRef.current;
     if (authLoading || !activeUser || !activeScopeKey) {
       setChatsLoadStatus(!authLoading && !activeUser ? 'EMPTY' : 'INITIALIZING');
       return;
+    }
+
+    if (silent && chatsInFlightRef.current?.scopeKey === activeScopeKey) {
+      return chatsInFlightRef.current.promise;
     }
 
     const requestGen = ++chatsRequestGenRef.current;
@@ -225,733 +303,829 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setChatsError(null);
     }
 
-    try {
-      const fetchedChats = await chatService.getChats({ signal: controller.signal });
-      if (
-        chatsRequestGenRef.current !== requestGen ||
-        scopeKeyRef.current !== activeScopeKey ||
-        controller.signal.aborted
-      ) {
-        return;
-      }
-
-      const prevChats = chatsRef.current;
-
-      const notifyIncomingChatMessage = (chat: Chat, msg?: ChatMessage | null) => {
-        if (!activeUser || !msg || !msg.id) return;
-        if (!areAppNotificationsEnabled()) return;
-
-        const msgIdStr = String(msg.id);
-        if (seenChatMsgIdsRef.current.has(msgIdStr)) return;
-        seenChatMsgIdsRef.current.add(msgIdStr);
-        if (seenChatMsgIdsRef.current.size > 500) {
-          const oldest = seenChatMsgIdsRef.current.values().next().value;
-          if (oldest) seenChatMsgIdsRef.current.delete(oldest);
+    const run = (async () => {
+      try {
+        const fetchedChats = await chatService.getChats({
+          signal: controller.signal,
+          currentUserId: String(activeUser.id),
+        });
+        if (
+          chatsRequestGenRef.current !== requestGen ||
+          scopeKeyRef.current !== activeScopeKey ||
+          controller.signal.aborted
+        ) {
+          return;
         }
 
-        // Never notify for messages sent by the currently logged-in user
-        if (msg.senderId && String(msg.senderId) === String(activeUser.id)) return;
+        const prevChats = chatsRef.current;
 
-        // Skip alerting if the user is actively viewing this exact open conversation
-        const isViewingSameChatFocused =
-          activeChatRef.current &&
-          String(activeChatRef.current.id) === String(chat.id) &&
-          typeof document !== 'undefined' &&
-          !document.hidden &&
-          document.visibilityState === 'visible' &&
-          document.hasFocus();
-        if (isViewingSameChatFocused) return;
-
-        const senderName = msg.senderName || chat.name || 'Teammate';
-        const title = chat.type === 'group'
-          ? `${chat.name || 'Group Chat'} • ${senderName}`
-          : `New message from ${senderName}`;
-        const body =
-          msg.messageType === 'image'
-            ? 'Sent an image'
-            : msg.messageType === 'file'
-              ? 'Sent a file'
-              : msg.content || 'Sent you a message';
-
-        playNotificationChime();
-
-        const { url, state } = getChatNavigationUrl(activeUser.role, chat.id, msg.senderId);
-        showNativeDesktopNotification({
-          title,
-          body,
-          tag: `staffly-chat-msg-${msgIdStr}`,
-          url,
-          state,
-          type: 'chat',
-        });
-      };
-
-      if (!hasChatBaselineRef.current) {
-        hasChatBaselineRef.current = true;
+        // Seed any explicit server-reported participant presence into presence map
         fetchedChats.forEach((fc) => {
-          if (fc.lastMessage?.id) {
-            seenChatMsgIdsRef.current.add(String(fc.lastMessage.id));
-          }
+          fc.participants?.forEach((p) => {
+            if (typeof p.isOnline === 'boolean') {
+              setPresenceByUserId((prev) => applyPresenceTransitionToMap(prev, p.userId, Boolean(p.isOnline)));
+            }
+          });
         });
-      } else {
-        fetchedChats.forEach((fc) => {
-          const lastMsg = fc.lastMessage;
-          if (!lastMsg?.id || !lastMsg.content) return;
-          const prevMatch = prevChats.find((p) => String(p.id) === String(fc.id));
-          const prevMsgId = prevMatch?.lastMessage?.id ? String(prevMatch.lastMessage.id) : null;
-          const isNewerMsg = prevMsgId ? String(lastMsg.id) !== prevMsgId : fc.unreadCount > 0;
-          if (isNewerMsg && (fc.unreadCount > 0 || prevMatch !== undefined)) {
-            notifyIncomingChatMessage(fc, lastMsg);
-          } else {
-            seenChatMsgIdsRef.current.add(String(lastMsg.id));
-          }
+
+        if (!hasChatBaselineRef.current) {
+          hasChatBaselineRef.current = true;
+          fetchedChats.forEach((fc) => {
+            if (fc.lastMessage?.id) {
+              seenChatMsgIdsRef.current.add(`${activeScopeKey}:${fc.id}:${fc.lastMessage.id}`);
+            }
+          });
+        } else {
+          fetchedChats.forEach((fc) => {
+            const lastMsg = fc.lastMessage;
+            if (!lastMsg?.id || !lastMsg.content) return;
+            const prevMatch = prevChats.find((p) => String(p.id) === String(fc.id));
+            const prevMsgId = prevMatch?.lastMessage?.id ? String(prevMatch.lastMessage.id) : null;
+            const isNewerMsg = prevMsgId ? String(lastMsg.id) !== prevMsgId : fc.unreadCount > 0;
+            if (isNewerMsg && (fc.unreadCount > 0 || prevMatch !== undefined)) {
+              notifyIncomingChatMessage(fc, lastMsg, activeScopeKey, activeUser);
+            } else {
+              seenChatMsgIdsRef.current.add(`${activeScopeKey}:${fc.id}:${lastMsg.id}`);
+            }
+          });
+        }
+
+        const focusedChatId =
+          activeChatRef.current && isActiveChatWindowFocused(activeChatRef.current.id, activeChatRef.current)
+            ? String(activeChatRef.current.id)
+            : null;
+
+        setChats((prev) =>
+          mergeChatsPreservingFreshState(prev, fetchedChats, {
+            recentlyReadChatMsgs: recentlyReadMsgIdsRef.current,
+            scopeKey: activeScopeKey,
+            activeVisibleChatId: focusedChatId,
+          }),
+        );
+
+        setChatsError(null);
+        setChatsLoadStatus(fetchedChats.length === 0 ? 'EMPTY' : 'SUCCESS');
+
+        const chatsToSync = fetchedChats.filter((c) => {
+          if (!c.lastMessage || !c.lastMessage.timestamp) return false;
+          if (!c.lastMessage.content) return true;
+          if (!silent) return true;
+          const prevMatch = prevChats.find((p) => String(p.id) === String(c.id));
+          const prevTime = prevMatch?.lastMessage?.timestamp
+            ? (parseISTInstant(prevMatch.lastMessage.timestamp)?.getTime() ?? 0)
+            : 0;
+          const currTime = parseISTInstant(c.lastMessage.timestamp)?.getTime() ?? 0;
+          return currTime > prevTime;
         });
+
+        if (chatsToSync.length > 0) {
+          void Promise.all(
+            chatsToSync.map(async (chat) => {
+              try {
+                const msgs = await chatService.getChatMessages(chat.id, chat.type, 1, 1, {
+                  signal: controller.signal,
+                  currentUserId: String(activeUser.id),
+                });
+                if (
+                  chatsRequestGenRef.current !== requestGen ||
+                  scopeKeyRef.current !== activeScopeKey
+                ) {
+                  return;
+                }
+                if (msgs.length > 0) {
+                  const actualLatestMessage = msgs[0];
+                  if (silent && chat.unreadCount > 0) {
+                    notifyIncomingChatMessage(chat, actualLatestMessage, activeScopeKey, activeUser);
+                  } else if (actualLatestMessage?.id) {
+                    seenChatMsgIdsRef.current.add(
+                      `${activeScopeKey}:${chat.id}:${actualLatestMessage.id}`,
+                    );
+                  }
+                  setChats((prev) =>
+                    prev.map((c) => {
+                      if (String(c.id) !== String(chat.id)) return c;
+                      if (
+                        c.lastMessage?.id === actualLatestMessage.id &&
+                        c.lastMessage?.content === actualLatestMessage.content
+                      ) {
+                        return c;
+                      }
+                      return {
+                        ...c,
+                        lastMessage: actualLatestMessage,
+                        updatedAt: actualLatestMessage.timestamp || c.updatedAt,
+                      };
+                    }),
+                  );
+                }
+              } catch {
+                // Individual preview message fetch error does not invalidate session list
+              }
+            }),
+          );
+        }
+      } catch (error) {
+        if (
+          isAbortedRequestError(error) ||
+          chatsRequestGenRef.current !== requestGen ||
+          scopeKeyRef.current !== activeScopeKey
+        ) {
+          return;
+        }
+
+        const safeMessage = mapChatErrorMessage(error, 'list');
+        setChatsError(safeMessage);
+
+        if (chatsRef.current.length > 0) {
+          setChatsLoadStatus('SUCCESS');
+        } else {
+          setChatsLoadStatus(isUnauthorizedError(error) ? 'UNAUTHORIZED' : 'NETWORK_ERROR');
+        }
+      } finally {
+        if (chatsInFlightRef.current?.promise === run) {
+          chatsInFlightRef.current = null;
+        }
+        if (chatsAbortRef.current === controller) {
+          chatsAbortRef.current = null;
+        }
+        if (chatsRequestGenRef.current === requestGen && !silent) {
+          setIsLoading(false);
+        }
+      }
+    })();
+
+    chatsInFlightRef.current = { scopeKey: activeScopeKey, promise: run };
+    return run;
+  }, [authLoading, notifyIncomingChatMessage, user]);
+
+  // Load messages for a specific chat (with per-chat in-flight coalescing)
+  const loadMessages = useCallback(
+    async (chatId: string, type?: 'individual' | 'group', silent = false) => {
+      const scopeAtStart = scopeKeyRef.current;
+      const cleanChatId = String(chatId || '').trim();
+      if (!scopeAtStart || !cleanChatId) return;
+
+      const flightKey = `${scopeAtStart}:${cleanChatId}`;
+      const existingFlight = messagesInFlightRef.current.get(flightKey);
+      if (silent && existingFlight) {
+        return existingFlight;
       }
 
-      setChats(prev => {
-        // ... (rest of existing setChats logic)
-        return fetchedChats.map(fc => {
-          const localMatch = prev.find(p => String(p.id) === String(fc.id));
-          if (localMatch && localMatch.lastMessage && fc.lastMessage) {
-            const localTime = parseISTInstant(localMatch.lastMessage.timestamp)?.getTime() ?? 0;
-            const fetchedTime = parseISTInstant(fc.lastMessage.timestamp)?.getTime() ?? 0;
+      const hasMessages = messagesRef.current.some((m) => String(m.chatId) === cleanChatId);
+      if (!silent && !hasMessages) setIsLoading(true);
 
-            if (localTime > fetchedTime) {
-              return {
-                ...fc,
-                lastMessage: localMatch.lastMessage,
-                updatedAt: localMatch.updatedAt || localMatch.lastMessage.timestamp,
-                unreadCount: fc.unreadCount
-              };
-            }
+      const run = (async () => {
+        try {
+          let chatType = type;
+          if (!chatType) {
+            const chat = chatsRef.current.find((c) => String(c.id) === cleanChatId);
+            chatType = chat?.type || (cleanChatId.includes('_') ? 'individual' : 'group');
           }
-          return fc;
-        });
-      });
 
-      setChatsError(null);
-      setChatsLoadStatus(fetchedChats.length === 0 ? 'EMPTY' : 'SUCCESS');
+          const fetchedMessages = await chatService.getChatMessages(cleanChatId, chatType, 1, 50, {
+            currentUserId: user?.id ? String(user.id) : undefined,
+          });
 
-      const chatsToSync = fetchedChats.filter(c => {
-        if (!c.lastMessage || !c.lastMessage.timestamp) return false;
-        if (!c.lastMessage.content) return true;
-        if (!silent) return true;
-        const prevMatch = prevChats.find(p => String(p.id) === String(c.id));
-        const prevTime = prevMatch?.lastMessage?.timestamp
-          ? (parseISTInstant(prevMatch.lastMessage.timestamp)?.getTime() ?? 0)
-          : 0;
-        const currTime = parseISTInstant(c.lastMessage.timestamp)?.getTime() ?? 0;
-        return currTime > prevTime;
-      });
-      if (chatsToSync.length > 0) {
-        Promise.all(chatsToSync.map(async chat => {
-          try {
-            // Fetch the truly latest message for each chat
-            const msgs = await chatService.getChatMessages(chat.id, chat.type, 1, 1, {
-              signal: controller.signal,
-            });
-            if (
-              chatsRequestGenRef.current !== requestGen ||
-              scopeKeyRef.current !== activeScopeKey
-            ) {
-              return;
+          if (
+            scopeKeyRef.current !== scopeAtStart ||
+            !activeChatRef.current ||
+            String(activeChatRef.current.id) !== cleanChatId
+          ) {
+            return;
+          }
+
+          const serverMessages = [...fetchedMessages].reverse();
+          serverMessages.forEach((sm) => {
+            if (sm.id) {
+              seenChatMsgIdsRef.current.add(`${scopeAtStart}:${cleanChatId}:${sm.id}`);
             }
-            if (msgs.length > 0) {
-              // API returns [newest, second newest, ...] so index 0 is the latest
-              const actualLatestMessage = msgs[0];
-              if (silent && chat.unreadCount > 0) {
-                notifyIncomingChatMessage(chat, actualLatestMessage);
-              } else if (actualLatestMessage?.id) {
-                seenChatMsgIdsRef.current.add(String(actualLatestMessage.id));
+          });
+
+          setMessages((prev) => {
+            const sameChatPrev = prev.filter((m) => String(m.chatId) === cleanChatId);
+            let mergedList: ChatMessage[] = serverMessages.map((sm) => {
+              const localMatch = sameChatPrev.find((pm) => pm.id === sm.id);
+              const isLocallyRead =
+                Boolean(sm.id) &&
+                recentlyReadMsgIdsRef.current.has(`${scopeAtStart}:${cleanChatId}:${sm.id}`);
+              const base =
+                localMatch && localMatch.content.length > sm.content.length
+                  ? { ...sm, content: localMatch.content, messageType: localMatch.messageType }
+                  : sm;
+              return isLocallyRead && !base.isRead ? { ...base, isRead: true } : base;
+            });
+
+            // Reconcile unsent optimistic messages and recent socket messages not yet reflected in REST
+            const localAndRecent = sameChatPrev.filter((m) => {
+              if (typeof m.id === 'string' && m.id.startsWith('local_')) {
+                const lmMs = parseISTInstant(m.timestamp)?.getTime() ?? 0;
+                return !mergedList.some((sm) => {
+                  if (sm.senderId !== m.senderId || sm.messageType !== m.messageType) return false;
+                  const sameContent = m.messageType === 'text' ? sm.content === m.content : true;
+                  if (!sameContent) return false;
+                  const smMs = parseISTInstant(sm.timestamp)?.getTime();
+                  return smMs !== undefined ? Math.abs(smMs - lmMs) < 120_000 : true;
+                });
               }
-              setChats(prev => prev.map(c => {
-                if (String(c.id) !== String(chat.id)) return c;
-                if (c.lastMessage?.id === actualLatestMessage.id && c.lastMessage?.content === actualLatestMessage.content) {
+              if (m.id && !mergedList.some((sm) => String(sm.id) === String(m.id))) {
+                const msgMs = parseISTInstant(m.timestamp)?.getTime();
+                return msgMs !== undefined && Math.abs(getSyncedNowMs() - msgMs) < 30_000;
+              }
+              return false;
+            });
+
+            for (const extra of localAndRecent) {
+              mergedList = mergeOrDeduplicateMessages(mergedList, extra);
+            }
+
+            return mergedList;
+          });
+
+          if (serverMessages.length > 0) {
+            const latest = serverMessages[serverMessages.length - 1];
+            setChats((prevChats) =>
+              prevChats.map((c) => {
+                if (String(c.id) !== cleanChatId) return c;
+                const prevTs = parseISTInstant(c.lastMessage?.timestamp)?.getTime() ?? 0;
+                const nextTs = parseISTInstant(latest.timestamp)?.getTime() ?? 0;
+                if (nextTs < prevTs && c.lastMessage?.id) {
                   return c;
                 }
-                return { ...c, lastMessage: actualLatestMessage, updatedAt: actualLatestMessage.timestamp };
-              }));
-            }
-          } catch {
-            // Individual preview message fetch error does not invalidate the loaded session list
-          }
-        }));
-      }
-
-    } catch (error) {
-      if (
-        isAbortedRequestError(error) ||
-        chatsRequestGenRef.current !== requestGen ||
-        scopeKeyRef.current !== activeScopeKey
-      ) {
-        return;
-      }
-
-      const safeMessage = mapChatErrorMessage(error, 'list');
-      setChatsError(safeMessage);
-
-      // Preserve existing valid conversations on transient background refresh failures
-      if (chatsRef.current.length > 0) {
-        setChatsLoadStatus('SUCCESS');
-      } else {
-        setChatsLoadStatus(isUnauthorizedError(error) ? 'UNAUTHORIZED' : 'NETWORK_ERROR');
-      }
-    } finally {
-      if (chatsAbortRef.current === controller) {
-        chatsAbortRef.current = null;
-      }
-      if (chatsRequestGenRef.current === requestGen && !silent) {
-        setIsLoading(false);
-      }
-    }
-  }, [authLoading, user]);
-
-  // Load messages for a specific chat
-  const loadMessages = useCallback(async (chatId: string, type?: 'individual' | 'group', silent = false) => {
-    const scopeAtStart = scopeKeyRef.current;
-    if (!scopeAtStart) return;
-
-    // Only show loading if we don't have any messages yet for this chat
-    const hasMessages = messagesRef.current.some(m => String(m.chatId) === String(chatId));
-    if (!silent && !hasMessages) setIsLoading(true);
-    try {
-      let chatType = type;
-      if (!chatType) {
-        // Use ref instead of closing over chats state — avoids dependency on chats
-        const chat = chatsRef.current.find(c => String(c.id) === String(chatId));
-        chatType = chat?.type || (chatId.includes('_') ? 'individual' : 'group');
-      }
-
-      const fetchedMessages = await chatService.getChatMessages(chatId, chatType);
-
-      // Guard against stale response if scope changed, user switched to another chat, or exited while loading
-      if (
-        scopeKeyRef.current !== scopeAtStart ||
-        !activeChatRef.current ||
-        String(activeChatRef.current.id) !== String(chatId)
-      ) {
-        return;
-      }
-
-      const serverMessages = [...fetchedMessages].reverse();
-
-      setMessages(prev => {
-        const sameChatPrev = prev.filter(m => String(m.chatId) === String(chatId));
-        const mergedServerMessages = serverMessages.map(sm => {
-          const localMatch = sameChatPrev.find(pm => pm.id === sm.id);
-          if (localMatch && localMatch.content.length > sm.content.length) {
-            return { ...sm, content: localMatch.content, messageType: localMatch.messageType };
-          }
-          return sm;
-        });
-
-        const localOnly = sameChatPrev.filter(m => typeof m.id === 'string' && m.id.startsWith('local_'));
-        const unsyncedLocals = localOnly.filter(lm => {
-          const lmMs = parseISTInstant(lm.timestamp)?.getTime() ?? 0;
-          return !mergedServerMessages.some(sm => {
-            if (sm.senderId !== lm.senderId || sm.messageType !== lm.messageType) return false;
-            const sameContent = lm.messageType === 'text' ? sm.content === lm.content : true;
-            if (!sameContent) return false;
-            const smMs = parseISTInstant(sm.timestamp)?.getTime();
-            return smMs !== undefined ? Math.abs(smMs - lmMs) < 120_000 : true;
-          });
-        });
-
-        const existingIds = new Set(mergedServerMessages.map(m => m.id));
-        const missingButRecent = sameChatPrev.filter(m => {
-          if (typeof m.id !== 'string' || m.id.startsWith('local_') || existingIds.has(m.id)) return false;
-          const msgMs = parseISTInstant(m.timestamp)?.getTime();
-          return msgMs !== undefined && Math.abs(getSyncedNowMs() - msgMs) < 15000;
-        });
-
-        return [...mergedServerMessages, ...unsyncedLocals, ...missingButRecent];
-      });
-
-      if (serverMessages.length > 0) {
-        const latest = serverMessages[serverMessages.length - 1];
-        setChats(prevChats => prevChats.map(c =>
-          String(c.id) === String(chatId) && (c.lastMessage?.id !== latest.id || c.lastMessage?.content !== latest.content)
-            ? { ...c, lastMessage: latest, updatedAt: latest.timestamp }
-            : c
-        ));
-      }
-    } catch (error) {
-      console.error('Failed to load messages:', error);
-    } finally {
-      if (!silent) setIsLoading(false);
-    }
-  }, []); // No deps: uses chatsRef.current and activeChatRef.current
-
-  // Load available users — only depends on user, not on isUserVisible
-  const loadAvailableUsers = useCallback(async () => {
-    if (!user) return;
-
-    try {
-      const users = await chatService.getAvailableUsers();
-      setAvailableUsers(users);
-    } catch (error) {
-      console.error('Failed to load available users:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to load available users',
-        variant: 'destructive',
-      });
-    }
-  }, [user, toast]);
-
-  // Send message – with optimistic UI and non-retrying timeout reconciliation
-  const sendMessage = useCallback(async (content: string, messageType: 'text' | 'emoji' | 'image' | 'file' = 'text', replyTo?: string) => {
-    if (!activeChat || !user) return;
-    const targetChatId = activeChat.id;
-    const targetChatType = activeChat.type;
-
-    // Build an optimistic message so the UI updates immediately
-    const optimisticId = `local_${Date.now()}`;
-    const optimisticMessage: ChatMessage = {
-      id: optimisticId,
-      chatId: targetChatId,
-      senderId: user.id?.toString(),
-      senderName: 'You',
-      senderRole: user.role,
-      content,
-      messageType,
-      timestamp: toISTDateTimeISO(getSyncedNowDate()),
-      isRead: false,
-      replyTo,
-    };
-
-    // Add optimistically to both messages list and chat preview
-    setMessages(prev => [...prev, optimisticMessage]);
-    setChats(prev => prev.map(chat =>
-      chat.id === targetChatId
-        ? { ...chat, lastMessage: optimisticMessage, updatedAt: optimisticMessage.timestamp }
-        : chat
-    ));
-
-    try {
-      const newMessage = await chatService.sendMessage(targetChatId, targetChatType, content, messageType, replyTo);
-      if (!newMessage.timestamp) {
-        newMessage.timestamp = optimisticMessage.timestamp;
-      }
-
-      // If server version is truncated, keep local version
-      if ((messageType === 'image' || messageType === 'file') && newMessage.content.length < content.length) {
-        newMessage.content = content;
-      }
-
-      // Replace optimistic message with server-confirmed one
-      setMessages(prev => prev.map(m => m.id === optimisticId ? newMessage : m));
-      setChats(prev => prev.map(chat =>
-        chat.id === targetChatId
-          ? { ...chat, lastMessage: newMessage, updatedAt: newMessage.timestamp }
-          : chat
-      ));
-    } catch (error) {
-      console.error('Failed to send message:', error);
-      if (messageType === 'text' || messageType === 'emoji') {
-        setMessages(prev => prev.filter(m => m.id !== optimisticId));
-        if (isTimeoutError(error)) {
-          // Never auto-replay uncertain POST sends; quietly reconcile via existing GET messages API
-          toast({
-            title: 'Delivery Uncertain',
-            description: 'Message send timed out. Checking conversation for delivery status.',
-          });
-          void loadMessages(targetChatId, targetChatType, true);
-        } else {
-          toast({
-            title: 'Error',
-            description: 'Failed to send message. Please try again.',
-            variant: 'destructive',
-          });
-        }
-      }
-    }
-  }, [activeChat, loadMessages, toast, user]);
-
-  // Send message with file – using the new with-file API
-  const sendMessageWithFile = useCallback(async (file: File, content?: string, replyTo?: string) => {
-    if (!activeChat || !user) return;
-
-    const isImage = file.type.startsWith('image/');
-    const messageType = isImage ? 'image' : 'file';
-
-    // Create local preview content
-    const base64 = await chatService.fileToBase64(file);
-    const localContent = isImage ? base64 : `${file.name}|${base64}`;
-
-    // Build an optimistic message
-    const optimisticId = `local_${Date.now()}`;
-    const optimisticMessage: ChatMessage = {
-      id: optimisticId,
-      chatId: activeChat.id,
-      senderId: user.id?.toString(),
-      senderName: 'You',
-      senderRole: user.role,
-      content: localContent,
-      messageType,
-      timestamp: toISTDateTimeISO(getSyncedNowDate()),
-      isRead: false,
-      replyTo,
-    };
-
-    setMessages(prev => [...prev, optimisticMessage]);
-
-    // Update sidebar optimistically as well so the latest image shows as "Image" in the list immediately
-    setChats(prev => prev.map(chat =>
-      chat.id === activeChat.id
-        ? { ...chat, lastMessage: optimisticMessage, updatedAt: optimisticMessage.timestamp }
-        : chat
-    ));
-
-    let fileToSend = file;
-
-    // If it's an image, compress it to avoid 413 "Request Entity Too Large" errors
-    if (isImage && file.size > 1024 * 512) { // Only compress if larger than 0.5MB
-      try {
-        const compressedFile = await new Promise<File>((resolve) => {
-          const reader = new FileReader();
-          reader.readAsDataURL(file);
-          reader.onload = (e) => {
-            const img = new Image();
-            img.onload = () => {
-              const canvas = document.createElement('canvas');
-              let width = img.width;
-              let height = img.height;
-              const maxWidth = 1024;
-              if (width > maxWidth) {
-                height = (height * maxWidth) / width;
-                width = maxWidth;
-              }
-              canvas.width = width;
-              canvas.height = height;
-              const ctx = canvas.getContext('2d');
-              ctx?.drawImage(img, 0, 0, width, height);
-              canvas.toBlob((blob) => {
-                if (blob) {
-                  resolve(new File([blob], file.name, { type: 'image/jpeg' }));
-                } else {
-                  resolve(file);
+                if (c.lastMessage?.id === latest.id && c.lastMessage?.content === latest.content) {
+                  return c;
                 }
-              }, 'image/jpeg', 0.7);
-            };
-            img.src = e.target?.result as string;
-          };
+                return { ...c, lastMessage: latest, updatedAt: latest.timestamp || c.updatedAt };
+              }),
+            );
+          }
+        } catch (error) {
+          console.error('Failed to load messages:', error);
+        } finally {
+          if (messagesInFlightRef.current.get(flightKey) === run) {
+            messagesInFlightRef.current.delete(flightKey);
+          }
+          if (!silent) setIsLoading(false);
+        }
+      })();
+
+      messagesInFlightRef.current.set(flightKey, run);
+      return run;
+    },
+    [user?.id],
+  );
+
+  // Load available users (coalesced per scope, merging server presence cleanly)
+  const loadAvailableUsers = useCallback(async (): Promise<void> => {
+    const activeScopeKey = scopeKeyRef.current;
+    if (!user || !activeScopeKey) return;
+
+    if (usersInFlightRef.current?.scopeKey === activeScopeKey) {
+      return usersInFlightRef.current.promise;
+    }
+
+    const run = (async () => {
+      try {
+        const users = await chatService.getAvailableUsers();
+        if (scopeKeyRef.current !== activeScopeKey) return;
+
+        setPresenceByUserId((prev) => {
+          let next = prev;
+          for (const u of users) {
+            if (typeof u.isOnline === 'boolean') {
+              next = applyPresenceTransitionToMap(next, u.id, u.isOnline);
+            }
+          }
+          return next;
         });
-        fileToSend = compressedFile;
-      } catch (e) {
-        console.warn("Failed to compress image, sending original:", e);
-      }
-    }
 
-    try {
-      const newMessage = await chatService.sendMessageWithFile(activeChat.id, activeChat.type, fileToSend, content, replyTo);
-      if (!newMessage.timestamp) {
-        newMessage.timestamp = optimisticMessage.timestamp;
-      }
-
-      // Replace optimistic message with server-confirmed one
-      setMessages(prev => prev.map(m => m.id === optimisticId ? newMessage : m));
-      setChats(prev => prev.map(chat =>
-        chat.id === activeChat.id
-          ? { ...chat, lastMessage: newMessage, updatedAt: newMessage.timestamp }
-          : chat
-      ));
-    } catch (error: any) {
-      console.error('Failed to send file message:', error);
-
-      const isTooLarge = error.message?.includes('413') || error.status === 413;
-
-      toast({
-        title: isTooLarge ? 'File Too Large' : 'Upload Failed',
-        description: isTooLarge
-          ? 'The file is too large for the server. Please try a smaller file or compress it first.'
-          : 'Could not send the file. Please try again.',
-        variant: 'destructive',
-      });
-      // Filter out only if it's not a background poll issue
-      setMessages(prev => prev.filter(m => m.id !== optimisticId));
-    }
-  }, [activeChat, user, toast]);
-
-  // Create new chat
-  const createChat = useCallback(async (
-    type: 'individual' | 'group',
-    participantIds: string[],
-    name?: string,
-    description?: string
-  ): Promise<Chat> => {
-    // Check if 1-to-1 chat already exists
-    if (type === 'individual') {
-      const targetUserId = participantIds[0];
-      const existingChat = chats.find(c =>
-        c.type === 'individual' &&
-        c.participants.some(p => p.userId === targetUserId)
-      );
-
-      if (existingChat) {
-        return existingChat;
-      }
-    }
-
-
-    // Check if group with same name already exists
-    if (type === 'group' && name) {
-      // Normalize: remove all spaces and convert to lowercase for comparison
-      const normalizedInput = name.toLowerCase().replace(/\s+/g, '');
-
-      const existingGroup = chats.find(c =>
-        c.type === 'group' &&
-        c.name?.toLowerCase().replace(/\s+/g, '') === normalizedInput
-      );
-
-      if (existingGroup) {
+        setAvailableUsers(
+          users.map((u) => {
+            const liveOnline = resolveUserOnlineStatus(u.id, {
+              presenceByUserId: presenceRef.current,
+              userRecord: u,
+            });
+            return typeof liveOnline === 'boolean' ? { ...u, isOnline: liveOnline } : u;
+          }),
+        );
+      } catch (error) {
+        console.error('Failed to load available users:', error);
         toast({
-          title: 'Group Already Exists',
-          description: `A group named "${existingGroup.name}" already exists. Please choose a different name.`,
+          title: 'Error',
+          description: 'Failed to load available users',
           variant: 'destructive',
         });
-        throw new Error('Duplicate group name');
+      } finally {
+        if (usersInFlightRef.current?.promise === run) {
+          usersInFlightRef.current = null;
+        }
       }
-    }
+    })();
 
-    try {
-      const newChat = await chatService.createChat({
-        type,
-        name,
-        description,
-        participantIds,
-      });
+    usersInFlightRef.current = { scopeKey: activeScopeKey, promise: run };
+    return run;
+  }, [toast, user]);
 
-      setChats(prev => [newChat, ...prev]);
-      toast({
-        title: 'Success',
-        description: `${type === 'group' ? 'Group' : 'Chat'} created successfully`,
-      });
+  // Send message – with optimistic UI and non-retrying timeout reconciliation
+  const sendMessage = useCallback(
+    async (
+      content: string,
+      messageType: 'text' | 'emoji' | 'image' | 'file' = 'text',
+      replyTo?: string,
+    ) => {
+      if (!activeChat || !user) return;
+      const targetChatId = activeChat.id;
+      const targetChatType = activeChat.type;
+      const activeScopeKey = scopeKeyRef.current;
 
-      return newChat;
-    } catch (error) {
-      console.error('Failed to create chat:', error);
+      const optimisticId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const optimisticMessage: ChatMessage = {
+        id: optimisticId,
+        chatId: targetChatId,
+        senderId: user.id?.toString(),
+        senderName: 'You',
+        senderRole: user.role,
+        senderAvatar: user.profilePhoto,
+        content,
+        messageType,
+        timestamp: toISTDateTimeISO(getSyncedNowDate()),
+        isRead: false,
+        replyTo,
+      };
 
-      // Don't show duplicate error toast again if we already showed it
-      if (error instanceof Error && error.message === 'Duplicate group name') {
+      setMessages((prev) => [...prev, optimisticMessage]);
+      setChats((prev) =>
+        prev.map((chat) =>
+          chat.id === targetChatId
+            ? { ...chat, lastMessage: optimisticMessage, updatedAt: optimisticMessage.timestamp }
+            : chat,
+        ),
+      );
+
+      try {
+        const newMessage = await chatService.sendMessage(
+          targetChatId,
+          targetChatType,
+          content,
+          messageType,
+          replyTo,
+        );
+        if (!newMessage.timestamp) {
+          newMessage.timestamp = optimisticMessage.timestamp;
+        }
+        if ((messageType === 'image' || messageType === 'file') && newMessage.content.length < content.length) {
+          newMessage.content = content;
+        }
+        if (newMessage.id && activeScopeKey) {
+          seenChatMsgIdsRef.current.add(`${activeScopeKey}:${targetChatId}:${newMessage.id}`);
+        }
+
+        setMessages((prev) => mergeOrDeduplicateMessages(prev.filter((m) => m.id !== optimisticId), newMessage));
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? { ...chat, lastMessage: newMessage, updatedAt: newMessage.timestamp }
+              : chat,
+          ),
+        );
+      } catch (error) {
+        console.error('Failed to send message:', error);
+        if (messageType === 'text' || messageType === 'emoji') {
+          setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+          if (isTimeoutError(error)) {
+            toast({
+              title: 'Delivery Uncertain',
+              description: 'Message send timed out. Checking conversation for delivery status.',
+            });
+            void loadMessages(targetChatId, targetChatType, true);
+          } else {
+            toast({
+              title: 'Error',
+              description: 'Failed to send message. Please try again.',
+              variant: 'destructive',
+            });
+          }
+        }
+      }
+    },
+    [activeChat, loadMessages, toast, user],
+  );
+
+  // Send message with file – using the new with-file API
+  const sendMessageWithFile = useCallback(
+    async (file: File, content?: string, replyTo?: string) => {
+      if (!activeChat || !user) return;
+      const targetChatId = activeChat.id;
+      const targetChatType = activeChat.type;
+      const activeScopeKey = scopeKeyRef.current;
+
+      const isImage = file.type.startsWith('image/');
+      const messageType = isImage ? 'image' : 'file';
+      const base64 = await chatService.fileToBase64(file);
+      const localContent = isImage ? base64 : `${file.name}|${base64}`;
+
+      const optimisticId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const optimisticMessage: ChatMessage = {
+        id: optimisticId,
+        chatId: targetChatId,
+        senderId: user.id?.toString(),
+        senderName: 'You',
+        senderRole: user.role,
+        senderAvatar: user.profilePhoto,
+        content: localContent,
+        messageType,
+        timestamp: toISTDateTimeISO(getSyncedNowDate()),
+        isRead: false,
+        replyTo,
+      };
+
+      setMessages((prev) => [...prev, optimisticMessage]);
+      setChats((prev) =>
+        prev.map((chat) =>
+          chat.id === targetChatId
+            ? { ...chat, lastMessage: optimisticMessage, updatedAt: optimisticMessage.timestamp }
+            : chat,
+        ),
+      );
+
+      let fileToSend = file;
+      if (isImage && file.size > 1024 * 512) {
+        try {
+          const compressedFile = await new Promise<File>((resolve) => {
+            const reader = new FileReader();
+            reader.readAsDataURL(file);
+            reader.onload = (e) => {
+              const img = new Image();
+              img.onload = () => {
+                const canvas = document.createElement('canvas');
+                let width = img.width;
+                let height = img.height;
+                const maxWidth = 1024;
+                if (width > maxWidth) {
+                  height = (height * maxWidth) / width;
+                  width = maxWidth;
+                }
+                canvas.width = width;
+                canvas.height = height;
+                const ctx = canvas.getContext('2d');
+                ctx?.drawImage(img, 0, 0, width, height);
+                canvas.toBlob(
+                  (blob) => {
+                    if (blob) {
+                      resolve(new File([blob], file.name, { type: 'image/jpeg' }));
+                    } else {
+                      resolve(file);
+                    }
+                  },
+                  'image/jpeg',
+                  0.7,
+                );
+              };
+              img.src = e.target?.result as string;
+            };
+          });
+          fileToSend = compressedFile;
+        } catch (e) {
+          console.warn('Failed to compress image, sending original:', e);
+        }
+      }
+
+      try {
+        const newMessage = await chatService.sendMessageWithFile(
+          targetChatId,
+          targetChatType,
+          fileToSend,
+          content,
+          replyTo,
+        );
+        if (!newMessage.timestamp) {
+          newMessage.timestamp = optimisticMessage.timestamp;
+        }
+        if (newMessage.id && activeScopeKey) {
+          seenChatMsgIdsRef.current.add(`${activeScopeKey}:${targetChatId}:${newMessage.id}`);
+        }
+
+        setMessages((prev) => mergeOrDeduplicateMessages(prev.filter((m) => m.id !== optimisticId), newMessage));
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === targetChatId
+              ? { ...chat, lastMessage: newMessage, updatedAt: newMessage.timestamp }
+              : chat,
+          ),
+        );
+      } catch (error: unknown) {
+        console.error('Failed to send file message:', error);
+        const errObj = error as { message?: string; status?: number };
+        const isTooLarge = errObj?.message?.includes('413') || errObj?.status === 413;
+
+        toast({
+          title: isTooLarge ? 'File Too Large' : 'Upload Failed',
+          description: isTooLarge
+            ? 'The file is too large for the server. Please try a smaller file or compress it first.'
+            : 'Could not send the file. Please try again.',
+          variant: 'destructive',
+        });
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      }
+    },
+    [activeChat, user, toast],
+  );
+
+  // Create or reopen chat (deduplicated per private target & upserted cleanly)
+  const createChat = useCallback(
+    async (
+      type: 'individual' | 'group',
+      participantIds: string[],
+      name?: string,
+      description?: string,
+    ): Promise<Chat> => {
+      const activeScopeKey = scopeKeyRef.current;
+      if (type === 'individual') {
+        const targetUserId = String(participantIds[0] || '').trim();
+        const flightKey = `${activeScopeKey}:private:${targetUserId}`;
+        const existingFlight = privateChatInFlightRef.current.get(flightKey);
+        if (existingFlight) {
+          return existingFlight;
+        }
+
+        const runPrivate = (async () => {
+          try {
+            const existingChat = chatsRef.current.find(
+              (c) =>
+                c.type === 'individual' &&
+                c.participants.some((p) => String(p.userId) === targetUserId),
+            );
+            // Still call POST /chats/private/{user_id} when reopening or if backend manages soft-delete recovery cleanly,
+            // while coalescing concurrent double-clicks and upserting the returned chat without duplicates
+            if (existingChat) {
+              return existingChat;
+            }
+            const created = await chatService.createChat(
+              { type, name, description, participantIds: [targetUserId] },
+              user?.id ? String(user.id) : undefined,
+            );
+            if (scopeKeyRef.current === activeScopeKey) {
+              setChats((prev) => upsertChatSession(prev, created));
+            }
+            return created;
+          } finally {
+            if (privateChatInFlightRef.current.get(flightKey) === runPrivate) {
+              privateChatInFlightRef.current.delete(flightKey);
+            }
+          }
+        })();
+
+        privateChatInFlightRef.current.set(flightKey, runPrivate);
+        return runPrivate;
+      }
+
+      if (type === 'group' && name) {
+        const normalizedInput = name.toLowerCase().replace(/\s+/g, '');
+        const existingGroup = chatsRef.current.find(
+          (c) =>
+            c.type === 'group' &&
+            c.name?.toLowerCase().replace(/\s+/g, '') === normalizedInput,
+        );
+
+        if (existingGroup) {
+          toast({
+            title: 'Group Already Exists',
+            description: `A group named "${existingGroup.name}" already exists. Please choose a different name.`,
+            variant: 'destructive',
+          });
+          throw new Error('Duplicate group name');
+        }
+      }
+
+      try {
+        const newChat = await chatService.createChat(
+          { type, name, description, participantIds },
+          user?.id ? String(user.id) : undefined,
+        );
+        setChats((prev) => upsertChatSession(prev, newChat));
+        toast({
+          title: 'Success',
+          description: 'Group created successfully',
+        });
+        return newChat;
+      } catch (error) {
+        console.error('Failed to create chat:', error);
+        if (error instanceof Error && error.message === 'Duplicate group name') {
+          throw error;
+        }
+        toast({
+          title: 'Error',
+          description: 'Failed to create chat',
+          variant: 'destructive',
+        });
         throw error;
       }
+    },
+    [toast, user?.id],
+  );
 
-      toast({
-        title: 'Error',
-        description: 'Failed to create chat',
-        variant: 'destructive',
-      });
-      throw error;
-    }
-  }, [chats, toast]);
-
-  // Mark messages as read
+  // Mark messages as read (persisting local read-state guard against stale REST polls)
   const markAsRead = useCallback(async (chatId: string, messageIds: string[]) => {
-    const chat = chatsRef.current.find(c => c.id === chatId);
-    if (!chat || messageIds.length === 0) return;
+    const cleanChatId = String(chatId || '').trim();
+    const chat = chatsRef.current.find((c) => String(c.id) === cleanChatId);
+    const chatType = chat?.type || (cleanChatId.includes('_') ? 'individual' : 'group');
+    const activeScopeKey = scopeKeyRef.current;
+    if (!cleanChatId || messageIds.length === 0) return;
+
+    messageIds.forEach((msgId) => {
+      if (activeScopeKey && msgId) {
+        recentlyReadMsgIdsRef.current.add(`${activeScopeKey}:${cleanChatId}:${msgId}`);
+      }
+    });
+
+    setChats((prev) =>
+      prev.map((c) =>
+        String(c.id) === cleanChatId
+          ? { ...c, unreadCount: Math.max(0, c.unreadCount - messageIds.length) }
+          : c,
+      ),
+    );
+    setMessages((prev) =>
+      prev.map((message) =>
+        messageIds.includes(message.id) ? { ...message, isRead: true } : message,
+      ),
+    );
 
     try {
-      await Promise.all(messageIds.map(msgId => chatService.markMessageAsRead(chatId, chat.type, msgId)));
-
-      setChats(prev => prev.map(c =>
-        c.id === chatId ? { ...c, unreadCount: Math.max(0, c.unreadCount - messageIds.length) } : c
-      ));
-
-      setMessages(prev => prev.map(message =>
-        messageIds.includes(message.id) ? { ...message, isRead: true } : message
-      ));
+      await Promise.all(
+        messageIds.map((msgId) => chatService.markMessageAsRead(cleanChatId, chatType, msgId)),
+      );
     } catch (error) {
       console.error('Failed to mark messages as read:', error);
     }
-  }, []); // No deps: uses chatsRef.current
+  }, []);
 
   // Send typing status
   const sendTyping = useCallback(async (chatId: string) => {
-    const chat = chatsRef.current.find(c => c.id === chatId);
+    const chat = chatsRef.current.find((c) => c.id === chatId);
     if (!chat) return;
     try {
       await chatService.sendTypingStatus(chatId, chat.type);
     } catch (error) {
       console.error('Failed to send typing status:', error);
     }
-  }, []); // No deps: uses chatsRef.current
+  }, []);
 
   // Delete message
-  const deleteMessage = useCallback(async (messageId: string) => {
-    if (!activeChat) return;
-
-    try {
-      await chatService.deleteMessage(activeChat.id, activeChat.type, messageId);
-      setMessages(prev => prev.filter(message => message.id !== messageId));
-
-      toast({
-        title: 'Success',
-        description: 'Message deleted',
-      });
-    } catch (error) {
-      console.error('Failed to delete message:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to delete message',
-        variant: 'destructive',
-      });
-    }
-  }, [activeChat, toast]);
+  const deleteMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeChat) return;
+      try {
+        await chatService.deleteMessage(activeChat.id, activeChat.type, messageId);
+        setMessages((prev) => prev.filter((message) => message.id !== messageId));
+        toast({ title: 'Success', description: 'Message deleted' });
+      } catch (error) {
+        console.error('Failed to delete message:', error);
+        toast({ title: 'Error', description: 'Failed to delete message', variant: 'destructive' });
+      }
+    },
+    [activeChat, toast],
+  );
 
   // Edit message
-  const editMessage = useCallback(async (messageId: string, newContent: string) => {
-    if (!activeChat) return;
-
-    try {
-      await chatService.editMessage(activeChat.id, activeChat.type, messageId, newContent);
-      setMessages(prev => prev.map(message =>
-        message.id === messageId ? { ...message, content: newContent, editedAt: toISTDateTimeISO(getSyncedNowDate()) } : message
-      ));
-
-      toast({
-        title: 'Success',
-        description: 'Message updated',
-      });
-    } catch (error) {
-      console.error('Failed to edit message:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to edit message',
-        variant: 'destructive',
-      });
-    }
-  }, [activeChat, toast]);
+  const editMessage = useCallback(
+    async (messageId: string, newContent: string) => {
+      if (!activeChat) return;
+      try {
+        await chatService.editMessage(activeChat.id, activeChat.type, messageId, newContent);
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.id === messageId
+              ? { ...message, content: newContent, editedAt: toISTDateTimeISO(getSyncedNowDate()) }
+              : message,
+          ),
+        );
+        toast({ title: 'Success', description: 'Message updated' });
+      } catch (error) {
+        console.error('Failed to edit message:', error);
+        toast({ title: 'Error', description: 'Failed to edit message', variant: 'destructive' });
+      }
+    },
+    [activeChat, toast],
+  );
 
   // Update group name
-  const updateGroupName = useCallback(async (chatId: string, newName: string) => {
-    try {
-      await chatService.updateGroupName(chatId, newName);
-      setChats(prev => prev.map(chat =>
-        chat.id === chatId ? { ...chat, name: newName } : chat
-      ));
-      if (activeChat?.id === chatId) {
-        setActiveChat(prev => prev ? { ...prev, name: newName } : null);
+  const updateGroupName = useCallback(
+    async (chatId: string, newName: string) => {
+      try {
+        await chatService.updateGroupName(chatId, newName);
+        setChats((prev) => prev.map((chat) => (chat.id === chatId ? { ...chat, name: newName } : chat)));
+        if (activeChat?.id === chatId) {
+          setActiveChat((prev) => (prev ? { ...prev, name: newName } : null));
+        }
+        toast({ title: 'Success', description: 'Group name updated' });
+      } catch (error) {
+        console.error('Failed to update group name:', error);
+        toast({ title: 'Error', description: 'Failed to update group name', variant: 'destructive' });
       }
-      toast({
-        title: 'Success',
-        description: 'Group name updated',
-      });
-    } catch (error) {
-      console.error('Failed to update group name:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to update group name',
-        variant: 'destructive',
-      });
-    }
-  }, [activeChat, toast]);
+    },
+    [activeChat, toast],
+  );
 
   // Delete group
-  const deleteGroup = useCallback(async (chatId: string) => {
-    try {
-      await chatService.deleteGroup(chatId);
-      setChats(prev => prev.filter(chat => chat.id !== chatId));
-      if (activeChat?.id === chatId) {
-        setActiveChat(null);
+  const deleteGroup = useCallback(
+    async (chatId: string) => {
+      try {
+        await chatService.deleteGroup(chatId);
+        setChats((prev) => prev.filter((chat) => chat.id !== chatId));
+        if (activeChat?.id === chatId) {
+          setActiveChat(null);
+        }
+        toast({ title: 'Success', description: 'Group deleted' });
+      } catch (error) {
+        console.error('Failed to delete group:', error);
+        toast({ title: 'Error', description: 'Failed to delete group', variant: 'destructive' });
       }
-      toast({
-        title: 'Success',
-        description: 'Group deleted',
-      });
-    } catch (error) {
-      console.error('Failed to delete group:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to delete group',
-        variant: 'destructive',
-      });
-    }
-  }, [activeChat, toast]);
+    },
+    [activeChat, toast],
+  );
 
   // Add participants
-  const addParticipants = useCallback(async (chatId: string, userIds: string[]) => {
-    try {
-      await chatService.addParticipants(chatId, userIds);
-      loadChats(); // Reload to get updated member list
-      toast({
-        title: 'Success',
-        description: `Added ${userIds.length} members`,
-      });
-    } catch (error) {
-      console.error('Failed to add participants:', error);
-      toast({
-        title: 'Error',
-        description: 'Failed to add participants',
-        variant: 'destructive',
-      });
-    }
-  }, [loadChats, toast]);
+  const addParticipants = useCallback(
+    async (chatId: string, userIds: string[]) => {
+      try {
+        await chatService.addParticipants(chatId, userIds);
+        void loadChats(true);
+        toast({ title: 'Success', description: `Added ${userIds.length} members` });
+      } catch (error) {
+        console.error('Failed to add participants:', error);
+        toast({ title: 'Error', description: 'Failed to add participants', variant: 'destructive' });
+      }
+    },
+    [loadChats, toast],
+  );
 
   // Remove participants
-  const removeParticipants = useCallback(async (chatId: string, userIds: string[]) => {
-    try {
-      await chatService.removeParticipant(chatId, userIds);
+  const removeParticipants = useCallback(
+    async (chatId: string, userIds: string[]) => {
+      try {
+        await chatService.removeParticipant(chatId, userIds);
+        const targetIdStr = String(chatId);
+        const userIdsStr = userIds.map(String);
 
-      const targetIdStr = String(chatId);
-      const userIdsStr = userIds.map(String);
+        setChats((prev) =>
+          prev.map((chat) =>
+            String(chat.id) === targetIdStr
+              ? {
+                  ...chat,
+                  participants: (chat.participants || []).filter((p) => !userIdsStr.includes(String(p.userId))),
+                  memberCount: Math.max(0, (chat.memberCount || chat.participants?.length || 0) - userIds.length),
+                }
+              : chat,
+          ),
+        );
 
-      // Update local state for chats list
-      setChats(prev => prev.map(chat =>
-        String(chat.id) === targetIdStr
-          ? {
-              ...chat,
-              participants: (chat.participants || []).filter(p => !userIdsStr.includes(String(p.userId))),
-              memberCount: Math.max(0, (chat.memberCount || chat.participants?.length || 0) - userIds.length)
-            }
-          : chat
-      ));
+        if (String(activeChat?.id) === targetIdStr) {
+          setActiveChat((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  participants: (prev.participants || []).filter((p) => !userIdsStr.includes(String(p.userId))),
+                  memberCount: Math.max(0, (prev.memberCount || prev.participants?.length || 0) - userIds.length),
+                }
+              : null,
+          );
+        }
 
-      // Update active chat if it matches to ensure immediate UI feedback
-      if (String(activeChat?.id) === targetIdStr) {
-        setActiveChat(prev => prev ? {
-          ...prev,
-          participants: (prev.participants || []).filter(p => !userIdsStr.includes(String(p.userId))),
-          memberCount: Math.max(0, (prev.memberCount || prev.participants?.length || 0) - userIds.length)
-        } : null);
+        toast({ title: 'Success', description: `Removed ${userIds.length} member(s)` });
+      } catch (error: unknown) {
+        console.error('Failed to remove participants:', error);
+        const errMsg = error instanceof Error ? error.message : 'Failed to remove participants';
+        toast({ title: 'Error', description: errMsg, variant: 'destructive' });
+        throw error;
       }
-
-      toast({
-        title: 'Success',
-        description: `Removed ${userIds.length} member(s)`,
-      });
-    } catch (error: any) {
-      console.error('Failed to remove participants:', error);
-      toast({
-        title: 'Error',
-        description: error?.message || 'Failed to remove participants',
-        variant: 'destructive',
-      });
-      throw error;
-    }
-  }, [activeChat, toast]);
+    },
+    [activeChat, toast],
+  );
 
   // Handle active chat change
-  const handleSetActiveChat = useCallback((chat: Chat | null) => {
-    const prevChatId = activeChatRef.current?.id;
-    const nextChatId = chat?.id;
-    const isSameChat = Boolean(prevChatId && nextChatId && String(prevChatId) === String(nextChatId));
+  const handleSetActiveChat = useCallback(
+    (chat: Chat | null) => {
+      const prevChatId = activeChatRef.current?.id;
+      const nextChatId = chat?.id;
+      const isSameChat = Boolean(prevChatId && nextChatId && String(prevChatId) === String(nextChatId));
 
-    if (!chat && !prevChatId) return;
-    if (isSameChat && messagesRef.current.some(m => String(m.chatId) === String(nextChatId))) return;
+      if (!chat && !prevChatId) return;
+      if (isSameChat && messagesRef.current.some((m) => String(m.chatId) === String(nextChatId))) return;
 
-    activeChatRef.current = chat;
-    setActiveChat(chat);
+      activeChatRef.current = chat;
+      setActiveChat(chat);
 
-    if (chat) {
-      if (!isSameChat) {
+      if (chat) {
+        if (!isSameChat) {
+          setMessages([]);
+        }
+        void loadMessages(chat.id, chat.type);
+      } else {
         setMessages([]);
       }
-      loadMessages(chat.id, chat.type);
-    } else {
-      setMessages([]);
-    }
-  }, [loadMessages]);
+    },
+    [loadMessages],
+  );
 
   const resolveConversation = useCallback(
     async (chatId: string | null, senderId: string | null = null, forceRetry = false) => {
@@ -976,7 +1150,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // 1. Check loaded chats cache first (works cleanly for both individual and UUID group chats)
       const matchedFromList = chatId
         ? chatsRef.current.find((c) => String(c.id) === String(chatId))
         : chatsRef.current.find(
@@ -996,7 +1169,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // 2. If the initial list load is still in progress and no force retry requested, wait for it
       const listStatus = chatsLoadStatusRef.current;
       if (!forceRetry && (listStatus === 'INITIALIZING' || listStatus === 'LOADING')) {
         setConversationResolutionError(null);
@@ -1004,7 +1176,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Determine canonical conversation ID for verification
       let verificationChatId = chatId;
       let chatTypeHint: 'individual' | 'group' | undefined = chatId
         ? chatId.includes('_')
@@ -1037,7 +1208,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const targetKey = `${activeScopeKey}:${verificationChatId}`;
       if (!forceRetry && verifiedKeyCacheRef.current?.key === targetKey) {
-        // Already checked or in flight for this exact scope & conversation ID
         return;
       }
 
@@ -1070,9 +1240,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setResolvedChat(verifiedChat);
         setConversationResolutionError(null);
         setConversationResolutionStatus('SUCCESS');
-        setChats((prev) =>
-          prev.some((c) => String(c.id) === String(verifiedChat.id)) ? prev : [verifiedChat, ...prev],
-        );
+        setChats((prev) => upsertChatSession(prev, verifiedChat));
         handleSetActiveChat(verifiedChat);
         return;
       }
@@ -1095,7 +1263,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
-      // Transient network / server failure: NEVER report as "Conversation Not Available"
       verifiedKeyCacheRef.current = { key: targetKey, status: 'NETWORK_ERROR' };
       setConversationResolutionError(mapChatErrorMessage(verification.error, 'conversation'));
       setConversationResolutionStatus('NETWORK_ERROR');
@@ -1111,37 +1278,150 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const retryResolveConversation = useCallback(async () => {
     const { chatId, senderId } = targetConversationRef.current;
     verifiedKeyCacheRef.current = null;
-    await Promise.all([
-      loadChats(false),
-      resolveConversation(chatId, senderId, true),
-    ]);
+    await Promise.all([loadChats(false), resolveConversation(chatId, senderId, true)]);
   }, [loadChats, resolveConversation]);
 
-  // Refs for polling to avoid interval restarts
-  const activeChatRef = React.useRef<Chat | null>(null);
-  const loadChatsRef = React.useRef(loadChats);
-  const loadMessagesRef = React.useRef(loadMessages);
+  // Refs for polling & realtime subscriptions
+  const activeChatRef = useRef<Chat | null>(null);
+  const loadChatsRef = useRef(loadChats);
+  const loadMessagesRef = useRef(loadMessages);
+  const loadAvailableUsersRef = useRef(loadAvailableUsers);
 
+  activeChatRef.current = activeChat;
+  loadChatsRef.current = loadChats;
+  loadMessagesRef.current = loadMessages;
+  loadAvailableUsersRef.current = loadAvailableUsers;
+
+  // Real-time Socket.IO subscription layered on shared authenticated transport (never disconnects calls)
   useEffect(() => {
-    activeChatRef.current = activeChat;
-  }, [activeChat]);
+    if (!currentScopeKey || !user?.id || !effectiveScope.companySlug) {
+      return;
+    }
 
-  useEffect(() => {
-    loadChatsRef.current = loadChats;
-  }, [loadChats]);
+    const activeUid = String(user.id);
+    const activeSlug = effectiveScope.companySlug;
+    const capturedScopeKey = currentScopeKey;
 
-  useEffect(() => {
-    loadMessagesRef.current = loadMessages;
-  }, [loadMessages]);
+    const unsubRealtime = chatRealtimeService.subscribeScoped({
+      userId: activeUid,
+      companySlug: activeSlug,
+      scopeKey: capturedScopeKey,
+      onEvent: (event) => {
+        if (scopeKeyRef.current !== capturedScopeKey) return;
 
-  // Reset chat state immediately on auth/company scope changes and run initial scoped load + polling
+        if (event.type === 'user:online' || event.type === 'user:offline') {
+          setPresenceByUserId((prev) => applyPresenceTransitionToMap(prev, event.userId, event.isOnline));
+          setAvailableUsers((prev) =>
+            prev.map((u) =>
+              normalizePresenceUserId(u.id) === event.userId ? { ...u, isOnline: event.isOnline } : u,
+            ),
+          );
+          setChats((prev) =>
+            prev.map((c) => ({
+              ...c,
+              participants: c.participants.map((p) =>
+                normalizePresenceUserId(p.userId) === event.userId
+                  ? { ...p, isOnline: event.isOnline }
+                  : p,
+              ),
+            })),
+          );
+          return;
+        }
+
+        if (event.type === 'presence:list') {
+          setPresenceByUserId((prev) => applyPresenceListToMap(prev, event));
+          const updatedMap = applyPresenceListToMap(presenceRef.current, event);
+          setAvailableUsers((prev) =>
+            prev.map((u) => {
+              const uid = normalizePresenceUserId(u.id);
+              if (!uid || !Object.prototype.hasOwnProperty.call(updatedMap, uid)) return u;
+              return { ...u, isOnline: updatedMap[uid] };
+            }),
+          );
+          return;
+        }
+
+        if (event.type === 'chat:notification') {
+          const targetChatId = event.chatId || event.message?.chatId;
+          const incomingMsg = event.message;
+          const sameChatFocused = isActiveChatWindowFocused(targetChatId, activeChatRef.current);
+
+          if (incomingMsg && targetChatId) {
+            const msgIdStr = String(incomingMsg.id || '');
+            const dedupKey = msgIdStr ? `${capturedScopeKey}:${targetChatId}:${msgIdStr}` : '';
+            const isDuplicate = Boolean(dedupKey && seenChatMsgIdsRef.current.has(dedupKey));
+
+            const chatSnap = chatsRef.current.find((c) => String(c.id) === String(targetChatId)) || {
+              id: targetChatId,
+              name: event.groupName || event.senderName || 'Chat',
+              type: event.chatType || (targetChatId.includes('_') ? 'individual' : 'group'),
+            };
+
+            notifyIncomingChatMessage(chatSnap, incomingMsg, capturedScopeKey, user);
+
+            if (activeChatRef.current && String(activeChatRef.current.id) === String(targetChatId)) {
+              setMessages((prev) => mergeOrDeduplicateMessages(prev, incomingMsg));
+            }
+
+            const hasExistingChat = chatsRef.current.some((c) => String(c.id) === String(targetChatId));
+            if (hasExistingChat) {
+              setChats((prev) =>
+                applyIncomingChatNotificationToChats({
+                  chats: prev,
+                  event,
+                  currentUserId: activeUid,
+                  isSameChatFocused: sameChatFocused,
+                  isDuplicateMessage: isDuplicate,
+                }),
+              );
+            } else {
+              void loadChatsRef.current(true);
+            }
+          }
+
+          if (event.needsReconciliation) {
+            void loadChatsRef.current(true);
+            if (
+              targetChatId &&
+              activeChatRef.current &&
+              String(activeChatRef.current.id) === String(targetChatId)
+            ) {
+              void loadMessagesRef.current(targetChatId, activeChatRef.current.type, true);
+            }
+          }
+        }
+      },
+      onReconnect: () => {
+        if (scopeKeyRef.current !== capturedScopeKey) return;
+        // Authoritative recovery without clearing last-known presence before sync arrives
+        void loadChatsRef.current(true);
+        void loadAvailableUsersRef.current();
+        const currentActive = activeChatRef.current;
+        if (currentActive) {
+          void loadMessagesRef.current(currentActive.id, currentActive.type, true);
+        }
+      },
+    });
+
+    return () => {
+      unsubRealtime();
+    };
+  }, [currentScopeKey, effectiveScope.companySlug, notifyIncomingChatMessage, user]);
+
+  // Reset chat state immediately on auth/company scope changes and run initial scoped load + backup polling
   useEffect(() => {
     chatsRequestGenRef.current += 1;
     resolveRequestGenRef.current += 1;
     chatsAbortRef.current?.abort();
     resolveAbortRef.current?.abort();
+    chatsInFlightRef.current = null;
+    usersInFlightRef.current = null;
+    messagesInFlightRef.current.clear();
+    privateChatInFlightRef.current.clear();
     hasChatBaselineRef.current = false;
-    seenChatMsgIdsRef.current = new Set();
+    seenChatMsgIdsRef.current.clear();
+    recentlyReadMsgIdsRef.current.clear();
     verifiedKeyCacheRef.current = null;
 
     activeChatRef.current = null;
@@ -1152,6 +1432,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setResolvedChat(null);
     setMessages([]);
     setAvailableUsers([]);
+    setPresenceByUserId({});
     setChatsError(null);
     setConversationResolutionError(null);
 
@@ -1163,20 +1444,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setChatsLoadStatus('LOADING');
     setConversationResolutionStatus('LOADING');
-    loadChats(false);
-    loadAvailableUsers();
+    void loadChats(false);
+    void loadAvailableUsers();
 
-    // Stable polling: only chats + active messages, not users
+    // Backup REST polling coexists safely with instant Socket.IO events (coalesced, pauses when hidden)
     const intervalId = setInterval(() => {
       if (loadChatsRef.current) {
-        loadChatsRef.current(true);
+        void loadChatsRef.current(true);
       }
-
       const currentActive = activeChatRef.current;
       if (currentActive && loadMessagesRef.current) {
-        loadMessagesRef.current(currentActive.id, currentActive.type, true);
+        void loadMessagesRef.current(currentActive.id, currentActive.type, true);
       }
-    }, 5000);
+    }, 10_000);
 
     return () => {
       clearInterval(intervalId);
@@ -1185,11 +1465,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [currentScopeKey, authLoading, user, loadChats, loadAvailableUsers]);
 
-  const value = {
+  const value: ChatContextType = {
     chats,
     activeChat,
     messages,
     availableUsers,
+    presenceByUserId,
+    getUserPresence,
     isLoading,
     chatsLoadStatus,
     chatsError,
@@ -1216,7 +1498,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     addParticipants,
     removeParticipants,
     isLightboxOpen,
-    setIsLightboxOpen
+    setIsLightboxOpen,
   };
 
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>;

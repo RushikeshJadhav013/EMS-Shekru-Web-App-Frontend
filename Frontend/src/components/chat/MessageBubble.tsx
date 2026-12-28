@@ -1,15 +1,34 @@
 import React, { useState, useCallback } from 'react';
-import { Reply, Edit, Trash2, Copy, Check, CheckCheck, Download, FileText, ZoomIn, X, Share2, ExternalLink } from 'lucide-react';
+import {
+  Reply,
+  Edit,
+  Trash2,
+  Copy,
+  Check,
+  CheckCheck,
+  Download,
+  FileText,
+  ZoomIn,
+  X,
+  Share2,
+  ExternalLink,
+  Phone,
+  Video,
+  PhoneIncoming,
+  PhoneOutgoing,
+  PhoneMissed,
+} from 'lucide-react';
 import { ChatMessage } from '@/types';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { formatCallDuration } from '@/hooks/calling/useCallTimer';
 import { formatInstantInIST } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useToast } from '@/hooks/use-toast';
 import { useEscapeKey } from '@/hooks/useEscapeKey';
-import { API_BASE_URL } from '@/lib/api';
+import { API_BASE_URL, resolveSafeProfilePhotoUrl } from '@/lib/api';
 
 
 interface MessageBubbleProps {
@@ -57,7 +76,8 @@ function extractFileParts(text: string) {
 
 function resolveMediaUrl(content: string, type: string) {
   const trimmed = content.trim();
-  let { url, name } = extractFileParts(trimmed);
+  const { url: initialUrl, name } = extractFileParts(trimmed);
+  let url = initialUrl;
 
   // If the message is explicitly a media type OR has a known media extension, 
   // and it's a relative path (doesn't start with http/data:), prepend the API base URL.
@@ -460,9 +480,86 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     setShowActions(false);
   };
 
-  const formatTime = (timestamp: string) => formatInstantInIST(timestamp, 'h:mm a', '—');
+  const formatTime = (timestamp: string) =>
+    formatInstantInIST(timestamp, 'h:mm a', message.displayTimeIst || '—');
 
-  const getUserAvatar = () => isOwn ? user?.profilePhoto || '' : message.senderAvatar || '';
+  const getUserAvatar = () =>
+    resolveSafeProfilePhotoUrl(isOwn ? user?.profilePhoto : message.senderAvatar) || '';
+
+  // Dedicated centered/structured persistent in-chat call log card (`call_chat_log`)
+  if (message.messageType === 'call_log') {
+    const log = message.callLog;
+    const callType = log?.callType === 'video' ? 'video' : 'audio';
+    const outcome = log?.outcome || 'completed';
+    const isMissed = outcome === 'missed';
+    const isRejectedOrCancelled = outcome === 'rejected' || outcome === 'cancelled';
+    const isIncoming = log?.direction === 'incoming' || (!isOwn && log?.direction !== 'outgoing');
+    const titleLabel = `${log?.callMode === 'group' ? 'Group ' : ''}${callType === 'video' ? 'Video Call' : 'Audio Call'}`;
+    const outcomeLabel = isMissed
+      ? 'Missed'
+      : outcome === 'rejected'
+        ? 'Declined'
+        : outcome === 'cancelled'
+          ? 'Cancelled'
+          : typeof log?.durationSeconds === 'number'
+            ? `Completed • ${formatCallDuration(log.durationSeconds)}`
+            : 'Completed';
+    const safeSummary =
+      log?.summaryText && !log.summaryText.trim().startsWith('{')
+        ? log.summaryText
+        : `${titleLabel} • ${outcomeLabel}`;
+
+    return (
+      <div className="w-full flex justify-center my-2 px-2">
+        <div
+          role="note"
+          aria-label={safeSummary}
+          className={cn(
+            'inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl border shadow-sm max-w-full sm:max-w-md',
+            isMissed || isRejectedOrCancelled
+              ? isDark
+                ? 'bg-rose-950/30 border-rose-800/50 text-rose-200'
+                : 'bg-rose-50/80 border-rose-200 text-rose-800'
+              : isDark
+                ? 'bg-[#202c33] border-slate-700/70 text-slate-200'
+                : 'bg-white/95 border-slate-200 text-slate-800',
+          )}
+        >
+          <div
+            className={cn(
+              'h-8 w-8 rounded-full flex items-center justify-center shrink-0',
+              isMissed || isRejectedOrCancelled
+                ? 'bg-rose-500/15 text-rose-500'
+                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+            )}
+          >
+            {callType === 'video' ? (
+              <Video className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Phone className="h-4 w-4" aria-hidden="true" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-semibold">
+              {isMissed ? (
+                <PhoneMissed className="h-3.5 w-3.5 text-rose-500 shrink-0" aria-hidden="true" />
+              ) : isIncoming ? (
+                <PhoneIncoming className="h-3.5 w-3.5 text-emerald-500 shrink-0" aria-hidden="true" />
+              ) : (
+                <PhoneOutgoing className="h-3.5 w-3.5 text-sky-500 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">{titleLabel}</span>
+            </div>
+            <div className="text-[11px] opacity-80 flex items-center gap-1.5 flex-wrap">
+              <span>{outcomeLabel}</span>
+              <span>•</span>
+              <span>{formatTime(message.timestamp)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Detect if this is a media message to suppress Edit action
   const trimmed = message.content.trim();
@@ -491,10 +588,15 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
         <div className={cn('flex flex-col min-w-0 max-w-[85%] sm:max-w-[75%] md:max-w-[70%] lg:max-w-[65%]', isOwn ? 'items-end' : 'items-start')}>
           {/* Sender label */}
           {!isOwn && (
-            <div className="flex items-center gap-2 mb-1.5 ml-1">
+            <div className="flex items-center flex-wrap gap-1.5 mb-1.5 ml-1">
               <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[200px]">
                 {message.senderName}
               </span>
+              {message.senderEmployeeId && (
+                <span className="text-[10px] font-medium text-slate-400">
+                  ({message.senderEmployeeId})
+                </span>
+              )}
               {message.senderRole && (
                 <span className={cn(
                   "px-2 py-0.5 rounded-full text-[12px] font-black uppercase tracking-tighter border",

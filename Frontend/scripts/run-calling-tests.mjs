@@ -55,6 +55,11 @@ const CALLING_SUITES = [
     label: 'Phase 6B.3 (56 tests)',
     entry: 'src/services/calling/__tests__/callingPhase6B3.test.ts',
   },
+  {
+    name: 'phase6b4',
+    label: 'Phase 6B.4 Real-Time Chat (72 tests)',
+    entry: 'src/services/chat/__tests__/chatPhase6B4.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

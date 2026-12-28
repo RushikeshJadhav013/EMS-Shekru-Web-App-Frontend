@@ -4,14 +4,12 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications } from '@/contexts/NotificationContext';
 import {
   DESKTOP_NOTIFICATION_NAVIGATE_EVENT,
+  isNotificationClickInScope,
+  NotificationNavigateDetail,
   registerDesktopServiceWorker,
 } from '@/utils/desktopNotifications';
 
-interface NotificationNavigateDetail {
-  url?: string;
-  state?: { chatId?: string; senderId?: string };
-  notificationId?: string;
-}
+import { getActiveCompanySlug } from '@/utils/navigation';
 
 /**
  * Registers the Service Worker when authenticated and routes desktop notification
@@ -32,6 +30,9 @@ export const DesktopNotificationBridge: React.FC = () => {
 
   useEffect(() => {
     const handleNavigatePayload = (detail?: NotificationNavigateDetail) => {
+      if (!isNotificationClickInScope(detail, user?.id, getActiveCompanySlug())) {
+        return;
+      }
       if (!detail) return;
       if (detail.notificationId) {
         markAsRead(detail.notificationId).catch(() => {
@@ -55,6 +56,8 @@ export const DesktopNotificationBridge: React.FC = () => {
           url: data.url,
           state: data.state,
           notificationId: data.notificationId,
+          userId: data.userId,
+          companySlug: data.companySlug,
         });
       }
     };
@@ -70,7 +73,7 @@ export const DesktopNotificationBridge: React.FC = () => {
         navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
       }
     };
-  }, [markAsRead, navigate]);
+  }, [markAsRead, navigate, user?.id]);
 
   return null;
 };

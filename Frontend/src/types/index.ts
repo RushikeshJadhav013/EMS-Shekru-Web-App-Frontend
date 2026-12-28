@@ -21,6 +21,7 @@ export interface User {
   branches?: string;
   branch_id?: string | number;
   company_id?: string | number;
+  employeeId?: string;
   createdAt: string;
   updatedAt: string;
   isOnline?: boolean;
@@ -161,16 +162,35 @@ export interface DashboardStats {
 }
 
 // Chat Types
+export interface ChatCallLogPayload {
+  callId?: number;
+  callType: "audio" | "video";
+  callMode?: "individual" | "group";
+  outcome: "completed" | "missed" | "rejected" | "cancelled" | "ended";
+  direction?: "incoming" | "outgoing";
+  durationSeconds?: number | null;
+  initiatedBy?: string;
+  initiatorName?: string;
+  groupName?: string;
+  startedAt?: string;
+  connectedAt?: string;
+  endedAt?: string;
+  summaryText?: string;
+}
+
 export interface ChatMessage {
   id: string;
   chatId: string;
   senderId: string;
   senderName: string;
   senderRole: UserRole;
+  senderEmployeeId?: string;
   senderAvatar?: string;
   content: string;
-  messageType: "text" | "emoji" | "file" | "image";
+  messageType: "text" | "emoji" | "file" | "image" | "call_log";
   timestamp: string;
+  displayTimeIst?: string;
+  callLog?: ChatCallLogPayload;
   isRead: boolean;
   replyTo?: string; // ID of message being replied to
   editedAt?: string;
@@ -197,11 +217,13 @@ export interface ChatParticipant {
   userId: string;
   userName: string;
   userRole: UserRole;
+  employeeId?: string;
+  profilePhoto?: string;
   branch: string;
   joinedAt: string;
   isAdmin?: boolean; // For group chats
   lastSeen?: string;
-  isOnline: boolean;
+  isOnline?: boolean;
 }
 
 export interface CreateChatRequest {

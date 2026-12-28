@@ -1,11 +1,11 @@
-import { Chat, ChatMessage, CreateChatRequest, User, UserRole } from '@/types';
-import CHAT_CONFIG from '@/config/chat';
-import { apiService } from '@/lib/api';
-import { toISTDateTimeISO } from '@/utils/istCalendar';
+import { Chat, ChatCallLogPayload, ChatMessage, ChatParticipant, CreateChatRequest, User, UserRole } from '@/types';
+import { apiService, resolveSafeProfilePhotoUrl } from '@/lib/api';
+import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
 import { getSyncedNowDate } from '@/services/serverTime';
+import { formatCallDuration } from '@/hooks/calling/useCallTimer';
+import { extractNumericUserIdFromIdentity, isPlaceholderDisplayName } from '@/services/calling/participantResolution';
 import { isNotFoundError, isUnauthorizedError } from '@/utils/safeUserError';
 
-const { API_BASE_URL } = CHAT_CONFIG;
 const CHAT_REQUEST_TIMEOUT_MS = 15_000;
 
 export interface ConversationVerificationResult {
@@ -14,24 +14,486 @@ export interface ConversationVerificationResult {
   error?: unknown;
 }
 
-class ChatService {
-  // Convert Unix epoch seconds/ms, explicit ISO, or confirmed naive IST strings into explicit +05:30 IST ISO.
-  // Never fabricates current client time when backend timestamp is missing or invalid.
-  private formatTimestamp(
-    timestamp: number | string | null | undefined,
-    assumeNaiveIST: boolean = false,
-    fallbackTimeIst?: string | null,
-  ): string {
-    const primary = toISTDateTimeISO(timestamp, { assumeNaiveIST });
-    if (primary) return primary;
-    if (fallbackTimeIst) {
-      return toISTDateTimeISO(fallbackTimeIst, { assumeNaiveIST: true });
+export interface NormalizedChatTimestampResult {
+  iso: string;
+  displayTimeIst?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
     }
-    return '';
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(val);
+    }
+  }
+  return undefined;
+}
+
+function readNumber(obj: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
+    if (typeof val === 'string' && val.trim().length > 0) {
+      const parsed = Number(val.trim());
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return undefined;
+}
+
+function readBoolean(obj: Record<string, unknown>, keys: string[]): boolean | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'boolean') return val;
+  }
+  return undefined;
+}
+
+function normalizeUserRoleValue(raw?: string): UserRole {
+  const clean = (raw || '').toLowerCase().replace(/\s+/g, '');
+  if (
+    clean === 'admin' ||
+    clean === 'hr' ||
+    clean === 'manager' ||
+    clean === 'team_lead' ||
+    clean === 'teamlead' ||
+    clean === 'employee' ||
+    clean === 'staff'
+  ) {
+    return clean;
+  }
+  return 'employee';
+}
+
+function isTimeOnlyString(raw: unknown): boolean {
+  return typeof raw === 'string' && /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?$/i.test(raw.trim());
+}
+
+/**
+ * Normalizes chat timestamps preferring explicit offset-aware `timestamp_ist` / `created_at`
+ * over legacy Unix `timestamp` (seconds/ms), without ever double-shifting IST offsets
+ * or fabricating historical dates from bare `HH:mm:ss` (`time_ist`) values.
+ */
+export function normalizeChatTimestamp(
+  fields: {
+    timestamp_ist?: string | number | null;
+    created_at?: string | number | null;
+    timestamp?: string | number | null;
+    time_ist?: string | null;
+  },
+  options: { assumeNaiveIST?: boolean } = {},
+): NormalizedChatTimestampResult {
+  const tryConvert = (
+    val: string | number | null | undefined,
+    assumeNaiveIST: boolean,
+  ): string => {
+    if (val === null || val === undefined || isTimeOnlyString(val)) {
+      return '';
+    }
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      const hasExplicitOffset = /(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+      if (hasExplicitOffset) {
+        return toISTDateTimeISO(trimmed) || '';
+      }
+      if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+        return toISTDateTimeISO(Number(trimmed)) || '';
+      }
+      return toISTDateTimeISO(trimmed, { assumeNaiveIST }) || '';
+    }
+    return toISTDateTimeISO(val) || '';
+  };
+
+  const iso =
+    tryConvert(fields.timestamp_ist, true) ||
+    tryConvert(fields.created_at, Boolean(options.assumeNaiveIST)) ||
+    tryConvert(fields.timestamp, Boolean(options.assumeNaiveIST)) ||
+    tryConvert(fields.time_ist, true);
+
+  const displayTimeIst =
+    typeof fields.time_ist === 'string' && fields.time_ist.trim().length > 0
+      ? fields.time_ist.trim()
+      : undefined;
+
+  return {
+    iso,
+    displayTimeIst,
+  };
+}
+
+/**
+ * Defensively parses backend persistent `call_chat_log` message payloads
+ * without exposing raw JSON or fabricating durations for missed calls.
+ */
+export function normalizeCallChatLogPayload(
+  rawMsg: Record<string, unknown>,
+  options: { currentUserId?: string } = {},
+): ChatCallLogPayload | undefined {
+  const rawType = (readString(rawMsg, ['message_type', 'type']) || '').toLowerCase();
+  const nestedLog = isRecord(rawMsg.call_chat_log)
+    ? rawMsg.call_chat_log
+    : isRecord(rawMsg.call_log)
+      ? rawMsg.call_log
+      : isRecord(rawMsg.call_data)
+        ? rawMsg.call_data
+        : undefined;
+
+  const isCallLogType =
+    rawType === 'call_chat_log' ||
+    rawType === 'call_log' ||
+    rawType === 'call_summary' ||
+    rawType === 'call' ||
+    Boolean(nestedLog);
+
+  if (!isCallLogType) {
+    return undefined;
   }
 
+  let parsedJsonContent: Record<string, unknown> | undefined;
+  const rawContent = rawMsg.content;
+  if (typeof rawContent === 'string' && rawContent.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawContent) as unknown;
+      if (isRecord(parsed)) {
+        parsedJsonContent = parsed;
+      }
+    } catch {
+      // Malformed JSON inside call_chat_log text: never expose raw JSON
+    }
+  }
+
+  const src = nestedLog ?? parsedJsonContent ?? rawMsg;
+  const rawCallType = (readString(src, ['call_type', 'callType']) || 'audio').toLowerCase();
+  const callType: 'audio' | 'video' = rawCallType === 'video' ? 'video' : 'audio';
+
+  const rawChatType = (readString(src, ['call_mode', 'chat_type', 'chatType']) || '').toLowerCase();
+  const callMode: 'individual' | 'group' | undefined =
+    rawChatType === 'group'
+      ? 'group'
+      : rawChatType === 'private' || rawChatType === 'individual'
+        ? 'individual'
+        : undefined;
+
+  const statusRaw = (
+    readString(src, ['call_status', 'status', 'outcome', 'participant_status']) || ''
+  ).toLowerCase();
+
+  let outcome: ChatCallLogPayload['outcome'] = 'completed';
+  if (statusRaw === 'missed' || statusRaw === 'no_answer' || statusRaw === 'unanswered') {
+    outcome = 'missed';
+  } else if (statusRaw === 'rejected' || statusRaw === 'declined') {
+    outcome = 'rejected';
+  } else if (statusRaw === 'cancelled' || statusRaw === 'canceled') {
+    outcome = 'cancelled';
+  } else if (statusRaw === 'ended' || statusRaw === 'completed' || statusRaw === 'answered') {
+    outcome = 'completed';
+  }
+
+  const initiatedByRaw =
+    readString(src, ['initiated_by', 'caller_id', 'sender_id']) ||
+    readString(rawMsg, ['sender_id', 'initiated_by']);
+  const normalizedInitiator = initiatedByRaw
+    ? extractNumericUserIdFromIdentity(initiatedByRaw) || initiatedByRaw
+    : undefined;
+  const normalizedCurrent = options.currentUserId
+    ? extractNumericUserIdFromIdentity(options.currentUserId) || String(options.currentUserId).trim()
+    : undefined;
+
+  const explicitDir = (readString(src, ['direction']) || '').toLowerCase();
+  const direction: 'incoming' | 'outgoing' | undefined =
+    explicitDir === 'incoming' || explicitDir === 'outgoing'
+      ? explicitDir
+      : normalizedCurrent && normalizedInitiator
+        ? normalizedCurrent === normalizedInitiator
+          ? 'outgoing'
+          : 'incoming'
+        : undefined;
+
+  const callId = readNumber(src, ['call_id', 'callId']);
+  const rawDuration = readNumber(src, ['duration_seconds', 'duration', 'durationSeconds']);
+  const startedAt = normalizeChatTimestamp({
+    timestamp_ist: src.started_at as string | undefined,
+    created_at: src.created_at as string | undefined,
+  }).iso || undefined;
+  const connectedAt = normalizeChatTimestamp({
+    timestamp_ist: src.connected_at as string | undefined,
+  }).iso || undefined;
+  const endedAt = normalizeChatTimestamp({
+    timestamp_ist: src.ended_at as string | undefined,
+  }).iso || undefined;
+
+  let durationSeconds: number | null | undefined;
+  if (outcome === 'missed' || outcome === 'rejected' || outcome === 'cancelled') {
+    durationSeconds = null;
+  } else if (rawDuration !== undefined && rawDuration >= 0) {
+    durationSeconds = Math.floor(rawDuration);
+  } else if (connectedAt && endedAt) {
+    const startDate = parseISTInstant(connectedAt);
+    const endDate = parseISTInstant(endedAt);
+    if (startDate && endDate) {
+      const diff = Math.floor((endDate.getTime() - startDate.getTime()) / 1000);
+      durationSeconds = diff >= 0 ? diff : undefined;
+    }
+  }
+
+  const labelType = callType === 'video' ? 'Video Call' : 'Audio Call';
+  const plainFallback =
+    typeof rawContent === 'string' && rawContent.trim() && !rawContent.trim().startsWith('{')
+      ? rawContent.trim()
+      : undefined;
+
+  let summaryText = plainFallback;
+  if (!summaryText) {
+    if (outcome === 'missed') {
+      summaryText = `Missed ${labelType}`;
+    } else if (outcome === 'rejected') {
+      summaryText = `Declined ${labelType}`;
+    } else if (outcome === 'cancelled') {
+      summaryText = `Cancelled ${labelType}`;
+    } else if (typeof durationSeconds === 'number') {
+      summaryText = `${labelType} • ${formatCallDuration(durationSeconds)}`;
+    } else {
+      summaryText = labelType;
+    }
+  }
+
+  return {
+    callId: callId !== undefined && callId > 0 ? Math.trunc(callId) : undefined,
+    callType,
+    callMode,
+    outcome,
+    direction,
+    durationSeconds,
+    initiatedBy: normalizedInitiator,
+    initiatorName: readString(src, ['initiator_name', 'caller_name']),
+    groupName: readString(src, ['group_name', 'groupName']),
+    startedAt,
+    connectedAt,
+    endedAt,
+    summaryText,
+  };
+}
+
+export function normalizeChatParticipantRecord(
+  rawMember: unknown,
+  options: { assumeNaiveJoinedAt?: boolean } = {},
+): ChatParticipant | null {
+  if (!isRecord(rawMember)) return null;
+  const userId =
+    readString(rawMember, ['user_id', 'userId', 'id']) || '';
+  if (!userId) return null;
+
+  const cleanUserId = extractNumericUserIdFromIdentity(userId) || userId;
+  const employeeId = readString(rawMember, ['employee_id', 'employeeId', 'employee_code']);
+  const rawName = readString(rawMember, ['name', 'full_name', 'user_name', 'userName']);
+  const userName =
+    rawName && !isPlaceholderDisplayName(rawName, cleanUserId) ? rawName : '';
+  const profilePhoto = resolveSafeProfilePhotoUrl(
+    readString(rawMember, ['profile_photo', 'profilePhoto', 'avatar', 'photo_url']),
+  );
+  const onlineFlag = readBoolean(rawMember, ['is_online', 'online', 'isOnline']);
+  const joinedTs = normalizeChatTimestamp(
+    {
+      timestamp_ist: rawMember.joined_at_ist as string | undefined,
+      created_at: rawMember.joined_at as string | undefined,
+    },
+    { assumeNaiveIST: options.assumeNaiveJoinedAt ?? true },
+  );
+
+  return {
+    userId: cleanUserId,
+    userName,
+    userRole: normalizeUserRoleValue(readString(rawMember, ['role', 'user_role'])),
+    employeeId: employeeId && employeeId !== cleanUserId ? employeeId : undefined,
+    profilePhoto,
+    branch: readString(rawMember, ['department', 'branch']) || 'N/A',
+    joinedAt: joinedTs.iso,
+    isAdmin: readString(rawMember, ['role'])?.toLowerCase() === 'admin',
+    lastSeen: readString(rawMember, ['last_seen', 'lastSeen']),
+    isOnline: onlineFlag,
+  };
+}
+
+export function normalizeChatUserRecord(rawUser: unknown): User | null {
+  if (!isRecord(rawUser)) return null;
+  const rawId = readString(rawUser, ['user_id', 'userId', 'id']);
+  if (!rawId) return null;
+  const cleanId = extractNumericUserIdFromIdentity(rawId) || rawId;
+  const employeeId = readString(rawUser, ['employee_id', 'employeeId', 'employee_code']);
+  const rawName = readString(rawUser, ['name', 'full_name', 'user_name']);
+  const name =
+    rawName && !isPlaceholderDisplayName(rawName, cleanId) ? rawName : `Employee ${cleanId}`;
+  const rawRole = readString(rawUser, ['role']) || 'employee';
+  const profilePhoto = resolveSafeProfilePhotoUrl(
+    readString(rawUser, ['profile_photo', 'profilePhoto', 'avatar', 'photo_url']),
+  );
+  const isOnline = readBoolean(rawUser, ['is_online', 'online', 'isOnline']);
+  const createdTs = normalizeChatTimestamp(
+    {
+      timestamp_ist: rawUser.created_at_ist as string | undefined,
+      created_at: rawUser.created_at as string | undefined,
+    },
+    { assumeNaiveIST: true },
+  );
+  const updatedTs = normalizeChatTimestamp(
+    {
+      timestamp_ist: rawUser.updated_at_ist as string | undefined,
+      created_at: (rawUser.updated_at ?? rawUser.created_at) as string | undefined,
+    },
+    { assumeNaiveIST: true },
+  );
+
+  return {
+    id: cleanId,
+    employeeId: employeeId && employeeId !== cleanId ? employeeId : undefined,
+    name,
+    email: readString(rawUser, ['email']) || '',
+    role: normalizeUserRoleValue(rawRole),
+    department: readString(rawUser, ['department']) || 'N/A',
+    designation: readString(rawUser, ['designation', 'role']) || 'N/A',
+    joiningDate: '',
+    profilePhoto,
+    branch_id: (rawUser.branch_id as string | number | undefined) ?? undefined,
+    company_id: (rawUser.company_id as string | number | undefined) ?? undefined,
+    status: 'active',
+    createdAt: createdTs.iso,
+    updatedAt: updatedTs.iso,
+    isOnline,
+  };
+}
+
+export function normalizeChatMessageRecord(
+  rawMsg: unknown,
+  fallbackChatId: string,
+  currentUserId?: string,
+): ChatMessage {
+  const msg = isRecord(rawMsg) ? rawMsg : {};
+  const chatId = readString(msg, ['chat_id', 'chatId']) || fallbackChatId;
+
+  const callLog = normalizeCallChatLogPayload(msg, { currentUserId });
+  const rawType = (readString(msg, ['message_type', 'type']) || '').toLowerCase();
+
+  const fileUrl = readString(msg, ['file_url', 'fileUrl']);
+  const fileName = readString(msg, ['file_name', 'fileName']);
+  const fileType = (readString(msg, ['file_type', 'fileType']) || rawType).toLowerCase();
+
+  let messageType: ChatMessage['messageType'] = 'text';
+  let content = fileUrl || (typeof msg.content === 'string' ? msg.content : '') || '';
+
+  if (callLog) {
+    messageType = 'call_log';
+    content = callLog.summaryText || 'Call summary';
+  } else {
+    if (rawType === 'image' || rawType === 'photo') messageType = 'image';
+    else if (rawType === 'file' || rawType === 'document' || rawType === 'pdf') messageType = 'file';
+    else if (rawType === 'emoji') messageType = 'emoji';
+
+    if (messageType === 'text') {
+      if (
+        /\.(jpg|jpeg|png|gif|webp|bmp|svg)(\?.*)?$/i.test(content) ||
+        (fileType && fileType.startsWith('image/'))
+      ) {
+        messageType = 'image';
+      } else if (
+        /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv)(\?.*)?$/i.test(content) ||
+        Boolean(fileUrl)
+      ) {
+        messageType = 'file';
+      } else if (content.startsWith('data:image/')) {
+        messageType = 'image';
+      } else if (
+        content.startsWith('data:application/') ||
+        content.includes('|data:application/')
+      ) {
+        messageType = 'file';
+      }
+    }
+
+    if (messageType === 'file' && fileName && content && !content.includes('|')) {
+      content = `${fileName}|${content}`;
+    }
+  }
+
+  const ts = normalizeChatTimestamp({
+    timestamp_ist: msg.timestamp_ist as string | number | undefined,
+    created_at: msg.created_at as string | number | undefined,
+    timestamp: msg.timestamp as string | number | undefined,
+    time_ist: msg.time_ist as string | undefined,
+  });
+
+  const senderObj = isRecord(msg.sender) ? msg.sender : undefined;
+  const senderIdRaw =
+    readString(msg, ['sender_id', 'senderId', 'user_id', 'initiated_by']) ||
+    (senderObj ? readString(senderObj, ['user_id', 'id']) : undefined) ||
+    '';
+  const senderId = extractNumericUserIdFromIdentity(senderIdRaw) || senderIdRaw;
+
+  const rawSenderName =
+    readString(msg, ['sender_name', 'senderName', 'name']) ||
+    (senderObj ? readString(senderObj, ['name', 'full_name']) : undefined) ||
+    '';
+  const senderName =
+    rawSenderName && !isPlaceholderDisplayName(rawSenderName, senderId) ? rawSenderName : '';
+
+  const rawRole =
+    readString(msg, ['sender_role', 'senderRole', 'role']) ||
+    (senderObj ? readString(senderObj, ['role']) : undefined);
+
+  const senderEmployeeId =
+    readString(msg, ['sender_employee_id', 'employee_id', 'employeeId']) ||
+    (senderObj ? readString(senderObj, ['employee_id', 'employeeId']) : undefined);
+
+  const senderAvatar = resolveSafeProfilePhotoUrl(
+    readString(msg, ['sender_profile_photo', 'profile_photo', 'sender_avatar', 'avatar']) ||
+      (senderObj ? readString(senderObj, ['profile_photo', 'avatar']) : undefined),
+  );
+
+  const readByArr = Array.isArray(msg.read_by) ? msg.read_by : undefined;
+  const isRead =
+    readBoolean(msg, ['is_read', 'isRead']) ??
+    (readByArr ? readByArr.length > 1 : false);
+
+  return {
+    id:
+      readString(msg, ['id', 'msg_id', 'message_id']) ||
+      (callLog?.callId ? `call-log-${callLog.callId}` : ''),
+    chatId,
+    senderId,
+    senderName,
+    senderRole: normalizeUserRoleValue(rawRole),
+    senderEmployeeId:
+      senderEmployeeId && senderEmployeeId !== senderId ? senderEmployeeId : undefined,
+    senderAvatar,
+    content,
+    messageType,
+    timestamp: ts.iso,
+    displayTimeIst: ts.displayTimeIst,
+    callLog,
+    isRead,
+    replyTo: readString(msg, ['reply_to', 'replyTo']),
+    editedAt:
+      normalizeChatTimestamp({
+        timestamp_ist: (msg.edited_at_ist ?? msg.edited_at) as string | undefined,
+      }).iso || undefined,
+    deletedAt:
+      normalizeChatTimestamp({
+        timestamp_ist: (msg.deleted_at_ist ?? msg.deleted_at) as string | undefined,
+      }).iso || undefined,
+  };
+}
+
+class ChatService {
   // Get all chat sessions — propagates network/auth/server errors instead of masking them as []
-  async getChats(options?: { signal?: AbortSignal }): Promise<Chat[]> {
+  async getChats(options?: { signal?: AbortSignal; currentUserId?: string }): Promise<Chat[]> {
     const data = await apiService.request('/chats/sessions', {
       timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
       signal: options?.signal,
@@ -41,66 +503,84 @@ class ChatService {
       return [];
     }
 
-    return data.map((session: any) => ({
-      id: session.chat_id?.toString(),
-      name: session.name || '',
-      type: session.chat_type === 'private' ? 'individual' : 'group',
-      participants: (session.members || []).map((m: any) => ({
-        userId: m.user_id?.toString(),
-        userName: m.name || '',
-        userRole: m.role || 'employee',
-        isAdmin: m.role === 'admin',
-        branch: m.department || 'N/A',
-        joinedAt: this.formatTimestamp(m.joined_at, true),
-        isOnline: false,
-      })),
-      createdBy: session.created_by_id?.toString(),
-      createdAt: this.formatTimestamp(session.created_at, true),
-      updatedAt:
-        this.formatTimestamp(session.last_message_at, true) ||
-        this.formatTimestamp(session.created_at, true),
-      unreadCount: session.unread_count || 0,
-      isActive: true,
-      memberCount: session.member_count,
-      lastMessage: session.last_message ? (() => {
-        const lm = session.last_message;
-        const rawType = (lm.message_type || lm.type || '').toLowerCase();
-        let messageType: ChatMessage['messageType'] = 'text';
-        if (rawType === 'image' || rawType === 'photo') messageType = 'image';
-        else if (rawType === 'file' || rawType === 'document') messageType = 'file';
-        else if (rawType === 'emoji') messageType = 'emoji';
+    return data
+      .filter((session): session is Record<string, unknown> => isRecord(session))
+      .map((session) => {
+        const chatId = readString(session, ['chat_id', 'chatId', 'id']) || '';
+        const membersRaw = Array.isArray(session.members) ? session.members : [];
+        const participants = membersRaw
+          .map((m) => normalizeChatParticipantRecord(m, { assumeNaiveJoinedAt: true }))
+          .filter((p): p is ChatParticipant => p !== null);
 
-        let content = lm.content || '';
-        if (messageType === 'text') {
-          if (/\.(jpg|jpeg|png|gif|webp|bmp|svg)(\?.*)?$/i.test(content) || content.startsWith('data:image/')) messageType = 'image';
-          else if (/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv)(\?.*)?$/i.test(content) || content.startsWith('data:application/')) messageType = 'file';
+        const createdTs = normalizeChatTimestamp(
+          {
+            timestamp_ist: session.created_at_ist as string | undefined,
+            created_at: session.created_at as string | undefined,
+          },
+          { assumeNaiveIST: true },
+        );
+        const lastMsgTs = normalizeChatTimestamp(
+          {
+            timestamp_ist: session.last_message_at_ist as string | undefined,
+            created_at: session.last_message_at as string | undefined,
+          },
+          { assumeNaiveIST: true },
+        );
+
+        let lastMessage: ChatMessage | undefined;
+        if (isRecord(session.last_message)) {
+          const normalized = normalizeChatMessageRecord(
+            {
+              ...session.last_message,
+              timestamp_ist:
+                session.last_message.timestamp_ist ?? session.last_message_at_ist,
+              created_at:
+                session.last_message.created_at ??
+                (session.last_message.timestamp ? undefined : session.last_message_at),
+            },
+            chatId,
+            options?.currentUserId,
+          );
+          lastMessage = {
+            ...normalized,
+            timestamp: normalized.timestamp || lastMsgTs.iso,
+            isRead: readBoolean(session.last_message, ['is_read', 'isRead']) ?? true,
+          };
+        } else if (lastMsgTs.iso) {
+          lastMessage = {
+            id: '',
+            chatId,
+            timestamp: lastMsgTs.iso,
+            content: '',
+            senderId: '',
+            senderName: '',
+            senderRole: 'employee',
+            messageType: 'text',
+            isRead: true,
+          };
         }
 
+        const rawName = readString(session, ['name', 'group_name', 'chat_name']) || '';
+        const safeName =
+          rawName && !isPlaceholderDisplayName(rawName, chatId) ? rawName : '';
+
         return {
-          id: lm.id?.toString() || '',
-          chatId: session.chat_id?.toString(),
-          timestamp:
-            this.formatTimestamp(lm.timestamp, false, lm.time_ist) ||
-            this.formatTimestamp(session.last_message_at, true),
-          content,
-          senderId: lm.sender_id?.toString() || '',
-          senderName: lm.sender_name || '',
-          senderRole: 'employee',
-          messageType,
-          isRead: true
+          id: chatId,
+          name: safeName,
+          type: session.chat_type === 'private' ? 'individual' : 'group',
+          participants,
+          createdBy: readString(session, ['created_by_id', 'created_by']) || '',
+          createdAt: createdTs.iso,
+          updatedAt: lastMsgTs.iso || lastMessage?.timestamp || createdTs.iso,
+          unreadCount: Math.max(0, Math.trunc(readNumber(session, ['unread_count', 'unreadCount']) ?? 0)),
+          isActive: true,
+          groupAvatar: resolveSafeProfilePhotoUrl(
+            readString(session, ['group_avatar', 'groupAvatar', 'profile_photo', 'avatar']),
+          ),
+          memberCount: readNumber(session, ['member_count', 'memberCount']),
+          lastMessage,
         };
-      })() : (session.last_message_at ? {
-        id: '',
-        chatId: session.chat_id?.toString(),
-        timestamp: this.formatTimestamp(session.last_message_at, true),
-        content: '',
-        senderId: '',
-        senderName: '',
-        senderRole: 'employee',
-        messageType: 'text',
-        isRead: true
-      } : undefined)
-    }));
+      });
   }
 
   /**
@@ -144,7 +624,7 @@ class ChatService {
         });
         const membersArray = Array.isArray(membersResp)
           ? membersResp
-          : Array.isArray(membersResp?.members)
+          : isRecord(membersResp) && Array.isArray(membersResp.members)
             ? membersResp.members
             : [];
 
@@ -156,33 +636,27 @@ class ChatService {
 
         const nowIso = toISTDateTimeISO(getSyncedNowDate());
         const participants = membersArray
-          .map((m: Record<string, unknown>) => ({
-            userId: m.user_id?.toString() || m.id?.toString() || '',
-            userName: String(m.name || m.user_name || ''),
-            userRole: (String(m.role || 'employee')) as UserRole,
-            isAdmin: m.role === 'admin',
-            branch: String(m.department || 'N/A'),
-            joinedAt: this.formatTimestamp(m.joined_at as string | number | null | undefined, true) || nowIso,
-            isOnline: false,
-          }))
-          .filter((p) => Boolean(p.userId));
+          .map((m) => normalizeChatParticipantRecord(m, { assumeNaiveJoinedAt: true }))
+          .filter((p): p is ChatParticipant => p !== null);
+
+        const groupRespObj = isRecord(membersResp) ? membersResp : {};
 
         return {
           status: 'SUCCESS',
           chat: {
             id: cleanId,
-            name:
-              typeof membersResp?.name === 'string' && membersResp.name.trim()
-                ? membersResp.name
-                : 'Group Chat',
+            name: readString(groupRespObj, ['name', 'group_name']) || 'Group Chat',
             type: 'group',
             participants,
-            createdBy: membersResp?.created_by_id?.toString() || '',
+            createdBy: readString(groupRespObj, ['created_by_id', 'created_by']) || '',
             createdAt: nowIso,
             updatedAt: nowIso,
             unreadCount: 0,
             isActive: true,
-            memberCount: participants.length || membersResp?.member_count,
+            groupAvatar: resolveSafeProfilePhotoUrl(
+              readString(groupRespObj, ['group_avatar', 'profile_photo', 'avatar']),
+            ),
+            memberCount: participants.length || readNumber(groupRespObj, ['member_count']),
           },
         };
       } catch (err) {
@@ -198,16 +672,19 @@ class ChatService {
 
       const parts = cleanId.split('_').filter(Boolean);
       const nowIso = toISTDateTimeISO(getSyncedNowDate());
-      const participants = parts.map((uid) => ({
+      const participants: ChatParticipant[] = parts.map((uid) => ({
         userId: String(uid),
         userName: '',
-        userRole: 'employee' as UserRole,
+        userRole: 'employee',
         branch: 'N/A',
         joinedAt: nowIso,
-        isOnline: false,
+        isOnline: undefined,
       }));
       const messagesList = Array.isArray(msgsResp) ? msgsResp : [];
       const latestRaw = messagesList[0];
+      const latestMsg = latestRaw
+        ? normalizeChatMessageRecord(latestRaw, cleanId, options?.currentUserId)
+        : undefined;
 
       return {
         status: 'SUCCESS',
@@ -218,9 +695,8 @@ class ChatService {
           participants,
           createdBy: parts[0] || '',
           createdAt: nowIso,
-          updatedAt:
-            (latestRaw && this.formatTimestamp(latestRaw.timestamp, false, latestRaw.time_ist)) ||
-            nowIso,
+          updatedAt: latestMsg?.timestamp || nowIso,
+          lastMessage: latestMsg,
           unreadCount: 0,
           isActive: true,
         },
@@ -236,7 +712,7 @@ class ChatService {
     chatType: 'individual' | 'group',
     _page: number = 1,
     limit: number = 50,
-    options?: { signal?: AbortSignal; throwOnError?: boolean },
+    options?: { signal?: AbortSignal; throwOnError?: boolean; currentUserId?: string },
   ): Promise<ChatMessage[]> {
     const typePath = chatType === 'individual' ? 'private' : 'group';
     try {
@@ -245,50 +721,13 @@ class ChatService {
         signal: options?.signal,
       });
 
-      return data.map((msg: any) => {
-        const rawType = (msg.message_type || msg.type || '').toLowerCase();
-        let messageType: ChatMessage['messageType'] = 'text';
-        if (rawType === 'image' || rawType === 'photo') messageType = 'image';
-        else if (rawType === 'file' || rawType === 'document' || rawType === 'pdf') messageType = 'file';
-        else if (rawType === 'emoji') messageType = 'emoji';
+      if (!Array.isArray(data)) {
+        return [];
+      }
 
-        // Support for new with-file API fields
-        const fileUrl = msg.file_url;
-        const fileName = msg.file_name;
-        const fileType = msg.file_type || rawType;
-
-        // Priority: If it's a file message from the new API, we MUST use file_url as the primary content 
-        // for rendering, even if a text 'content' exists as a caption.
-        let content: string = fileUrl || msg.content || '';
-
-        if (messageType === 'text') {
-          // Check for URL extensions
-          if (/\.(jpg|jpeg|png|gif|webp|bmp|svg)(\?.*)?$/i.test(content) || (fileType && fileType.startsWith('image/'))) messageType = 'image';
-          else if (/\.(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|csv)(\?.*)?$/i.test(content) || fileUrl) messageType = 'file';
-          // Check for Base64 data URLs (embedded media)
-          else if (content.startsWith('data:image/')) messageType = 'image';
-          else if (content.startsWith('data:application/') || content.includes('|data:application/')) messageType = 'file';
-        }
-
-        // If it's a file but not an image, and we have a filename, format it as "name|url" 
-        // to maintain compatibility with existing MessageBubble component
-        if (messageType === 'file' && fileName && content && !content.includes('|')) {
-          content = `${fileName}|${content}`;
-        }
-
-        return {
-          id: msg.id?.toString(),
-          chatId: chatId,
-          senderId: msg.sender_id?.toString(),
-          senderName: '',
-          senderRole: 'employee',
-          content,
-          messageType,
-          timestamp: this.formatTimestamp(msg.timestamp, false, msg.time_ist),
-          isRead: (msg.read_by || []).length > 1,
-          replyTo: msg.reply_to?.toString()
-        };
-      });
+      return data.map((msg) =>
+        normalizeChatMessageRecord(msg, chatId, options?.currentUserId),
+      );
     } catch (error) {
       if (options?.throwOnError) {
         throw error;
@@ -304,7 +743,7 @@ class ChatService {
       const reader = new FileReader();
       reader.readAsDataURL(file);
       reader.onload = () => resolve(reader.result as string);
-      reader.onerror = error => reject(error);
+      reader.onerror = (error) => reject(error);
     });
   }
 
@@ -319,7 +758,7 @@ class ChatService {
     chatType: 'individual' | 'group',
     file: File,
     content?: string,
-    replyTo?: string
+    replyTo?: string,
   ): Promise<ChatMessage> {
     const typePath = chatType === 'individual' ? 'private' : 'group';
     try {
@@ -337,27 +776,18 @@ class ChatService {
         body: formData,
       });
 
-      // Map response: prefer file_url for content property if available
-      let finalContent = data.file_url || data.content || '';
-
-      const fallbackType = isImage ? 'image' : 'file';
-      const resolvedMessageType = (data.file_type || data.message_type || fallbackType).startsWith('image') || (data.file_type || data.message_type || fallbackType).includes('image') ? 'image' : 'file';
-
-      if (resolvedMessageType === 'file' && data.file_name && !finalContent.includes('|')) {
-        finalContent = `${data.file_name}|${finalContent}`;
-      }
+      const normalized = normalizeChatMessageRecord(data, chatId);
+      const fallbackType: 'image' | 'file' = isImage ? 'image' : 'file';
+      const resolvedMessageType: ChatMessage['messageType'] =
+        normalized.messageType === 'image' || normalized.messageType === 'file'
+          ? normalized.messageType
+          : fallbackType;
 
       return {
-        id: data.id?.toString(),
-        chatId: chatId,
-        senderId: data.sender_id?.toString(),
-        senderName: 'Me',
-        senderRole: 'employee',
-        content: finalContent,
-        messageType: resolvedMessageType as any,
-        timestamp: this.formatTimestamp(data.timestamp, false, data.time_ist),
+        ...normalized,
+        senderName: normalized.senderName || 'Me',
+        messageType: resolvedMessageType,
         isRead: false,
-        replyTo: data.reply_to?.toString()
       };
     } catch (error) {
       console.error('Error sending message with file:', error);
@@ -371,7 +801,7 @@ class ChatService {
     chatType: 'individual' | 'group',
     content: string,
     messageType: 'text' | 'emoji' | 'image' | 'file' = 'text',
-    replyTo?: string
+    replyTo?: string,
   ): Promise<ChatMessage> {
     const typePath = chatType === 'individual' ? 'private' : 'group';
     try {
@@ -382,28 +812,23 @@ class ChatService {
           chat_id: chatId,
           content,
           message_type: messageType,
-          reply_to: replyTo || null
+          reply_to: replyTo || null,
         }),
         timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
       });
 
-      // Resolve messageType: prefer what we sent (we know the type), fallback to backend
-      let resolvedType: ChatMessage['messageType'] = messageType;
-      const rawType = (data.message_type || data.type || '').toLowerCase();
-      if (rawType === 'image' || rawType === 'photo') resolvedType = 'image';
-      else if (rawType === 'file' || rawType === 'document') resolvedType = 'file';
+      const normalized = normalizeChatMessageRecord(data, chatId);
+      const resolvedType =
+        normalized.messageType === 'image' || normalized.messageType === 'file'
+          ? normalized.messageType
+          : messageType;
 
       return {
-        id: data.id?.toString(),
-        chatId: chatId,
-        senderId: data.sender_id?.toString(),
-        senderName: 'Me',
-        senderRole: 'employee',
-        content: data.file_url || data.content || content,
+        ...normalized,
+        content: normalized.content || content,
+        senderName: normalized.senderName || 'Me',
         messageType: resolvedType,
-        timestamp: this.formatTimestamp(data.timestamp, false, data.time_ist),
         isRead: false,
-        replyTo: data.reply_to?.toString()
       };
     } catch (error) {
       console.error('Error sending message:', error);
@@ -411,11 +836,11 @@ class ChatService {
     }
   }
 
-  // Create a new chat
-  async createChat(chatData: CreateChatRequest): Promise<Chat> {
+  // Create or reopen a chat (including soft-deleted private chat reopening & cross-branch same-company)
+  async createChat(chatData: CreateChatRequest, currentUserId?: string): Promise<Chat> {
     try {
       let endpoint = '';
-      let body: any = {};
+      let body: Record<string, unknown> = {};
 
       if (chatData.type === 'individual') {
         const userId = chatData.participantIds[0];
@@ -425,44 +850,76 @@ class ChatService {
         endpoint = '/chats/group';
         body = {
           name: chatData.name,
-          member_ids: chatData.participantIds
+          member_ids: chatData.participantIds,
         };
       }
 
       const data = await apiService.request(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
+        timeoutMs: CHAT_REQUEST_TIMEOUT_MS,
       });
 
-      const newId = (data.chat_id || data.group_id)?.toString();
+      const respObj = isRecord(data) ? data : {};
+      const newId = readString(respObj, ['chat_id', 'group_id', 'chatId', 'id']) || '';
 
-      // Attempt to populate participants so name resolution works immediately
-      // We include the creator (current user) and the target participants
-      const participants = [
-        ...(chatData.participantIds.map(id => ({
-          userId: id.toString(),
+      const respMembers = Array.isArray(respObj.members)
+        ? respObj.members
+            .map((m) => normalizeChatParticipantRecord(m, { assumeNaiveJoinedAt: true }))
+            .filter((p): p is ChatParticipant => p !== null)
+        : [];
+
+      const nowIso = toISTDateTimeISO(getSyncedNowDate());
+      const fallbackParticipants: ChatParticipant[] = chatData.participantIds.map((id) => ({
+        userId: String(id),
+        userName: '',
+        userRole: 'employee',
+        branch: 'N/A',
+        joinedAt: nowIso,
+        isOnline: undefined,
+      }));
+      if (
+        chatData.type === 'individual' &&
+        currentUserId &&
+        !fallbackParticipants.some((p) => p.userId === String(currentUserId))
+      ) {
+        fallbackParticipants.unshift({
+          userId: String(currentUserId),
           userName: '',
-          userRole: 'employee' as UserRole,
-          branch: 'N/A', // Added missing branch property to fix lint error
-          department: 'N/A',
-          joinedAt: toISTDateTimeISO(getSyncedNowDate()),
-          isOnline: false
-        })))
-      ];
+          userRole: 'employee',
+          branch: 'N/A',
+          joinedAt: nowIso,
+          isOnline: true,
+        });
+      }
+
+      const participants = respMembers.length > 0 ? respMembers : fallbackParticipants;
+      const createdTs = normalizeChatTimestamp(
+        {
+          timestamp_ist: respObj.created_at_ist as string | undefined,
+          created_at: respObj.created_at as string | undefined,
+        },
+        { assumeNaiveIST: true },
+      );
 
       return {
         id: newId,
-        name: chatData.name || '',
+        name: readString(respObj, ['name', 'group_name']) || chatData.name || '',
         type: chatData.type,
-        participants: participants,
-        createdBy: '',
-        createdAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(getSyncedNowDate()),
-        updatedAt: this.formatTimestamp(data.created_at, true) || toISTDateTimeISO(getSyncedNowDate()),
-        unreadCount: 0,
+        participants,
+        createdBy: readString(respObj, ['created_by_id', 'created_by']) || (currentUserId ? String(currentUserId) : ''),
+        createdAt: createdTs.iso || nowIso,
+        updatedAt: createdTs.iso || nowIso,
+        unreadCount: Math.max(0, Math.trunc(readNumber(respObj, ['unread_count', 'unreadCount']) ?? 0)),
         isActive: true,
-        memberCount: participants.length + 1,
-      } as Chat;
-
+        groupAvatar: resolveSafeProfilePhotoUrl(
+          readString(respObj, ['group_avatar', 'profile_photo', 'avatar']),
+        ),
+        memberCount: readNumber(respObj, ['member_count']) ?? participants.length,
+        lastMessage: isRecord(respObj.last_message)
+          ? normalizeChatMessageRecord(respObj.last_message, newId, currentUserId)
+          : undefined,
+      };
     } catch (error) {
       console.error('Error creating chat:', error);
       throw error;
@@ -477,17 +934,13 @@ class ChatService {
         signal: options?.signal,
       });
 
-      return data.map((u: any) => ({
-        id: u.user_id?.toString(),
-        name: u.name,
-        email: u.email,
-        role: (u.role?.toLowerCase().replace(' ', '') || 'employee') as UserRole,
-        department: u.department || 'N/A',
-        designation: u.role || 'N/A',
-        status: 'active',
-        createdAt: this.formatTimestamp(u.created_at, true),
-        updatedAt: this.formatTimestamp(u.updated_at || u.created_at, true),
-      }));
+      if (!Array.isArray(data)) {
+        return [];
+      }
+
+      return data
+        .map((u) => normalizeChatUserRecord(u))
+        .filter((u): u is User => u !== null);
     } catch (error) {
       console.error('Error fetching users:', error);
       return [];
@@ -503,8 +956,8 @@ class ChatService {
         body: JSON.stringify({
           chat_type: typePath,
           chat_id: chatId,
-          msg_id: messageId
-        })
+          msg_id: messageId,
+        }),
       });
     } catch (error) {
       console.error('Error marking read:', error);
@@ -520,8 +973,8 @@ class ChatService {
         body: JSON.stringify({
           chat_type: typePath,
           chat_id: chatId,
-          is_typing: true
-        })
+          is_typing: true,
+        }),
       });
     } catch (error) {
       console.error('Error sending typing:', error);
@@ -534,8 +987,8 @@ class ChatService {
         method: 'POST',
         body: JSON.stringify({
           group_id: chatId,
-          user_ids: userIds
-        })
+          user_ids: userIds,
+        }),
       });
     } catch (error) {
       console.error('Error adding participants:', error);
@@ -554,8 +1007,8 @@ class ChatService {
         method: 'POST',
         body: JSON.stringify({
           group_id: chatId,
-          user_ids: userIds
-        })
+          user_ids: userIds,
+        }),
       });
     } catch (error) {
       console.error('Error removing participants:', error);
@@ -573,8 +1026,8 @@ class ChatService {
         method: 'PUT',
         body: JSON.stringify({
           group_id: chatId,
-          name: newName
-        })
+          name: newName,
+        }),
       });
     } catch (error) {
       console.error('Error updating group name:', error);
@@ -587,8 +1040,8 @@ class ChatService {
       await apiService.request(`/chats/group/${chatId}`, {
         method: 'DELETE',
         body: JSON.stringify({
-          group_id: chatId
-        })
+          group_id: chatId,
+        }),
       });
     } catch (error) {
       console.error('Error deleting group:', error);
@@ -614,8 +1067,8 @@ class ChatService {
           chat_type: typePath,
           chat_id: chatId,
           msg_id: messageId,
-          content: ""
-        })
+          content: '',
+        }),
       });
     } catch (error) {
       console.error('Error deleting message:', error);
@@ -632,8 +1085,8 @@ class ChatService {
           chat_type: typePath,
           chat_id: chatId,
           msg_id: messageId,
-          content: newContent
-        })
+          content: newContent,
+        }),
       });
     } catch (error) {
       console.error('Error editing message:', error);
