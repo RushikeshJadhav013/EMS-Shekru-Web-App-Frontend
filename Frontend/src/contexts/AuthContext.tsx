@@ -3,7 +3,7 @@ import { User, UserRole } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import { useNavigate } from 'react-router-dom';
 import { isTokenValid, getUserFromToken } from '@/utils/jwt';
-import { apiService, API_BASE_URL } from '@/lib/api';
+import { apiService, API_BASE_URL, notifyStafflyScopeChanged } from '@/lib/api';
 import { runBoundedPreLogoutCallCleanup } from '@/services/calling/callLogoutCoordinator';
 
 interface LoginResponse {
@@ -191,6 +191,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         setUser(user);
+        notifyStafflyScopeChanged();
         console.log('Restoration: Session restored successfully');
 
 
@@ -200,6 +201,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem('user');
         localStorage.removeItem('userId');
         setUser(null);
+        notifyStafflyScopeChanged();
       }
     } catch (error) {
       console.error('Error validating session:', error);
@@ -207,6 +209,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.removeItem('user');
       localStorage.removeItem('userId');
       setUser(null);
+      notifyStafflyScopeChanged();
     } finally {
       setIsLoading(false);
     }
@@ -299,7 +302,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (branchId) localStorage.setItem('branchId', branchId.toString());
       if (companyId) localStorage.setItem('companyId', companyId.toString());
-      window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
+      notifyStafflyScopeChanged();
 
       toast({
         variant: 'success',
@@ -388,7 +391,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Clear all session-related data
       sessionStorage.clear();
-      window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
+      notifyStafflyScopeChanged();
 
       if (showToast) {
         toast({
@@ -406,7 +409,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateUser = (updatedUser: User) => {
     setUser(updatedUser);
     localStorage.setItem('user', JSON.stringify(updatedUser));
-    window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
+    notifyStafflyScopeChanged();
   };
 
   const value = {

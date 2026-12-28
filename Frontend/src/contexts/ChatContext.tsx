@@ -2,7 +2,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { useLocation } from 'react-router-dom';
 import { Chat, ChatMessage, User } from '@/types';
 import { chatService } from '@/services/chatService';
-import { apiService } from '@/lib/api';
+import {
+  apiService,
+  extractRouteCompanySlug,
+  STAFFLY_SCOPE_CHANGED_EVENT,
+} from '@/lib/api';
 import { useAuth } from './AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { playNotificationChime } from '@/utils/notificationSound';
@@ -15,19 +19,6 @@ import {
   isUnauthorizedError,
   mapChatErrorMessage,
 } from '@/utils/safeUserError';
-
-function extractRouteCompanySlug(pathname: string): string | null {
-  const firstSegment = pathname.split('/').filter(Boolean)[0] || '';
-  if (
-    !firstSegment ||
-    ['admin', 'hr', 'manager', 'team_lead', 'teamlead', 'employee', 'staff', 'login', 'register', 'forgot-password', 'reset-pin'].includes(
-      firstSegment.toLowerCase(),
-    )
-  ) {
-    return null;
-  }
-  return firstSegment;
-}
 
 export type ChatLoadStatus =
   | 'INITIALIZING'
@@ -109,10 +100,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setStorageTick((t) => t + 1);
     };
     window.addEventListener('storage', onStorage);
-    window.addEventListener('staffly-scope-changed', onScopeChanged);
+    window.addEventListener(STAFFLY_SCOPE_CHANGED_EVENT, onScopeChanged);
     return () => {
       window.removeEventListener('storage', onStorage);
-      window.removeEventListener('staffly-scope-changed', onScopeChanged);
+      window.removeEventListener(STAFFLY_SCOPE_CHANGED_EVENT, onScopeChanged);
     };
   }, []);
 

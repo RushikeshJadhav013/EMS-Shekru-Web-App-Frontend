@@ -29,7 +29,7 @@ import {
 import { Language } from '@/i18n/translations';
 import loginBackgroundImage from '@/components/asstes/empty-room-with-chairs-desks_23-2149008873.avif';
 
-import { API_BASE_URL, apiService } from '@/lib/api';
+import { API_BASE_URL, apiService, notifyStafflyScopeChanged } from '@/lib/api';
 
 // API endpoints
 const API_ENDPOINTS = {
@@ -388,6 +388,7 @@ const Login: React.FC = () => {
       }
 
       await login(finalUserData as any);
+      notifyStafflyScopeChanged();
     } catch (err) {
       console.error('Login completion error:', err);
       setError('An error occurred during login completion.');
@@ -809,6 +810,7 @@ const Login: React.FC = () => {
 
                             if (finalUserData) {
                               await login(finalUserData as any);
+                              notifyStafflyScopeChanged();
                             }
                             setShowCompanySelect(false);
                           } catch (err) {

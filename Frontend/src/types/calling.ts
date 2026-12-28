@@ -135,6 +135,7 @@ export interface SignalingCapabilities {
   configured: boolean;
   connected: boolean;
   reason?: string;
+  errorCategory?: 'auth' | 'transport' | 'offline' | null;
 }
 
 export type CallSignalingEvent =

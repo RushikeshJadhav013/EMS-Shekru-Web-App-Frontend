@@ -1,10 +1,17 @@
 import { io, Socket } from 'socket.io-client';
+import { isTokenValid } from '@/utils/jwt';
 import { logCallDiagnostic } from './callDiagnostics';
 import type { CallSignalingEvent, CallType, SignalingCapabilities } from '@/types/calling';
 
-type SignalingListener = (payload: CallSignalingEvent) => void;
+export interface SignalingEventMeta {
+  userId: string | null;
+  scopeKey: string | null;
+  socketGeneration: number;
+}
+
+type SignalingListener = (payload: CallSignalingEvent, meta: SignalingEventMeta) => void;
 type StatusListener = (status: SignalingCapabilities) => void;
-type ReconnectListener = () => void;
+type ReconnectListener = (meta: SignalingEventMeta) => void;
 
 export const CONFIRMED_SOCKET_PATH = '/socket.io';
 export const CONFIRMED_SOCKET_NAMESPACE = '/';
@@ -13,6 +20,7 @@ export const CONFIRMED_SOCKET_TRANSPORTS: Array<'websocket' | 'polling'> = [
   'polling',
 ];
 export const DEFAULT_TESTING_SOCKET_URL = 'https://api-testing.staffly.space';
+export const SOCKET_RECONNECTION_ATTEMPTS = 10;
 
 export const BACKEND_CALL_SOCKET_EVENTS = [
   'call:incoming',
@@ -29,6 +37,10 @@ export interface SocketIOCallAuthContext {
   userId: string;
   token?: string | null;
   companySlug?: string | null;
+  companyId?: string | null;
+  branchId?: string | null;
+  scopeKey?: string | null;
+  tokenResolver?: () => string | null;
 }
 
 export interface SocketIOCallAdapterConfig {
@@ -36,6 +48,40 @@ export interface SocketIOCallAdapterConfig {
   path: string;
   namespace: string;
   transports: Array<'websocket' | 'polling'>;
+}
+
+export function isSocketAuthError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    message?: unknown;
+    status?: unknown;
+    code?: unknown;
+    data?: { message?: unknown; status?: unknown; code?: unknown };
+  };
+  const status = Number(candidate.status ?? candidate.data?.status ?? 0);
+  if (status === 401 || status === 403) return true;
+
+  const combinedMsg = [
+    candidate.message,
+    candidate.code,
+    candidate.data?.message,
+    candidate.data?.code,
+  ]
+    .filter((v) => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  return (
+    combinedMsg.includes('unauthorized') ||
+    combinedMsg.includes('forbidden') ||
+    combinedMsg.includes('jwt') ||
+    combinedMsg.includes('token') ||
+    combinedMsg.includes('expired') ||
+    combinedMsg.includes('invalid signature') ||
+    combinedMsg.includes('authentication') ||
+    combinedMsg.includes('auth error') ||
+    /\b401\b|\b403\b/.test(combinedMsg)
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -212,12 +258,41 @@ class CallSignalingService {
   private currentUserId: string | null = null;
   private currentToken: string | null = null;
   private currentCompanySlug: string | null = null;
+  private currentScopeKey: string | null = null;
+  private tokenResolver: (() => string | null) | null = null;
+  private socketGeneration = 0;
   private hasConnectedOnce = false;
+  private isBrowserOnline =
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  private authFailureHalted = false;
+  private serverKickRetryCount = 0;
   private capabilities: SignalingCapabilities = {
     configured: true,
     connected: false,
     reason: 'Ready to connect to call signaling after authentication.',
+    errorCategory: null,
   };
+
+  private resolveLatestValidToken(explicitToken?: string | null): string | null {
+    const resolvedFromFn = this.tokenResolver ? this.tokenResolver() : null;
+    const resolvedFromStorage =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+    const candidate = (resolvedFromFn ?? explicitToken ?? resolvedFromStorage ?? '').trim();
+    if (!candidate || !isTokenValid(candidate)) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private normalizeScopeKey(authContext: SocketIOCallAuthContext): string {
+    if (authContext.scopeKey && authContext.scopeKey.trim()) {
+      return authContext.scopeKey.trim();
+    }
+    const slug = (authContext.companySlug || '').trim();
+    const cid = (authContext.companyId || '').trim() || 'c-none';
+    const bid = (authContext.branchId || '').trim() || 'b-none';
+    return `${slug}:${cid}:${bid}`;
+  }
 
   configure(config: Partial<SocketIOCallAdapterConfig>): void {
     const nextUrl = config.url ? resolveSocketServerUrl(config.url) : this.config.url;
@@ -228,12 +303,22 @@ class CallSignalingService {
       transports: config.transports || CONFIRMED_SOCKET_TRANSPORTS,
     };
 
-    if (this.socket && this.currentUserId && this.currentToken) {
+    if (this.socket && this.currentUserId) {
       const uid = this.currentUserId;
-      const tok = this.currentToken;
       const slug = this.currentCompanySlug;
+      const scopeKey = this.currentScopeKey;
+      const resolver = this.tokenResolver;
+      const tok = this.resolveLatestValidToken(this.currentToken);
       this.teardownSocket();
-      this.connect({ userId: uid, token: tok, companySlug: slug });
+      if (tok) {
+        this.connect({
+          userId: uid,
+          token: tok,
+          companySlug: slug,
+          scopeKey,
+          tokenResolver: resolver || undefined,
+        });
+      }
     }
   }
 
@@ -245,38 +330,163 @@ class CallSignalingService {
     return this.capabilities;
   }
 
-  connect(authContext: SocketIOCallAuthContext): SignalingCapabilities {
-    const cleanToken = (authContext.token || '').trim();
-    const cleanSlug = (authContext.companySlug || '').trim() || null;
+  getSocketGeneration(): number {
+    return this.socketGeneration;
+  }
 
-    if (!authContext.userId || !cleanToken) {
+  getActiveScopeKey(): string | null {
+    return this.currentScopeKey;
+  }
+
+  setNetworkOnline(online: boolean): void {
+    if (this.isBrowserOnline === online) return;
+    this.isBrowserOnline = online;
+
+    if (!online) {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'Browser offline',
+        detail: { hadSocket: Boolean(this.socket) },
+      });
+      if (this.socket && !this.socket.connected) {
+        // Pause retry loops while browser has no network interface
+        this.socket.disconnect();
+      }
+      this.updateCapabilities({
+        configured: true,
+        connected: Boolean(this.socket?.connected),
+        reason: 'Offline. Waiting for internet connection...',
+        errorCategory: 'offline',
+      });
+      return;
+    }
+
+    logCallDiagnostic({
+      side: 'system',
+      event: 'Browser online',
+      detail: {
+        hasUser: Boolean(this.currentUserId),
+        authHalted: this.authFailureHalted,
+      },
+    });
+
+    if (!this.currentUserId || !this.currentScopeKey || this.authFailureHalted) {
+      return;
+    }
+
+    const validToken = this.resolveLatestValidToken(this.currentToken);
+    if (!validToken) {
+      this.teardownSocket();
+      this.updateCapabilities({
+        configured: true,
+        connected: false,
+        reason: 'Session expired. Please sign in again.',
+        errorCategory: 'auth',
+      });
+      return;
+    }
+
+    this.currentToken = validToken;
+    if (this.socket) {
+      if (!this.socket.connected && !this.socket.active) {
+        this.socket.connect();
+      }
+    } else {
+      this.connect({
+        userId: this.currentUserId,
+        token: validToken,
+        companySlug: this.currentCompanySlug,
+        scopeKey: this.currentScopeKey,
+        tokenResolver: this.tokenResolver || undefined,
+      });
+    }
+  }
+
+  connect(authContext: SocketIOCallAuthContext): SignalingCapabilities {
+    if (authContext.tokenResolver) {
+      this.tokenResolver = authContext.tokenResolver;
+    }
+    const cleanSlug = (authContext.companySlug || '').trim() || null;
+    const cleanScopeKey = this.normalizeScopeKey(authContext);
+    const validToken = this.resolveLatestValidToken(authContext.token);
+
+    if (!authContext.userId || !validToken) {
+      const hadActive = Boolean(this.socket || this.currentUserId);
+      if (hadActive) {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Authentication refresh',
+          detail: { outcome: 'missing_or_expired_credentials' },
+        });
+      }
       this.disconnect();
       this.updateCapabilities({
         configured: true,
         connected: false,
-        reason: 'Waiting for authenticated JWT token to connect call signaling.',
+        reason: authContext.userId
+          ? 'Authentication token is missing or expired for call signaling.'
+          : 'Waiting for authenticated JWT token to connect call signaling.',
+        errorCategory: authContext.userId ? 'auth' : null,
       });
       return this.capabilities;
     }
 
-    const sameSession =
+    const sameIdentityAndScope =
       this.socket !== null &&
       this.currentUserId === authContext.userId &&
-      this.currentToken === cleanToken &&
-      this.currentCompanySlug === cleanSlug;
+      this.currentScopeKey === cleanScopeKey;
 
-    if (sameSession) {
-      if (!this.socket?.connected && !this.socket?.active) {
+    if (sameIdentityAndScope) {
+      const tokenRefreshed = this.currentToken !== validToken;
+      if (tokenRefreshed) {
+        this.currentToken = validToken;
+        this.authFailureHalted = false;
+        this.serverKickRetryCount = 0;
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Authentication refresh',
+          detail: { outcome: 'token_updated_in_session', wasConnected: Boolean(this.socket?.connected) },
+        });
+      }
+      if (!this.socket?.connected && !this.socket?.active && this.isBrowserOnline && !this.authFailureHalted) {
         this.socket?.connect();
       }
       return this.capabilities;
     }
 
+    if (
+      this.currentUserId &&
+      (this.currentUserId !== authContext.userId || this.currentScopeKey !== cleanScopeKey)
+    ) {
+      logCallDiagnostic({
+        side: 'system',
+        event: 'Scope change',
+        detail: {
+          userChanged: this.currentUserId !== authContext.userId,
+          scopeChanged: this.currentScopeKey !== cleanScopeKey,
+        },
+      });
+    }
+
     this.teardownSocket();
+    const myGen = ++this.socketGeneration;
     this.currentUserId = authContext.userId;
-    this.currentToken = cleanToken;
+    this.currentToken = validToken;
     this.currentCompanySlug = cleanSlug;
+    this.currentScopeKey = cleanScopeKey;
     this.hasConnectedOnce = false;
+    this.authFailureHalted = false;
+    this.serverKickRetryCount = 0;
+
+    if (!this.isBrowserOnline) {
+      this.updateCapabilities({
+        configured: true,
+        connected: false,
+        reason: 'Offline. Waiting for internet connection...',
+        errorCategory: 'offline',
+      });
+      return this.capabilities;
+    }
 
     try {
       const baseUrl = this.config.url.replace(/\/+$/, '');
@@ -286,14 +496,42 @@ class CallSignalingService {
           : '';
       const targetUrl = `${baseUrl}${ns}`;
 
+      logCallDiagnostic({
+        side: 'system',
+        event: 'Signaling connection start',
+        detail: { generation: myGen },
+      });
+
       const socket = io(targetUrl, {
         path: this.config.path,
         transports: this.config.transports,
-        auth: {
-          token: cleanToken,
+        // Dynamic auth callback resolves the latest valid JWT on every connect & reconnect
+        auth: (cb) => {
+          const freshToken = this.resolveLatestValidToken(this.currentToken);
+          if (!freshToken) {
+            cb({});
+            queueMicrotask(() => {
+              if (this.socket === socket && this.socketGeneration === myGen) {
+                this.authFailureHalted = true;
+                this.teardownSocket();
+                this.updateCapabilities({
+                  configured: true,
+                  connected: false,
+                  reason: 'Session expired. Please sign in again.',
+                  errorCategory: 'auth',
+                });
+              }
+            });
+            return;
+          }
+          this.currentToken = freshToken;
+          cb({ token: freshToken });
         },
         autoConnect: true,
         reconnection: true,
+        reconnectionAttempts: SOCKET_RECONNECTION_ATTEMPTS,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 10000,
       });
 
       this.socket = socket;
@@ -301,61 +539,196 @@ class CallSignalingService {
         configured: true,
         connected: false,
         reason: 'Connecting to Staffly real-time call signaling...',
+        errorCategory: null,
       });
 
+      const isCurrentSocket = (): boolean =>
+        this.socket === socket && this.socketGeneration === myGen;
+
       socket.on('connect', () => {
+        if (!isCurrentSocket()) return;
         const isReconnect = this.hasConnectedOnce;
         this.hasConnectedOnce = true;
+        this.authFailureHalted = false;
+        this.serverKickRetryCount = 0;
+
         logCallDiagnostic({
           side: 'system',
-          event: isReconnect ? 'Socket.IO reconnected' : 'Socket.IO connected',
+          event: isReconnect ? 'Reconnection success' : 'Socket connected',
+          detail: { generation: myGen },
         });
         this.updateCapabilities({
           configured: true,
           connected: true,
+          errorCategory: null,
         });
         if (isReconnect) {
-          this.reconnectListeners.forEach((cb) => cb());
+          const meta: SignalingEventMeta = {
+            userId: this.currentUserId,
+            scopeKey: this.currentScopeKey,
+            socketGeneration: myGen,
+          };
+          this.reconnectListeners.forEach((cb) => cb(meta));
         }
       });
 
       socket.on('disconnect', (reason: Socket.DisconnectReason) => {
+        if (!isCurrentSocket()) return;
         logCallDiagnostic({
           side: 'system',
-          event: 'Socket.IO disconnected',
-          detail: { socketDisconnectReason: reason },
+          event: 'Socket disconnected',
+          detail: { socketDisconnectReason: reason, generation: myGen },
         });
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Disconnect reason',
+          detail: { reason, generation: myGen },
+        });
+
+        if (reason === 'io client disconnect') {
+          this.updateCapabilities({
+            configured: true,
+            connected: false,
+            reason: this.isBrowserOnline
+              ? 'Call signaling disconnected.'
+              : 'Offline. Waiting for internet connection...',
+            errorCategory: this.isBrowserOnline ? null : 'offline',
+          });
+          return;
+        }
+
+        if (reason === 'io server disconnect') {
+          // Server explicitly closed the socket; perform at most 1 controlled retry if still authorized & online
+          const freshToken = this.resolveLatestValidToken(this.currentToken);
+          if (
+            freshToken &&
+            this.isBrowserOnline &&
+            !this.authFailureHalted &&
+            this.serverKickRetryCount < 1
+          ) {
+            this.serverKickRetryCount += 1;
+            this.updateCapabilities({
+              configured: true,
+              connected: false,
+              reason: 'Reconnecting call signaling...',
+              errorCategory: 'transport',
+            });
+            socket.connect();
+            return;
+          }
+        }
+
         this.updateCapabilities({
           configured: true,
           connected: false,
-          reason: `Call signaling disconnected (${reason}). Attempting to reconnect...`,
+          reason: this.isBrowserOnline
+            ? `Call signaling disconnected (${reason}). Attempting to reconnect...`
+            : 'Offline. Waiting for internet connection...',
+          errorCategory: this.isBrowserOnline ? 'transport' : 'offline',
         });
       });
 
       socket.on('connect_error', (err: Error) => {
+        if (!isCurrentSocket()) return;
+        const authError = isSocketAuthError(err);
         logCallDiagnostic({
           side: 'system',
-          event: 'Socket.IO connect_error',
-          detail: { message: err?.message || 'unknown' },
+          event: 'Connection error category',
+          detail: {
+            category: authError ? 'auth' : 'transport',
+            generation: myGen,
+          },
+        });
+
+        if (authError) {
+          this.authFailureHalted = true;
+          this.teardownSocket();
+          this.updateCapabilities({
+            configured: true,
+            connected: false,
+            reason: 'Call signaling authentication expired. Please sign in again.',
+            errorCategory: 'auth',
+          });
+          return;
+        }
+
+        this.updateCapabilities({
+          configured: true,
+          connected: false,
+          reason: this.isBrowserOnline
+            ? 'Unable to connect to call signaling server.'
+            : 'Offline. Waiting for internet connection...',
+          errorCategory: this.isBrowserOnline ? 'transport' : 'offline',
+        });
+      });
+
+      socket.io.on('reconnect_attempt', (attempt: number) => {
+        if (!isCurrentSocket()) return;
+        if (!this.isBrowserOnline || this.authFailureHalted) {
+          socket.disconnect();
+          return;
+        }
+        const freshToken = this.resolveLatestValidToken(this.currentToken);
+        if (!freshToken) {
+          this.authFailureHalted = true;
+          this.teardownSocket();
+          this.updateCapabilities({
+            configured: true,
+            connected: false,
+            reason: 'Session expired. Please sign in again.',
+            errorCategory: 'auth',
+          });
+          return;
+        }
+        this.currentToken = freshToken;
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Reconnection attempt',
+          detail: { attempt, generation: myGen },
+        });
+      });
+
+      socket.io.on('reconnect_error', () => {
+        if (!isCurrentSocket()) return;
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Reconnection failure',
+          detail: { stage: 'reconnect_error', generation: myGen },
+        });
+      });
+
+      socket.io.on('reconnect_failed', () => {
+        if (!isCurrentSocket()) return;
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Reconnection failure',
+          detail: { stage: 'reconnect_failed', generation: myGen },
         });
         this.updateCapabilities({
           configured: true,
           connected: false,
-          reason: err?.message || 'Unable to connect to call signaling server.',
+          reason: 'Call signaling reconnection failed. Check your network connection.',
+          errorCategory: 'transport',
         });
       });
 
       BACKEND_CALL_SOCKET_EVENTS.forEach((eventName) => {
         socket.on(eventName, (rawPayload: unknown) => {
+          if (!isCurrentSocket()) return;
           const parsed = parseBackendCallSocketEvent(eventName, rawPayload);
           if (parsed) {
             logCallDiagnostic({
               callId: parsed.callId,
               side: 'system',
-              event: `Socket.IO event: ${parsed.event}`,
-              detail: { status: parsed.status },
+              event: `Incoming event received: ${parsed.event}`,
+              detail: { status: parsed.status, generation: myGen },
             });
-            this.listeners.forEach((cb) => cb(parsed));
+            const meta: SignalingEventMeta = {
+              userId: this.currentUserId,
+              scopeKey: this.currentScopeKey,
+              socketGeneration: myGen,
+            };
+            this.listeners.forEach((cb) => cb(parsed, meta));
           }
         });
       });
@@ -364,6 +737,7 @@ class CallSignalingService {
         configured: true,
         connected: false,
         reason: 'Failed to initialize Socket.IO call signaling client.',
+        errorCategory: 'transport',
       });
     }
 
@@ -371,15 +745,20 @@ class CallSignalingService {
   }
 
   disconnect(): void {
+    this.socketGeneration += 1;
     this.currentUserId = null;
     this.currentToken = null;
     this.currentCompanySlug = null;
+    this.currentScopeKey = null;
     this.hasConnectedOnce = false;
+    this.authFailureHalted = false;
+    this.serverKickRetryCount = 0;
     this.teardownSocket();
     this.updateCapabilities({
       configured: this.isConfigured(),
       connected: false,
       reason: 'Call signaling disconnected.',
+      errorCategory: null,
     });
   }
 
@@ -411,6 +790,7 @@ class CallSignalingService {
 
   private teardownSocket(): void {
     if (this.socket) {
+      this.socket.io?.removeAllListeners();
       this.socket.removeAllListeners();
       this.socket.disconnect();
       this.socket = null;

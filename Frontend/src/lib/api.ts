@@ -38,6 +38,45 @@ export interface ApiRequestOptions extends RequestInit {
   timeoutMs?: number;
 }
 
+export const STAFFLY_SCOPE_CHANGED_EVENT = "staffly-scope-changed";
+
+const RESERVED_NON_COMPANY_ROUTE_SEGMENTS = new Set([
+  "admin",
+  "hr",
+  "manager",
+  "team_lead",
+  "teamlead",
+  "employee",
+  "staff",
+  "login",
+  "register",
+  "forgot-password",
+  "reset-pin",
+]);
+
+export function extractRouteCompanySlug(pathname: string): string | null {
+  const firstSegment = pathname.split("/").filter(Boolean)[0] || "";
+  if (!firstSegment || RESERVED_NON_COMPANY_ROUTE_SEGMENTS.has(firstSegment.toLowerCase())) {
+    return null;
+  }
+  return firstSegment;
+}
+
+/**
+ * Notifies same-tab listeners (e.g., ChatContext, CallContext) that auth or tenant
+ * scope values changed. Never passes raw credentials inside event payloads.
+ */
+export function notifyStafflyScopeChanged(): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") {
+    return;
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(STAFFLY_SCOPE_CHANGED_EVENT));
+  } catch {
+    // Ignore event dispatch failures in non-DOM test runtimes
+  }
+}
+
 const CALL_START_TIMEOUT_MS = 15_000;
 const CALL_ACTION_TIMEOUT_MS = 12_000;
 const CALL_HISTORY_TIMEOUT_MS = 15_000;

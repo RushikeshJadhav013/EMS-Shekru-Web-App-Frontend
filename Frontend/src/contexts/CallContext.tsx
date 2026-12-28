@@ -8,9 +8,15 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { useLocation } from 'react-router-dom';
 import { ConnectionState, DisconnectReason } from 'livekit-client';
 import { Chat } from '@/types';
-import { apiService } from '@/lib/api';
+import {
+  apiService,
+  extractRouteCompanySlug,
+  STAFFLY_SCOPE_CHANGED_EVENT,
+} from '@/lib/api';
+import { isTokenValid } from '@/utils/jwt';
 import { isValidNumericEmployeeId } from '@/utils/employeeLookup';
 import {
   derivePeerIdsFromIndividualChatId,
@@ -260,6 +266,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     timerManagerRef.current = new CallLifecycleTimerManager();
   }
   const busyDeclineIdsRef = useRef<Set<number>>(new Set());
+  const terminatedCallIdsRef = useRef<Set<number>>(new Set());
+  const activeEffectiveScopeRef = useRef<string>('');
+  const activeCompanyIdentityRef = useRef<string>('');
+  const reconcileInFlightRef = useRef<Promise<void> | null>(null);
+  const lastReconcileAtRef = useRef<number>(0);
+  const location = useLocation();
+  const routeCompanySlug = useMemo(
+    () => extractRouteCompanySlug(location.pathname),
+    [location.pathname],
+  );
+  const routeCompanySlugRef = useRef<string | null>(routeCompanySlug);
+  useEffect(() => {
+    routeCompanySlugRef.current = routeCompanySlug;
+  }, [routeCompanySlug]);
 
   const isAudioOutputSupported = useMemo(() => isAudioOutputSelectionSupported(), []);
   const isScreenShareSupported = useMemo(() => isScreenShareApiSupported(), []);
@@ -468,12 +488,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const getCurrentHistoryScopeKey = useCallback(() => {
     const uid = userRef.current?.id ? String(userRef.current.id) : '';
-    const { scopeKey } = apiService.getEffectiveScope();
+    const { scopeKey } = apiService.getEffectiveScope(routeCompanySlugRef.current);
     return `${scopeKey}:${uid}`;
   }, []);
 
   const fetchAndSyncCallHistory = useCallback(async (): Promise<CallHistoryEntry[]> => {
-    if (!userRef.current || !apiService.getValidCompanySlug()) {
+    if (!userRef.current || !apiService.getEffectiveScope(routeCompanySlugRef.current).companySlug) {
+      return [];
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return [];
     }
     const requestScopeKey = getCurrentHistoryScopeKey();
@@ -541,6 +564,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setMediaErrorMessage(null);
     resetTimer();
     await livekitService.disconnect();
+    logCallDiagnostic({
+      side: 'system',
+      event: 'Cleanup completed',
+    });
   }, [resetTimer]);
 
   // Ensure all timers are cleared if provider unmounts
@@ -987,7 +1014,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSignalingStatus((prev) =>
         prev.configured === next.configured &&
           prev.connected === next.connected &&
-          prev.reason === next.reason
+          prev.reason === next.reason &&
+          prev.errorCategory === next.errorCategory
           ? prev
           : next,
       );
@@ -995,7 +1023,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   // Connect Socket.IO signaling & load call history on auth; disconnect cleanly on logout;
-  // handle token refresh, company switch, reconnect reconciliation, and exact backend call events
+  // handle same-tab token refresh, company/branch switching, online/offline, pageshow/visibility,
+  // coordinated reconnect reconciliation, and provenance-checked backend call events
   useEffect(() => {
     if (!currentAuthUserId) {
       isLoggingOutRef.current = false;
@@ -1004,12 +1033,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       attemptAbortControllerRef.current?.abort();
       attemptAbortControllerRef.current = null;
       historyScopeKeyRef.current = '';
+      activeEffectiveScopeRef.current = '';
+      activeCompanyIdentityRef.current = '';
       historyAbortRef.current?.abort();
       historyAbortRef.current = null;
       acceptedCallIdsRef.current.clear();
       busyDeclineIdsRef.current.clear();
+      terminatedCallIdsRef.current.clear();
       resolvedEmployeesRef.current.clear();
       lastJoinSessionRef.current = null;
+      callRingtoneService.clearSuppressedHistory();
       resetCallResources().catch(() => { });
       setActiveCall((prev) => (prev === null ? prev : null));
       setIncomingCall((prev) => (prev === null ? prev : null));
@@ -1020,78 +1053,206 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     isLoggingOutRef.current = false;
+    callRingtoneService.attachInteractionPrimer();
+
+    const syncInitialScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+    activeEffectiveScopeRef.current = syncInitialScope.scopeKey;
+    activeCompanyIdentityRef.current = `${syncInitialScope.companySlug}:${syncInitialScope.companyId || 'c-none'}`;
 
     const connectSignalingWithLatestSession = () => {
+      const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+      const latestToken = localStorage.getItem('token');
+      if (!latestToken || !isTokenValid(latestToken)) {
+        callSignalingService.disconnect();
+        return false;
+      }
       callSignalingService.connect({
         userId: currentAuthUserId,
-        token: localStorage.getItem('token'),
-        companySlug: localStorage.getItem('company_slug'),
+        token: latestToken,
+        companySlug: latestScope.companySlug,
+        companyId: latestScope.companyId,
+        branchId: latestScope.branchId,
+        scopeKey: latestScope.scopeKey,
+        tokenResolver: () => localStorage.getItem('token'),
       });
+      return true;
     };
 
-    refreshCallHistory().catch(() => { });
-    connectSignalingWithLatestSession();
+    if (connectSignalingWithLatestSession()) {
+      refreshCallHistory().catch(() => { });
+    }
 
-    const resetScopedCallData = () => {
+    const resetScopedCallData = (clearActiveForCrossCompany: boolean) => {
       historyScopeKeyRef.current = '';
       historyAbortRef.current?.abort();
       resolvedEmployeesRef.current.clear();
       setCallHistory([]);
       setHistoryError(null);
-    };
 
-    const handleStorageChange = (event: StorageEvent) => {
-      if (
-        event.key === 'company_slug' ||
-        event.key === 'companyId' ||
-        event.key === 'branchId'
-      ) {
-        resetScopedCallData();
-      }
-      if (
-        event.key === 'token' ||
-        event.key === 'company_slug' ||
-        event.key === 'companyId' ||
-        event.key === 'branchId' ||
-        event.key === 'user'
-      ) {
-        const updatedToken = localStorage.getItem('token');
-        if (!updatedToken) {
-          callSignalingService.disconnect();
-        } else {
-          connectSignalingWithLatestSession();
-          refreshCallHistory().catch(() => { });
+      if (clearActiveForCrossCompany) {
+        const prevActive = activeCallRef.current;
+        const prevIncoming = incomingCallRef.current;
+        sessionInstanceRef.current += 1;
+        attemptAbortControllerRef.current?.abort();
+        attemptAbortControllerRef.current = null;
+        intentionalTerminationRef.current = true;
+        if (prevIncoming) {
+          callRingtoneService.stop(prevIncoming.callId, true);
+          incomingCallRef.current = null;
+          setIncomingCall(null);
+        }
+        if (prevActive) {
+          const prevId = prevActive.backendCallId ?? Number(prevActive.callId);
+          activeCallRef.current = null;
+          setActiveCall(null);
+          resetCallResources().catch(() => { });
+          if (Number.isFinite(prevId) && prevId > 0) {
+            if (prevActive.callMode === 'group') {
+              callApiService.leaveCall(prevId).catch(() => { });
+            } else if (prevActive.status !== 'error') {
+              callApiService.endCall(prevId).catch(() => { });
+            }
+          }
         }
       }
     };
-    const handleInTabScopeChanged = () => {
-      resetScopedCallData();
-      if (localStorage.getItem('token')) {
-        connectSignalingWithLatestSession();
+
+    const reconcileSessionAndScope = (trigger: string, forceHistory: boolean = false) => {
+      if (isLoggingOutRef.current || !userRef.current) return;
+
+      const nextScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+      const nextCompanyIdentity = `${nextScope.companySlug}:${nextScope.companyId || 'c-none'}`;
+      const prevScopeKey = activeEffectiveScopeRef.current;
+      const prevCompanyIdentity = activeCompanyIdentityRef.current;
+
+      const companyChanged =
+        Boolean(prevCompanyIdentity) &&
+        Boolean(nextCompanyIdentity) &&
+        prevCompanyIdentity !== nextCompanyIdentity;
+      const branchChanged = prevScopeKey !== nextScope.scopeKey;
+
+      if (companyChanged || branchChanged) {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Scope change',
+          detail: {
+            trigger,
+            companyChanged,
+            branchChanged: !companyChanged && branchChanged,
+          },
+        });
+        resetScopedCallData(companyChanged);
+        activeEffectiveScopeRef.current = nextScope.scopeKey;
+        activeCompanyIdentityRef.current = nextCompanyIdentity;
+      }
+
+      const rawToken = localStorage.getItem('token');
+      if (!rawToken || !isTokenValid(rawToken)) {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Recovery suppressed',
+          detail: { trigger, reason: 'missing_or_expired_token' },
+        });
+        callSignalingService.disconnect();
+        return;
+      }
+
+      connectSignalingWithLatestSession();
+      if (forceHistory || companyChanged || branchChanged) {
         refreshCallHistory().catch(() => { });
       }
     };
-    window.addEventListener('storage', handleStorageChange);
-    window.addEventListener('staffly-scope-changed', handleInTabScopeChanged);
 
-    // Keep active calls running when hidden/minimized; resume playback & sync on return
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== 'visible') {
+    // Single coalesced resumption pipeline preventing duplicate /join & /history requests
+    // when simultaneous online, visibilitychange, pageshow, and reconnect events fire
+    const reconcileAfterResume = async (
+      trigger: 'online' | 'visibilitychange' | 'pageshow' | 'socket_reconnect',
+    ): Promise<void> => {
+      if (isLoggingOutRef.current || !userRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Recovery suppressed',
+          detail: { trigger, reason: 'browser_offline' },
+        });
         return;
       }
-      if (localStorage.getItem('token')) {
-        connectSignalingWithLatestSession();
+
+      const now = Date.now();
+      if (reconcileInFlightRef.current) {
+        return reconcileInFlightRef.current;
       }
-      const currentCall = activeCallRef.current;
-      if (
-        currentCall &&
-        !['error', 'ended', 'rejected', 'missed'].includes(currentCall.status)
-      ) {
-        livekitService.resumePlaybackAndSync().catch(() => { });
+      if (trigger !== 'socket_reconnect' && now - lastReconcileAtRef.current < 300) {
+        return;
+      }
+      lastReconcileAtRef.current = now;
+
+      const task = (async () => {
+        const rawToken = localStorage.getItem('token');
+        if (!rawToken || !isTokenValid(rawToken)) {
+          logCallDiagnostic({
+            side: 'system',
+            event: 'Recovery suppressed',
+            detail: { trigger, reason: 'invalid_or_expired_token' },
+          });
+          callSignalingService.disconnect();
+          return;
+        }
+
+        reconcileSessionAndScope(trigger, false);
+        callSignalingService.setNetworkOnline(true);
+
+        if (trigger === 'socket_reconnect' || trigger === 'online' || trigger === 'pageshow') {
+          try {
+            const entries = await fetchAndSyncCallHistory();
+            const { clearIncoming, clearActiveRinging } = reconcileRingingWithHistory(
+              incomingCallRef.current,
+              activeCallRef.current,
+              entries,
+            );
+            if (clearIncoming) {
+              if (incomingCallRef.current?.callId) {
+                callRingtoneService.stop(incomingCallRef.current.callId, true);
+              }
+              setIncomingCall(null);
+            }
+            if (clearActiveRinging) {
+              intentionalTerminationRef.current = true;
+              sessionInstanceRef.current += 1;
+              resetCallResources().catch(() => { });
+              setActiveCall(null);
+            }
+          } catch {
+            // Transient history reconciliation error leaves call state untouched
+          }
+        }
+
+        const currentCall = activeCallRef.current;
+        if (
+          !currentCall ||
+          ['error', 'ended', 'rejected', 'missed'].includes(currentCall.status)
+        ) {
+          return;
+        }
+
+        if (document.visibilityState === 'visible') {
+          livekitService.resumePlaybackAndSync().catch(() => { });
+        }
+
         const snap = livekitService.getSnapshot();
+        if (snap.connectionState !== ConnectionState.Disconnected) {
+          logCallDiagnostic({
+            callId: currentCall.backendCallId ?? currentCall.callId,
+            side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+            event: 'LiveKit connection preserved',
+            detail: { trigger, livekitState: snap.connectionState },
+          });
+          return;
+        }
+
         const sessionInfo = lastJoinSessionRef.current;
         if (
-          canAttemptCallRecovery({
+          !canAttemptCallRecovery({
             call: currentCall,
             connectionState: snap.connectionState,
             disconnectReason: snap.disconnectReason,
@@ -1100,102 +1261,177 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             intentionalTermination: intentionalTerminationRef.current,
             lastJoinedCallId: sessionInfo?.callId,
             recoveryAttempts: sessionInfo?.recoveryAttempts ?? 0,
-          }) &&
-          sessionInfo
+          }) ||
+          !sessionInfo
         ) {
-          recoveryInFlightRef.current = true;
-          sessionInfo.recoveryAttempts += 1;
-          const recoveryGen = timerManagerRef.current?.getGeneration() ?? 0;
-          const sessionGen = sessionInstanceRef.current;
-          const recoveryController = new AbortController();
-          attemptAbortControllerRef.current = recoveryController;
-          const preservedMicEnabled = !lastJoinedMediaPrefsRef.current.isMuted;
-          const preservedCameraEnabled =
-            sessionInfo.callType === 'video' && lastJoinedMediaPrefsRef.current.isCameraOn;
-
           logCallDiagnostic({
-            callId: sessionInfo.callId,
-            side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
-            event: 'Recovery started',
-            prevState: currentCall.status,
-            nextState: 'reconnecting',
-            detail: { trigger: 'visibilitychange', attempt: sessionInfo.recoveryAttempts },
+            callId: currentCall.backendCallId ?? currentCall.callId,
+            side: 'system',
+            event: 'Recovery suppressed',
+            detail: {
+              trigger,
+              intentionalTermination: intentionalTerminationRef.current,
+              recoveryInFlight: recoveryInFlightRef.current,
+            },
           });
-
-          void callApiService
-            .joinCall(sessionInfo.callId, recoveryController.signal)
-            .then((tokenResp) => {
-              if (
-                recoveryController.signal.aborted ||
-                isLoggingOutRef.current ||
-                intentionalTerminationRef.current ||
-                sessionInstanceRef.current !== sessionGen ||
-                activeCallRef.current?.backendCallId !== sessionInfo.callId ||
-                timerManagerRef.current?.getGeneration() !== recoveryGen
-              ) {
-                return;
-              }
-              return livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
-                callId: sessionInfo.callId,
-                callType: sessionInfo.callType,
-                videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
-                initialMicEnabled: preservedMicEnabled,
-                initialCameraEnabled: preservedCameraEnabled,
-                signal: recoveryController.signal,
-              });
-            })
-            .then(() => {
-              if (
-                lastJoinSessionRef.current?.callId === sessionInfo.callId &&
-                timerManagerRef.current?.getGeneration() === recoveryGen &&
-                sessionInstanceRef.current === sessionGen
-              ) {
-                lastJoinSessionRef.current.recoveryAttempts = 0;
-                logCallDiagnostic({
-                  callId: sessionInfo.callId,
-                  side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
-                  event: 'Recovery result',
-                  nextState: 'connected',
-                  detail: { trigger: 'visibilitychange', outcome: 'rejoined' },
-                });
-              }
-            })
-            .catch((err: unknown) => {
-              if (
-                isAbortedRequestError(err) ||
-                err instanceof StaleCallSessionError ||
-                recoveryController.signal.aborted ||
-                isLoggingOutRef.current ||
-                intentionalTerminationRef.current ||
-                sessionInstanceRef.current !== sessionGen
-              ) {
-                return;
-              }
-              if (isTerminatedCallError(err)) {
-                acceptedCallIdsRef.current.delete(sessionInfo.callId);
-                sessionInstanceRef.current += 1;
-                lastJoinSessionRef.current = null;
-                activeCallRef.current = null;
-                setActiveCall(null);
-                resetCallResources().catch(() => { });
-                refreshCallHistory().catch(() => { });
-                toast({
-                  title: 'Call Ended',
-                  description: SAFE_ERROR_MESSAGES.CALL_ALREADY_ENDED,
-                });
-              } else if (shouldStopCallRecovery(err)) {
-                sessionInfo.recoveryAttempts = 2;
-              }
-            })
-            .finally(() => {
-              if (attemptAbortControllerRef.current === recoveryController) {
-                attemptAbortControllerRef.current = null;
-              }
-              recoveryInFlightRef.current = false;
-            });
+          return;
         }
+
+        recoveryInFlightRef.current = true;
+        sessionInfo.recoveryAttempts += 1;
+        const recoveryGen = timerManagerRef.current?.getGeneration() ?? 0;
+        const sessionGen = sessionInstanceRef.current;
+        const recoveryController = new AbortController();
+        attemptAbortControllerRef.current = recoveryController;
+        const preservedMicEnabled = !lastJoinedMediaPrefsRef.current.isMuted;
+        const preservedCameraEnabled =
+          sessionInfo.callType === 'video' && lastJoinedMediaPrefsRef.current.isCameraOn;
+
+        logCallDiagnostic({
+          callId: sessionInfo.callId,
+          side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+          event: 'Recovery started',
+          prevState: currentCall.status,
+          nextState: 'reconnecting',
+          detail: { trigger, attempt: sessionInfo.recoveryAttempts },
+        });
+
+        try {
+          const tokenResp = await callApiService.joinCall(
+            sessionInfo.callId,
+            recoveryController.signal,
+          );
+          if (
+            recoveryController.signal.aborted ||
+            isLoggingOutRef.current ||
+            intentionalTerminationRef.current ||
+            sessionInstanceRef.current !== sessionGen ||
+            activeCallRef.current?.backendCallId !== sessionInfo.callId ||
+            timerManagerRef.current?.getGeneration() !== recoveryGen
+          ) {
+            return;
+          }
+          const connectRes = await livekitService.connect(
+            tokenResp.livekit_url,
+            tokenResp.token,
+            {
+              callId: sessionInfo.callId,
+              callType: sessionInfo.callType,
+              videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
+              initialMicEnabled: preservedMicEnabled,
+              initialCameraEnabled: preservedCameraEnabled,
+              signal: recoveryController.signal,
+            },
+          );
+          if (connectRes.cameraUnavailableMessage) {
+            setMediaErrorMessage(connectRes.cameraUnavailableMessage);
+          }
+          if (
+            lastJoinSessionRef.current?.callId === sessionInfo.callId &&
+            timerManagerRef.current?.getGeneration() === recoveryGen &&
+            sessionInstanceRef.current === sessionGen
+          ) {
+            lastJoinSessionRef.current.recoveryAttempts = 0;
+            logCallDiagnostic({
+              callId: sessionInfo.callId,
+              side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+              event: 'Recovery result',
+              nextState: 'connected',
+              detail: { trigger, outcome: 'rejoined' },
+            });
+          }
+        } catch (err: unknown) {
+          if (
+            isAbortedRequestError(err) ||
+            err instanceof StaleCallSessionError ||
+            recoveryController.signal.aborted ||
+            isLoggingOutRef.current ||
+            intentionalTerminationRef.current ||
+            sessionInstanceRef.current !== sessionGen
+          ) {
+            return;
+          }
+          if (isTerminatedCallError(err)) {
+            terminatedCallIdsRef.current.add(sessionInfo.callId);
+            acceptedCallIdsRef.current.delete(sessionInfo.callId);
+            sessionInstanceRef.current += 1;
+            lastJoinSessionRef.current = null;
+            activeCallRef.current = null;
+            setActiveCall(null);
+            resetCallResources().catch(() => { });
+            refreshCallHistory().catch(() => { });
+            toast({
+              title: 'Call Ended',
+              description: SAFE_ERROR_MESSAGES.CALL_ALREADY_ENDED,
+            });
+          } else if (shouldStopCallRecovery(err)) {
+            sessionInfo.recoveryAttempts = 2;
+          }
+        } finally {
+          if (attemptAbortControllerRef.current === recoveryController) {
+            attemptAbortControllerRef.current = null;
+          }
+          recoveryInFlightRef.current = false;
+        }
+      })().finally(() => {
+        reconcileInFlightRef.current = null;
+      });
+
+      reconcileInFlightRef.current = task;
+      return task;
+    };
+
+    const handleStorageChange = (event: StorageEvent) => {
+      if (
+        event.key === 'token' ||
+        event.key === 'company_slug' ||
+        event.key === 'companyId' ||
+        event.key === 'branchId' ||
+        event.key === 'user'
+      ) {
+        reconcileSessionAndScope('storage', event.key !== 'token');
       }
     };
+    const handleInTabScopeChanged = () => {
+      reconcileSessionAndScope('staffly-scope-changed', true);
+    };
+    const handleOffline = () => {
+      callSignalingService.setNetworkOnline(false);
+      const currentCall = activeCallRef.current;
+      if (currentCall && !['error', 'ended', 'rejected', 'missed'].includes(currentCall.status)) {
+        logCallDiagnostic({
+          callId: currentCall.backendCallId ?? currentCall.callId,
+          side: 'system',
+          event: 'LiveKit connection preserved',
+          detail: { trigger: 'offline', preserveDurationAndMedia: true },
+        });
+      }
+    };
+    const handleOnline = () => {
+      callSignalingService.setNetworkOnline(true);
+      void reconcileAfterResume('online');
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted || document.visibilityState === 'visible') {
+        void reconcileAfterResume('pageshow');
+      }
+    };
+    const handlePageHide = () => {
+      // Passive on tab switch / BFCache hide: never terminate calls automatically on hide
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        return;
+      }
+      void reconcileAfterResume('visibilitychange');
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    window.addEventListener(STAFFLY_SCOPE_CHANGED_EVENT, handleInTabScopeChanged);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const scheduleAutoCloseForCall = (callIdNum: number) => {
@@ -1212,38 +1448,70 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     };
 
-    const unsubReconnect = callSignalingService.subscribeReconnect(() => {
-      fetchAndSyncCallHistory()
-        .then((entries) => {
-          const { clearIncoming, clearActiveRinging } = reconcileRingingWithHistory(
-            incomingCallRef.current,
-            activeCallRef.current,
-            entries,
-          );
-          if (clearIncoming) {
-            callRingtoneService.stop();
-            setIncomingCall(null);
-          }
-          if (clearActiveRinging) {
-            resetCallResources().catch(() => { });
-            setActiveCall(null);
-          }
-        })
-        .catch(() => { });
+    const unsubReconnect = callSignalingService.subscribeReconnect((meta) => {
+      if (
+        meta.userId !== currentAuthUserId ||
+        (meta.scopeKey && activeEffectiveScopeRef.current && meta.scopeKey !== activeEffectiveScopeRef.current)
+      ) {
+        return;
+      }
+      void reconcileAfterResume('socket_reconnect');
     });
 
-    const unsubEvents = callSignalingService.subscribe((payload: CallSignalingEvent) => {
+    const unsubEvents = callSignalingService.subscribe((payload: CallSignalingEvent, meta) => {
       const activeUser = userRef.current;
       const currentUserId = activeUser?.id ? String(activeUser.id) : currentAuthUserId;
 
+      if (
+        !activeUser ||
+        !currentUserId ||
+        isLoggingOutRef.current ||
+        (meta.userId && meta.userId !== currentUserId) ||
+        (meta.scopeKey && activeEffectiveScopeRef.current && meta.scopeKey !== activeEffectiveScopeRef.current)
+      ) {
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'system',
+          event: 'Duplicate event ignored',
+          detail: { reason: 'obsolete_socket_user_or_scope' },
+        });
+        return;
+      }
+
       if (payload.event === 'call:incoming') {
-        if (String(payload.initiatedBy) === currentUserId || !activeUser) return;
+        const normalizedInitiator =
+          extractNumericUserIdFromIdentity(String(payload.initiatedBy)) ||
+          String(payload.initiatedBy);
+        const normalizedCurrentUser =
+          extractNumericUserIdFromIdentity(currentUserId) || currentUserId;
+        const incomingStatus = (payload.status || '').toLowerCase();
+
+        if (
+          normalizedInitiator === normalizedCurrentUser ||
+          !isTokenValid(localStorage.getItem('token')) ||
+          ['ended', 'missed', 'rejected', 'cancelled', 'canceled'].includes(incomingStatus) ||
+          terminatedCallIdsRef.current.has(payload.callId)
+        ) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'receiver',
+            event: 'Duplicate event ignored',
+            detail: { reason: 'self_or_terminal_or_unauthorized_incoming' },
+          });
+          return;
+        }
 
         const callIdStr = String(payload.callId);
         if (
           incomingCallRef.current?.backendCallId === payload.callId ||
           activeCallRef.current?.backendCallId === payload.callId
         ) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'receiver',
+            event: 'Duplicate event ignored',
+            detail: { reason: 'already_present_incoming_or_active' },
+          });
           return;
         }
 
@@ -1418,12 +1686,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload,
         );
         if (result.dismissIncoming) {
-          callRingtoneService.stop(String(payload.callId));
+          callRingtoneService.stop(String(payload.callId), true);
+          terminatedCallIdsRef.current.add(payload.callId);
           setIncomingCall(null);
           refreshCallHistory().catch(() => { });
         }
         if (activeCallRef.current?.backendCallId === payload.callId) {
           if (result.scheduleAutoClose) {
+            terminatedCallIdsRef.current.add(payload.callId);
             timerManagerRef.current?.clearSetupTimers();
           }
           logCallDiagnostic({
@@ -1457,12 +1727,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           payload,
         );
         if (result.dismissIncoming) {
-          callRingtoneService.stop(String(payload.callId));
+          callRingtoneService.stop(String(payload.callId), true);
+          terminatedCallIdsRef.current.add(payload.callId);
           setIncomingCall(null);
           refreshCallHistory().catch(() => { });
         }
         if (activeCallRef.current?.backendCallId === payload.callId) {
           if (result.scheduleAutoClose) {
+            terminatedCallIdsRef.current.add(payload.callId);
             timerManagerRef.current?.clearSetupTimers();
           }
           logCallDiagnostic({
@@ -1486,8 +1758,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (payload.event === 'call:ended') {
+        terminatedCallIdsRef.current.add(payload.callId);
         if (incomingCallRef.current?.backendCallId === payload.callId) {
-          callRingtoneService.stop(String(payload.callId));
+          callRingtoneService.stop(String(payload.callId), true);
           setIncomingCall(null);
           acceptedCallIdsRef.current.delete(payload.callId);
           refreshCallHistory().catch(() => { });
@@ -1521,7 +1794,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener('staffly-scope-changed', handleInTabScopeChanged);
+      window.removeEventListener(STAFFLY_SCOPE_CHANGED_EVENT, handleInTabScopeChanged);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('pagehide', handlePageHide);
       unsubReconnect();
       unsubEvents();
       callSignalingService.disconnect();
@@ -2046,7 +2323,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     attemptAbortControllerRef.current?.abort();
     const attemptController = new AbortController();
     attemptAbortControllerRef.current = attemptController;
-    callRingtoneService.stop(incoming.callId);
+    callRingtoneService.stop(incoming.callId, true);
     setMediaErrorMessage(null);
     lastJoinedMediaPrefsRef.current = {
       isMuted: false,
@@ -2229,11 +2506,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const incoming = incomingCallRef.current;
     if (!incoming || !user) return;
 
-    callRingtoneService.stop(incoming.callId);
+    callRingtoneService.stop(incoming.callId, true);
     setIncomingCall(null);
 
     const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
     if (Number.isFinite(callIdNum) && callIdNum > 0) {
+      terminatedCallIdsRef.current.add(callIdNum);
       try {
         await callApiService.rejectCall(callIdNum);
       } catch (err: unknown) {
@@ -2272,6 +2550,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await resetCallResources();
 
       if (Number.isFinite(callIdNum) && callIdNum > 0) {
+        terminatedCallIdsRef.current.add(callIdNum);
         acceptedCallIdsRef.current.delete(callIdNum);
         await callApiService.leaveCall(callIdNum);
         await refreshCallHistory();
