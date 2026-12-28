@@ -5123,7 +5123,7 @@ const AttendanceWithToggle: React.FC = () => {
                     <div className="text-sm text-black dark:text-blue-200">
                       <p className="font-bold text-[14px] mb-1" style={{ fontFamily: 'Outfit, sans-serif' }}>Request Guidelines:</p>
                       <ul className="list-disc list-inside space-y-1 text-[12px] font-bold" style={{ fontFamily: 'Outfit, sans-serif' }}>
-                        <li>Submit requests in advance</li>
+                        <li>WFH requests must be submitted at least 24 hours in advance</li>
                         <li>
                           Provide a clear and valid reason for the request (10–500 characters)
                         </li>
