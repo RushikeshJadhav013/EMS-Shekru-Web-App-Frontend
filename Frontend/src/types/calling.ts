@@ -60,6 +60,8 @@ export interface CallParticipantInfo {
     | 'rejected'
     | 'missed';
   stream?: MediaStream | null;
+  videoStream?: MediaStream | null;
+  audioStream?: MediaStream | null;
 }
 
 export interface RemoteScreenShareInfo {

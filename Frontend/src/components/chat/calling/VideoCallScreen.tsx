@@ -12,9 +12,12 @@ interface VideoCallScreenProps {
   isCameraOn: boolean;
   formattedDuration: string;
   canSwitchCamera: boolean;
+  audioInputs?: MediaDeviceOption[];
+  selectedAudioInputId?: string;
   audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   isAudioOutputSupported: boolean;
+  isEndingCall?: boolean;
   mediaErrorMessage?: string | null;
   screenShare: {
     startScreenShare: () => Promise<boolean>;
@@ -31,6 +34,7 @@ interface VideoCallScreenProps {
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onSwitchCamera: () => void;
+  onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onEndCall: () => void;
 }
@@ -41,14 +45,18 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   isCameraOn,
   formattedDuration,
   canSwitchCamera,
+  audioInputs = [],
+  selectedAudioInputId = '',
   audioOutputs,
   selectedAudioOutputId,
   isAudioOutputSupported,
+  isEndingCall = false,
   mediaErrorMessage,
   screenShare,
   onToggleMute,
   onToggleCamera,
   onSwitchCamera,
+  onSelectAudioInput,
   onSelectAudioOutput,
   onEndCall,
 }) => {
@@ -176,10 +184,14 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
         isScreenSharing={screenShare.isScreenSharing}
         screenShareState={screenShare.screenShareState}
         isScreenShareSupported={screenShare.isScreenShareSupported}
+        remoteScreenSharePresenterName={remoteScreenShare?.presenterName ?? null}
         canSwitchCamera={canSwitchCamera}
         isAudioOutputSupported={isAudioOutputSupported}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
+        isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
         onToggleCamera={onToggleCamera}
         onStartScreenShare={() => {
@@ -187,6 +199,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
         }}
         onStopScreenShare={() => screenShare.stopScreenShare('stopped')}
         onSwitchCamera={onSwitchCamera}
+        onSelectAudioInput={onSelectAudioInput}
         onSelectAudioOutput={onSelectAudioOutput}
         onEndCall={onEndCall}
       />

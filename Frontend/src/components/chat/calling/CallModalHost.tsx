@@ -18,11 +18,15 @@ export const CallModalHost: React.FC = () => {
     isMuted,
     isCameraOn,
     mediaErrorMessage,
+    audioInputs,
+    selectedAudioInputId,
+    setSelectedAudioInputId,
     videoInputs,
     audioOutputs,
     selectedAudioOutputId,
     setSelectedAudioOutputId,
     isAudioOutputSupported,
+    isEndingCall,
     formattedDuration,
     screenShare,
     acceptIncomingCall,
@@ -83,9 +87,12 @@ export const CallModalHost: React.FC = () => {
         isCameraOn={isCameraOn}
         formattedDuration={formattedDuration}
         canSwitchCamera={videoInputs.length > 1}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
         isAudioOutputSupported={isAudioOutputSupported}
+        isEndingCall={isEndingCall}
         mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
@@ -95,6 +102,7 @@ export const CallModalHost: React.FC = () => {
         onSwitchCamera={() => {
           switchCamera();
         }}
+        onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onLeaveCall={() => {
           void leaveCall();
@@ -111,9 +119,12 @@ export const CallModalHost: React.FC = () => {
         isCameraOn={isCameraOn}
         formattedDuration={formattedDuration}
         canSwitchCamera={videoInputs.length > 1}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
         isAudioOutputSupported={isAudioOutputSupported}
+        isEndingCall={isEndingCall}
         mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
@@ -123,6 +134,7 @@ export const CallModalHost: React.FC = () => {
         onSwitchCamera={() => {
           switchCamera();
         }}
+        onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onEndCall={onEndCallOrClose(endCall)}
       />
@@ -133,10 +145,14 @@ export const CallModalHost: React.FC = () => {
         call={activeCall}
         isMuted={isMuted}
         formattedDuration={formattedDuration}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
         isAudioOutputSupported={isAudioOutputSupported}
+        isEndingCall={isEndingCall}
         onToggleMute={toggleMute}
+        onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}
         onEndCall={activeCall.callMode === 'group' && !canEndGroupForEveryone ? undefined : endCall}

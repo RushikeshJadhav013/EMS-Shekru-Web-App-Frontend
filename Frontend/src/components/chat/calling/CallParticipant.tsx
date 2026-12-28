@@ -25,22 +25,34 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
 
+    // Keep video and audio element streams decoupled so mic mute/unmute
+    // never resets <video>.srcObject and causes visual flicker.
+    const targetVideoStream =
+      participant.videoStream !== undefined
+        ? participant.videoStream
+        : participant.stream || null;
+    const targetAudioStream =
+      participant.audioStream !== undefined
+        ? participant.audioStream
+        : participant.stream || null;
+
     const hasLiveVideo =
       Boolean(participant.isCameraOn) &&
-      Boolean(participant.stream?.getVideoTracks().some((t) => t.readyState === 'live'));
+      Boolean(targetVideoStream?.getVideoTracks().some((t) => t.readyState === 'live'));
 
     useEffect(() => {
-      const targetStream = participant.stream || null;
       const videoEl = videoRef.current;
-      if (videoEl && videoEl.srcObject !== targetStream) {
-        videoEl.srcObject = targetStream;
+      if (videoEl && videoEl.srcObject !== targetVideoStream) {
+        videoEl.srcObject = targetVideoStream;
       }
+    }, [targetVideoStream, participant.isCameraOn]);
 
+    useEffect(() => {
       const audioEl = audioRef.current;
-      if (audioEl && !participant.isLocal && audioEl.srcObject !== targetStream) {
-        audioEl.srcObject = targetStream;
+      if (audioEl && !participant.isLocal && audioEl.srcObject !== targetAudioStream) {
+        audioEl.srcObject = targetAudioStream;
       }
-    }, [participant.stream, participant.isLocal, participant.isCameraOn]);
+    }, [targetAudioStream, participant.isLocal]);
 
     useEffect(() => {
       if (!participant.isLocal && audioOutputDeviceId) {
@@ -149,6 +161,8 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
     prev.participant.avatar === next.participant.avatar &&
     prev.participant.isLocal === next.participant.isLocal &&
     prev.participant.stream === next.participant.stream &&
+    prev.participant.videoStream === next.participant.videoStream &&
+    prev.participant.audioStream === next.participant.audioStream &&
     prev.participant.isMuted === next.participant.isMuted &&
     prev.participant.isCameraOn === next.participant.isCameraOn &&
     prev.participant.isScreenSharing === next.participant.isScreenSharing &&

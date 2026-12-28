@@ -37,6 +37,8 @@ export interface LiveKitRemoteParticipantSnapshot {
   isScreenSharing: boolean;
   isSpeaking: boolean;
   stream: MediaStream | null;
+  videoStream: MediaStream | null;
+  audioStream: MediaStream | null;
 }
 
 export interface LiveKitRoomSnapshot {
@@ -44,6 +46,8 @@ export interface LiveKitRoomSnapshot {
   isRoomConnected: boolean;
   hasRemoteParticipants: boolean;
   localStream: MediaStream | null;
+  localVideoStream: MediaStream | null;
+  localAudioStream: MediaStream | null;
   isMuted: boolean;
   isCameraOn: boolean;
   isScreenSharing: boolean;
@@ -54,6 +58,9 @@ export interface LiveKitRoomSnapshot {
   remoteScreenShare: RemoteScreenShareInfo | null;
   disconnectReason?: DisconnectReason;
 }
+
+export const SCREEN_SHARE_OCCUPIED_MESSAGE =
+  'Another participant is already sharing their screen.';
 
 type SnapshotListener = (snapshot: LiveKitRoomSnapshot) => void;
 type ScreenShareEndedListener = () => void;
@@ -68,6 +75,8 @@ const EMPTY_SNAPSHOT: LiveKitRoomSnapshot = {
   isRoomConnected: false,
   hasRemoteParticipants: false,
   localStream: null,
+  localVideoStream: null,
+  localAudioStream: null,
   isMuted: false,
   isCameraOn: false,
   isScreenSharing: false,
@@ -110,6 +119,8 @@ function buildParticipantAVState(
   screenStreamCache: Map<string, CachedMediaStream>,
 ): {
   avStream: MediaStream | null;
+  videoStream: MediaStream | null;
+  audioStream: MediaStream | null;
   isMuted: boolean;
   isCameraOn: boolean;
   isScreenSharing: boolean;
@@ -117,7 +128,8 @@ function buildParticipantAVState(
   screenDisplaySurface?: string;
   hasScreenAudio: boolean;
 } {
-  const avTracks: MediaStreamTrack[] = [];
+  const audioTracks: MediaStreamTrack[] = [];
+  const videoTracks: MediaStreamTrack[] = [];
   const screenTracks: MediaStreamTrack[] = [];
 
   const micPub = participant.getTrackPublication(Track.Source.Microphone);
@@ -126,10 +138,10 @@ function buildParticipantAVState(
   const screenAudioPub = participant.getTrackPublication(Track.Source.ScreenShareAudio);
 
   if (micPub?.track?.mediaStreamTrack && !micPub.isMuted) {
-    avTracks.push(micPub.track.mediaStreamTrack);
+    audioTracks.push(micPub.track.mediaStreamTrack);
   }
   if (camPub?.track?.mediaStreamTrack && !camPub.isMuted) {
-    avTracks.push(camPub.track.mediaStreamTrack);
+    videoTracks.push(camPub.track.mediaStreamTrack);
   }
 
   if (screenPub?.track?.mediaStreamTrack && !screenPub.isMuted) {
@@ -148,8 +160,13 @@ function buildParticipantAVState(
     screenDisplaySurface = settings.displaySurface;
   }
 
+  const videoStream = getStableMediaStream(avStreamCache, `${cacheKey}:video`, videoTracks);
+  const audioStream = getStableMediaStream(avStreamCache, `${cacheKey}:audio`, audioTracks);
+
   return {
-    avStream: getStableMediaStream(avStreamCache, cacheKey, avTracks),
+    avStream: getStableMediaStream(avStreamCache, cacheKey, [...audioTracks, ...videoTracks]),
+    videoStream,
+    audioStream,
     isMuted: !micPub || micPub.isMuted || !micPub.track,
     isCameraOn: Boolean(camPub?.track && !camPub.isMuted),
     isScreenSharing: Boolean(screenPub?.track && !screenPub.isMuted),
@@ -198,8 +215,19 @@ class LiveKitRoomService {
   private activeSpeakers = new Set<string>();
   private lastDisconnectReason: DisconnectReason | undefined = undefined;
   private currentVideoDeviceId: string | undefined = undefined;
+  private currentAudioInputDeviceId: string | undefined = undefined;
   private avStreamCache = new Map<string, CachedMediaStream>();
   private screenStreamCache = new Map<string, CachedMediaStream>();
+  private micDesiredIntent: boolean | null = null;
+  private micInFlightIntent: boolean | null = null;
+  private micToggleQueuePromise: Promise<boolean> | null = null;
+  private micToggleRoom: Room | null = null;
+  private camDesiredIntent: boolean | null = null;
+  private camInFlightIntent: boolean | null = null;
+  private camToggleQueuePromise: Promise<boolean> | null = null;
+  private camToggleRoom: Room | null = null;
+  private screenShareRequestInFlight = false;
+  private observedEndedTracks = new WeakSet<MediaStreamTrack>();
 
   subscribe(listener: SnapshotListener): () => void {
     this.listeners.add(listener);
@@ -239,12 +267,66 @@ class LiveKitRoomService {
     }
   }
 
+  getDesiredMicEnabled(): boolean {
+    if (this.micDesiredIntent !== null) return this.micDesiredIntent;
+    if (this.micInFlightIntent !== null) return this.micInFlightIntent;
+    return !this.snapshot.isMuted;
+  }
+
+  getDesiredCameraEnabled(): boolean {
+    if (this.camDesiredIntent !== null) return this.camDesiredIntent;
+    if (this.camInFlightIntent !== null) return this.camInFlightIntent;
+    return this.snapshot.isCameraOn;
+  }
+
+  getActiveRemoteScreenShare(): RemoteScreenShareInfo | null {
+    const room = this.room;
+    if (!room || typeof room.remoteParticipants?.forEach !== 'function') return null;
+
+    let occupied: RemoteScreenShareInfo | null = null;
+    room.remoteParticipants.forEach((remote: RemoteParticipant) => {
+      if (occupied) return;
+      const screenPub = remote.getTrackPublication?.(Track.Source.ScreenShare);
+      if (screenPub?.track && !screenPub.isMuted) {
+        const cleanRemoteName =
+          remote.name && remote.name.trim() && remote.name.trim() !== remote.identity
+            ? remote.name.trim()
+            : undefined;
+        const cachedScreen =
+          this.screenStreamCache.get(`remote:${remote.identity}:screen`)?.stream ||
+          new MediaStream(
+            screenPub.track.mediaStreamTrack ? [screenPub.track.mediaStreamTrack] : [],
+          );
+        occupied = {
+          presenterId: remote.identity,
+          presenterName: cleanRemoteName || remote.identity,
+          stream: cachedScreen,
+        };
+      }
+    });
+
+    return occupied;
+  }
+
+  private resetMediaControlQueues(): void {
+    this.micDesiredIntent = null;
+    this.micInFlightIntent = null;
+    this.micToggleQueuePromise = null;
+    this.micToggleRoom = null;
+    this.camDesiredIntent = null;
+    this.camInFlightIntent = null;
+    this.camToggleQueuePromise = null;
+    this.camToggleRoom = null;
+    this.screenShareRequestInFlight = false;
+  }
+
   async connect(
     livekitUrl: string,
     token: string,
     options: {
       callType: CallType;
       callId?: string | number;
+      audioDeviceId?: string;
       videoDeviceId?: string;
       initialMicEnabled?: boolean;
       initialCameraEnabled?: boolean;
@@ -278,6 +360,8 @@ class LiveKitRoomService {
     this.room = room;
     this.lastDisconnectReason = undefined;
     this.activeSpeakers.clear();
+    this.resetMediaControlQueues();
+    this.currentAudioInputDeviceId = options.audioDeviceId;
     this.currentVideoDeviceId = options.videoDeviceId;
 
     const isCurrentAttempt = (): boolean =>
@@ -424,6 +508,7 @@ class LiveKitRoomService {
     const existing = this.room;
     this.room = null;
     this.activeSpeakers.clear();
+    this.resetMediaControlQueues();
     this.avStreamCache.clear();
     this.screenStreamCache.clear();
 
@@ -437,6 +522,8 @@ class LiveKitRoomService {
 
     this.lastDisconnectReason = DisconnectReason.CLIENT_INITIATED;
     stopMediaStreamTracks(this.snapshot.localStream);
+    stopMediaStreamTracks(this.snapshot.localVideoStream);
+    stopMediaStreamTracks(this.snapshot.localAudioStream);
     stopMediaStreamTracks(this.snapshot.screenStream);
     this.snapshot = {
       ...EMPTY_SNAPSHOT,
@@ -473,45 +560,156 @@ class LiveKitRoomService {
   }
 
   async setMicrophoneEnabled(enabled: boolean): Promise<boolean> {
-    if (!this.room) return false;
-    try {
-      await this.room.localParticipant.setMicrophoneEnabled(enabled);
-      this.syncSnapshot();
-      return !this.snapshot.isMuted;
-    } catch (err) {
-      const normalized = normalizeMediaError(err, 'audio');
-      throw new Error(normalized.message);
+    const targetRoom = this.room;
+    if (!targetRoom) return false;
+
+    this.micDesiredIntent = enabled;
+    if (this.micToggleQueuePromise && this.micToggleRoom === targetRoom) {
+      return this.micToggleQueuePromise;
     }
+
+    this.micToggleRoom = targetRoom;
+    const run = (async (): Promise<boolean> => {
+      try {
+        while (this.micDesiredIntent !== null) {
+          const nextEnabled = this.micDesiredIntent;
+          this.micDesiredIntent = null;
+          this.micInFlightIntent = nextEnabled;
+          if (this.room !== targetRoom) return false;
+
+          if (nextEnabled && this.currentAudioInputDeviceId) {
+            await targetRoom.localParticipant.setMicrophoneEnabled(nextEnabled, {
+              deviceId: this.currentAudioInputDeviceId,
+            });
+          } else {
+            await targetRoom.localParticipant.setMicrophoneEnabled(nextEnabled);
+          }
+
+          if (this.room === targetRoom) {
+            this.syncSnapshot();
+          }
+        }
+        return this.room === targetRoom ? !this.snapshot.isMuted : false;
+      } catch (err) {
+        this.micDesiredIntent = null;
+        this.micInFlightIntent = null;
+        if (this.room === targetRoom) {
+          this.syncSnapshot();
+        }
+        const normalized = normalizeMediaError(err, 'audio');
+        throw new Error(normalized.message);
+      } finally {
+        this.micInFlightIntent = null;
+        if (this.micToggleQueuePromise === run) {
+          this.micToggleQueuePromise = null;
+          this.micToggleRoom = null;
+        }
+      }
+    })();
+
+    this.micToggleQueuePromise = run;
+    return run;
   }
 
   async setCameraEnabled(enabled: boolean): Promise<boolean> {
     const targetRoom = this.room;
     if (!targetRoom) return false;
+
+    this.camDesiredIntent = enabled;
+    if (this.camToggleQueuePromise && this.camToggleRoom === targetRoom) {
+      return this.camToggleQueuePromise;
+    }
+
+    this.camToggleRoom = targetRoom;
+    const run = (async (): Promise<boolean> => {
+      try {
+        while (this.camDesiredIntent !== null) {
+          const nextEnabled = this.camDesiredIntent;
+          this.camDesiredIntent = null;
+          this.camInFlightIntent = nextEnabled;
+          if (this.room !== targetRoom) return false;
+
+          await targetRoom.localParticipant.setCameraEnabled(
+            nextEnabled,
+            nextEnabled && this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
+          );
+          if (this.room === targetRoom) {
+            this.syncSnapshot();
+          }
+        }
+        return this.room === targetRoom ? this.snapshot.isCameraOn : false;
+      } catch (err) {
+        this.camDesiredIntent = null;
+        this.camInFlightIntent = null;
+        if (this.room === targetRoom) {
+          this.syncSnapshot();
+        }
+        const normalized = normalizeMediaError(err, 'video');
+        logCallDiagnostic({
+          side: 'system',
+          event: 'Camera toggle failed',
+          detail: { cameraErrorCode: normalized.code, enabled },
+        });
+        throw new Error(CAMERA_UNAVAILABLE_FALLBACK_MESSAGE);
+      } finally {
+        this.camInFlightIntent = null;
+        if (this.camToggleQueuePromise === run) {
+          this.camToggleQueuePromise = null;
+          this.camToggleRoom = null;
+        }
+      }
+    })();
+
+    this.camToggleQueuePromise = run;
+    return run;
+  }
+
+  async switchAudioInputDevice(deviceId: string): Promise<void> {
+    const targetRoom = this.room;
+    if (!targetRoom || !deviceId) return;
+    const wasMuted = this.snapshot.isMuted;
+    const previousDeviceId = this.currentAudioInputDeviceId;
+
     try {
-      await targetRoom.localParticipant.setCameraEnabled(
-        enabled,
-        enabled && this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
-      );
+      await targetRoom.switchActiveDevice('audioinput', deviceId);
+      if (this.room !== targetRoom) return;
+      this.currentAudioInputDeviceId = deviceId;
+      // Preserve explicit mute state if browser/SDK re-enabled mic during input switch
+      if (wasMuted) {
+        const micPub = targetRoom.localParticipant.getTrackPublication(Track.Source.Microphone);
+        if (micPub && !micPub.isMuted) {
+          await targetRoom.localParticipant.setMicrophoneEnabled(false).catch(() => { });
+        }
+      }
+      this.syncSnapshot();
+    } catch (err) {
+      this.currentAudioInputDeviceId = previousDeviceId;
       if (this.room === targetRoom) {
         this.syncSnapshot();
       }
-      return this.room === targetRoom ? this.snapshot.isCameraOn : false;
-    } catch (err) {
-      const normalized = normalizeMediaError(err, 'video');
-      logCallDiagnostic({
-        side: 'system',
-        event: 'Camera toggle failed',
-        detail: { cameraErrorCode: normalized.code, enabled },
-      });
-      throw new Error(CAMERA_UNAVAILABLE_FALLBACK_MESSAGE);
+      const normalized = normalizeMediaError(err, 'audio');
+      throw new Error(normalized.message);
     }
   }
 
   async switchVideoInputDevice(deviceId: string): Promise<void> {
-    if (!this.room || !deviceId) return;
-    this.currentVideoDeviceId = deviceId;
-    await this.room.switchActiveDevice('videoinput', deviceId);
-    this.syncSnapshot();
+    const targetRoom = this.room;
+    if (!targetRoom || !deviceId) return;
+    const previousDeviceId = this.currentVideoDeviceId;
+
+    try {
+      await targetRoom.switchActiveDevice('videoinput', deviceId);
+      if (this.room !== targetRoom) return;
+      this.currentVideoDeviceId = deviceId;
+      this.syncSnapshot();
+    } catch (err) {
+      this.currentVideoDeviceId = previousDeviceId;
+      if (this.room === targetRoom) {
+        this.syncSnapshot();
+      }
+      const normalized = normalizeMediaError(err, 'video');
+      throw new Error(normalized.message);
+    }
   }
 
   async switchAudioOutputDevice(deviceId: string): Promise<void> {
@@ -537,7 +735,9 @@ class LiveKitRoomService {
 
     if (!enabled) {
       await targetRoom.localParticipant.setScreenShareEnabled(false);
-      this.syncSnapshot();
+      if (this.room === targetRoom) {
+        this.syncSnapshot();
+      }
       return {
         active: false,
         cancelled: false,
@@ -555,34 +755,34 @@ class LiveKitRoomService {
       hasAudio: false,
     };
 
+    const existingRemoteShare = this.getActiveRemoteScreenShare();
+    if (existingRemoteShare) {
+      const occupiedErr = new Error(SCREEN_SHARE_OCCUPIED_MESSAGE) as Error & {
+        code?: string;
+        presenterName?: string;
+      };
+      occupiedErr.code = 'SCREEN_SHARE_OCCUPIED';
+      occupiedErr.presenterName = existingRemoteShare.presenterName;
+      throw occupiedErr;
+    }
+
+    if (this.screenShareRequestInFlight) {
+      return this.snapshot.isScreenSharing
+        ? {
+            active: true,
+            cancelled: false,
+            stream: this.snapshot.screenStream,
+            displaySurface: this.snapshot.screenDisplaySurface,
+            hasAudio: this.snapshot.hasScreenSystemAudio,
+          }
+        : cancelledResult;
+    }
+
+    this.screenShareRequestInFlight = true;
     try {
-      await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: true });
-    } catch (err) {
-      if (this.room !== targetRoom) {
-        try {
-          await targetRoom.localParticipant.setScreenShareEnabled(false);
-        } catch {
-          // ignore cleanup failure on stale room
-        }
-        return cancelledResult;
-      }
-
-      if (isLiveKitScreenSharePublishDenied(err)) {
-        throw new Error('Screen sharing is not permitted for your role or token in this call.');
-      }
-
-      const normalized = normalizeScreenShareError(err);
-      if (normalized.kind === 'cancelled') {
-        return cancelledResult;
-      }
-      if (normalized.kind === 'permission_denied') {
-        throw new Error(normalized.message);
-      }
-
-      // Retry video-only screen capture only for non-cancellation, non-policy audio-capture failures
       try {
-        await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: false });
-      } catch (retryErr) {
+        await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: true });
+      } catch (err) {
         if (this.room !== targetRoom) {
           try {
             await targetRoom.localParticipant.setScreenShareEnabled(false);
@@ -592,37 +792,83 @@ class LiveKitRoomService {
           return cancelledResult;
         }
 
-        if (isLiveKitScreenSharePublishDenied(retryErr)) {
+        if (isLiveKitScreenSharePublishDenied(err)) {
           throw new Error('Screen sharing is not permitted for your role or token in this call.');
         }
 
-        const retryNorm = normalizeScreenShareError(retryErr);
-        if (retryNorm.kind === 'cancelled') {
+        const normalized = normalizeScreenShareError(err);
+        if (normalized.kind === 'cancelled') {
           return cancelledResult;
         }
-        throw new Error(retryNorm.message);
-      }
-    }
+        if (normalized.kind === 'permission_denied') {
+          throw new Error(normalized.message);
+        }
 
-    // If the call ended or room detached while the browser picker was open,
-    // immediately unpublish and stop the newly acquired capture tracks.
-    if (this.room !== targetRoom) {
-      try {
-        await targetRoom.localParticipant.setScreenShareEnabled(false);
-      } catch {
-        // ignore cleanup error on detached room
-      }
-      return cancelledResult;
-    }
+        // Retry video-only screen capture only for non-cancellation, non-policy audio-capture failures
+        try {
+          await targetRoom.localParticipant.setScreenShareEnabled(true, { audio: false });
+        } catch (retryErr) {
+          if (this.room !== targetRoom) {
+            try {
+              await targetRoom.localParticipant.setScreenShareEnabled(false);
+            } catch {
+              // ignore cleanup failure on stale room
+            }
+            return cancelledResult;
+          }
 
-    this.syncSnapshot();
-    return {
-      active: this.snapshot.isScreenSharing,
-      cancelled: false,
-      stream: this.snapshot.screenStream,
-      displaySurface: this.snapshot.screenDisplaySurface,
-      hasAudio: this.snapshot.hasScreenSystemAudio,
-    };
+          if (isLiveKitScreenSharePublishDenied(retryErr)) {
+            throw new Error('Screen sharing is not permitted for your role or token in this call.');
+          }
+
+          const retryNorm = normalizeScreenShareError(retryErr);
+          if (retryNorm.kind === 'cancelled') {
+            return cancelledResult;
+          }
+          throw new Error(retryNorm.message);
+        }
+      }
+
+      // If the call ended or room detached while the browser picker was open,
+      // immediately unpublish and stop the newly acquired capture tracks.
+      if (this.room !== targetRoom) {
+        try {
+          await targetRoom.localParticipant.setScreenShareEnabled(false);
+        } catch {
+          // ignore cleanup error on detached room
+        }
+        return cancelledResult;
+      }
+
+      // Close race window where another participant started sharing while picker was open
+      const concurrentRemoteShare = this.getActiveRemoteScreenShare();
+      if (concurrentRemoteShare) {
+        try {
+          await targetRoom.localParticipant.setScreenShareEnabled(false);
+        } catch {
+          // ignore cleanup failure on occupied screen share
+        }
+        this.syncSnapshot();
+        const occupiedErr = new Error(SCREEN_SHARE_OCCUPIED_MESSAGE) as Error & {
+          code?: string;
+          presenterName?: string;
+        };
+        occupiedErr.code = 'SCREEN_SHARE_OCCUPIED';
+        occupiedErr.presenterName = concurrentRemoteShare.presenterName;
+        throw occupiedErr;
+      }
+
+      this.syncSnapshot();
+      return {
+        active: this.snapshot.isScreenSharing,
+        cancelled: false,
+        stream: this.snapshot.screenStream,
+        displaySurface: this.snapshot.screenDisplaySurface,
+        hasAudio: this.snapshot.hasScreenSystemAudio,
+      };
+    } finally {
+      this.screenShareRequestInFlight = false;
+    }
   }
 
   private attachRoomListeners(room: Room, connectGeneration: number): void {
@@ -698,7 +944,29 @@ class LiveKitRoomService {
     room.on(RoomEvent.TrackUnpublished, sync);
     room.on(RoomEvent.TrackMuted, sync);
     room.on(RoomEvent.TrackUnmuted, sync);
-    room.on(RoomEvent.LocalTrackPublished, sync);
+    room.on(RoomEvent.LocalTrackPublished, (publication) => {
+      if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
+      const mediaTrack = publication?.track?.mediaStreamTrack;
+      if (
+        mediaTrack &&
+        typeof mediaTrack.addEventListener === 'function' &&
+        !this.observedEndedTracks.has(mediaTrack)
+      ) {
+        this.observedEndedTracks.add(mediaTrack);
+        mediaTrack.addEventListener(
+          'ended',
+          () => {
+            if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
+            if (publication.source === Track.Source.ScreenShare) {
+              this.screenShareEndedListeners.forEach((cb) => cb());
+            }
+            this.syncSnapshot();
+          },
+          { once: true },
+        );
+      }
+      sync();
+    });
     room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
       if (this.room !== room || this.sessionGeneration !== connectGeneration) return;
       if (publication.source === Track.Source.ScreenShare) {
@@ -765,6 +1033,8 @@ class LiveKitRoomService {
         isScreenSharing: media.isScreenSharing,
         isSpeaking: this.activeSpeakers.has(remote.identity),
         stream: media.avStream,
+        videoStream: media.videoStream,
+        audioStream: media.audioStream,
       });
 
       if (!remoteScreenShare && media.isScreenSharing && media.screenStream) {
@@ -785,6 +1055,8 @@ class LiveKitRoomService {
       isRoomConnected: isConnectedOrRecovering,
       hasRemoteParticipants: remoteParticipants.length > 0,
       localStream: localMedia.avStream,
+      localVideoStream: localMedia.videoStream,
+      localAudioStream: localMedia.audioStream,
       isMuted: localMedia.isMuted,
       isCameraOn: localMedia.isCameraOn,
       isScreenSharing: localMedia.isScreenSharing,

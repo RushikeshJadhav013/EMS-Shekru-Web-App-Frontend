@@ -13,9 +13,12 @@ interface GroupCallScreenProps {
   isCameraOn: boolean;
   formattedDuration: string;
   canSwitchCamera: boolean;
+  audioInputs?: MediaDeviceOption[];
+  selectedAudioInputId?: string;
   audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   isAudioOutputSupported: boolean;
+  isEndingCall?: boolean;
   mediaErrorMessage?: string | null;
   screenShare: {
     startScreenShare: () => Promise<boolean>;
@@ -32,6 +35,7 @@ interface GroupCallScreenProps {
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onSwitchCamera: () => void;
+  onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
   onEndCall?: () => void;
@@ -44,14 +48,18 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   isCameraOn,
   formattedDuration,
   canSwitchCamera,
+  audioInputs = [],
+  selectedAudioInputId = '',
   audioOutputs,
   selectedAudioOutputId,
   isAudioOutputSupported,
+  isEndingCall = false,
   mediaErrorMessage,
   screenShare,
   onToggleMute,
   onToggleCamera,
   onSwitchCamera,
+  onSelectAudioInput,
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
@@ -169,10 +177,14 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         isScreenSharing={screenShare.isScreenSharing}
         screenShareState={screenShare.screenShareState}
         isScreenShareSupported={screenShare.isScreenShareSupported}
+        remoteScreenSharePresenterName={remoteScreenShare?.presenterName ?? null}
         canSwitchCamera={canSwitchCamera}
         isAudioOutputSupported={isAudioOutputSupported}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
+        isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
         onToggleCamera={onToggleCamera}
         onStartScreenShare={() => {
@@ -180,6 +192,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         }}
         onStopScreenShare={() => screenShare.stopScreenShare('stopped')}
         onSwitchCamera={onSwitchCamera}
+        onSelectAudioInput={onSelectAudioInput}
         onSelectAudioOutput={onSelectAudioOutput}
         onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}

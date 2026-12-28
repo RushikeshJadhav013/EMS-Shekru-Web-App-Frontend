@@ -25,6 +25,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -40,15 +41,20 @@ interface CallControlsProps {
   isScreenSharing: boolean;
   screenShareState: ScreenShareState;
   isScreenShareSupported: boolean;
+  remoteScreenSharePresenterName?: string | null;
   canSwitchCamera?: boolean;
   isAudioOutputSupported?: boolean;
+  audioInputs?: MediaDeviceOption[];
+  selectedAudioInputId?: string;
   audioOutputs?: MediaDeviceOption[];
   selectedAudioOutputId?: string;
+  isEndingCall?: boolean;
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onStartScreenShare: () => void;
   onStopScreenShare: () => void;
   onSwitchCamera?: () => void;
+  onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput?: (deviceId: string) => void;
   onLeaveCall?: () => void;
   onEndCall?: () => void;
@@ -63,15 +69,20 @@ export const CallControls: React.FC<CallControlsProps> = ({
   isScreenSharing,
   screenShareState,
   isScreenShareSupported,
+  remoteScreenSharePresenterName = null,
   canSwitchCamera = false,
   isAudioOutputSupported = false,
+  audioInputs = [],
+  selectedAudioInputId,
   audioOutputs = [],
   selectedAudioOutputId,
+  isEndingCall = false,
   onToggleMute,
   onToggleCamera,
   onStartScreenShare,
   onStopScreenShare,
   onSwitchCamera,
+  onSelectAudioInput,
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
@@ -83,6 +94,9 @@ export const CallControls: React.FC<CallControlsProps> = ({
     isGroupCall && Boolean(canEndForEveryone) && Boolean(onEndCall);
   const showIndividualEndCall = !isGroupCall && Boolean(onEndCall);
   const isGroupWithLeave = isGroupCall && Boolean(onLeaveCall);
+  const hasAudioInputMenu = audioInputs.length > 0 && Boolean(onSelectAudioInput);
+  const hasAudioOutputMenu =
+    isAudioOutputSupported && audioOutputs.length > 0 && Boolean(onSelectAudioOutput);
 
   return (
     <div className="flex items-center justify-center px-3 pb-4 pt-2 shrink-0">
@@ -143,6 +157,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
             isSharing={isScreenSharing}
             screenShareState={screenShareState}
             isSupported={isScreenShareSupported}
+            remotePresenterName={remoteScreenSharePresenterName}
             onStart={onStartScreenShare}
             onStop={onStopScreenShare}
           />
@@ -168,8 +183,8 @@ export const CallControls: React.FC<CallControlsProps> = ({
           </Tooltip>
         )}
 
-        {/* Audio Output Selection where supported */}
-        {isAudioOutputSupported && audioOutputs.length > 0 && onSelectAudioOutput && (
+        {/* Audio Input / Output Device Selection */}
+        {(hasAudioInputMenu || hasAudioOutputMenu) && (
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -177,7 +192,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
                   <Button
                     type="button"
                     size="icon"
-                    aria-label="Select audio output"
+                    aria-label="Audio devices"
                     className="h-11 w-11 rounded-full bg-slate-800/90 hover:bg-slate-700 text-slate-100 border border-slate-700/80"
                   >
                     <Volume2 className="h-5 w-5" />
@@ -185,23 +200,47 @@ export const CallControls: React.FC<CallControlsProps> = ({
                 </DropdownMenuTrigger>
               </TooltipTrigger>
               <TooltipContent side="top" className="z-[70]">
-                <p className="text-xs font-medium">Audio Output</p>
+                <p className="text-xs font-medium">Audio Devices</p>
               </TooltipContent>
             </Tooltip>
-            <DropdownMenuContent side="top" align="center" className="z-[70] w-60 rounded-xl bg-slate-900 border-slate-700 text-slate-100">
-              <DropdownMenuLabel className="text-xs text-slate-400">Speaker Output</DropdownMenuLabel>
-              {audioOutputs.map((device) => (
-                <DropdownMenuItem
-                  key={device.deviceId}
-                  onClick={() => onSelectAudioOutput(device.deviceId)}
-                  className={cn(
-                    'text-xs cursor-pointer rounded-lg focus:bg-slate-800 focus:text-white',
-                    selectedAudioOutputId === device.deviceId && 'bg-emerald-600/20 text-emerald-300 font-semibold'
-                  )}
-                >
-                  <span className="truncate">{device.label}</span>
-                </DropdownMenuItem>
-              ))}
+            <DropdownMenuContent side="top" align="center" className="z-[70] w-64 rounded-xl bg-slate-900 border-slate-700 text-slate-100">
+              {hasAudioInputMenu && onSelectAudioInput && (
+                <>
+                  <DropdownMenuLabel className="text-xs text-slate-400">Microphone Input</DropdownMenuLabel>
+                  {audioInputs.map((device) => (
+                    <DropdownMenuItem
+                      key={`in-${device.deviceId}`}
+                      onClick={() => onSelectAudioInput(device.deviceId)}
+                      className={cn(
+                        'text-xs cursor-pointer rounded-lg focus:bg-slate-800 focus:text-white',
+                        selectedAudioInputId === device.deviceId && 'bg-emerald-600/20 text-emerald-300 font-semibold'
+                      )}
+                    >
+                      <span className="truncate">{device.label}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
+              {hasAudioInputMenu && hasAudioOutputMenu && (
+                <DropdownMenuSeparator className="bg-slate-800" />
+              )}
+              {hasAudioOutputMenu && onSelectAudioOutput && (
+                <>
+                  <DropdownMenuLabel className="text-xs text-slate-400">Speaker Output</DropdownMenuLabel>
+                  {audioOutputs.map((device) => (
+                    <DropdownMenuItem
+                      key={`out-${device.deviceId}`}
+                      onClick={() => onSelectAudioOutput(device.deviceId)}
+                      className={cn(
+                        'text-xs cursor-pointer rounded-lg focus:bg-slate-800 focus:text-white',
+                        selectedAudioOutputId === device.deviceId && 'bg-emerald-600/20 text-emerald-300 font-semibold'
+                      )}
+                    >
+                      <span className="truncate">{device.label}</span>
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -212,9 +251,10 @@ export const CallControls: React.FC<CallControlsProps> = ({
             <TooltipTrigger asChild>
               <Button
                 type="button"
+                disabled={isEndingCall}
                 onClick={onLeaveCall}
                 aria-label="Leave Call"
-                className="h-11 px-4 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-semibold gap-2 shadow-lg shadow-amber-600/25"
+                className="h-11 px-4 rounded-full bg-amber-600 hover:bg-amber-700 text-white font-semibold gap-2 shadow-lg shadow-amber-600/25 disabled:opacity-50"
               >
                 <LogOut className="h-4 w-4" />
                 <span className="hidden sm:inline text-xs">Leave Call</span>
@@ -232,7 +272,9 @@ export const CallControls: React.FC<CallControlsProps> = ({
             <TooltipTrigger asChild>
               <Button
                 type="button"
+                disabled={isEndingCall}
                 onClick={() => {
+                  if (isEndingCall) return;
                   if (showEndForEveryone) {
                     setConfirmEndGroupOpen(true);
                   } else {
@@ -240,7 +282,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
                   }
                 }}
                 aria-label={showEndForEveryone ? 'End Call for Everyone' : 'End Call'}
-                className="h-11 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
+                className="h-11 px-5 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30 disabled:opacity-50"
               >
                 <PhoneOff className="h-5 w-5" />
                 <span className="hidden sm:inline text-xs">
@@ -271,7 +313,9 @@ export const CallControls: React.FC<CallControlsProps> = ({
                 Cancel
               </AlertDialogCancel>
               <AlertDialogAction
+                disabled={isEndingCall}
                 onClick={() => {
+                  if (isEndingCall) return;
                   setConfirmEndGroupOpen(false);
                   onEndCall?.();
                 }}

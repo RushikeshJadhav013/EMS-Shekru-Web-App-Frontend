@@ -9,6 +9,8 @@ interface ScreenShareButtonProps {
   isSharing: boolean;
   screenShareState: ScreenShareState;
   isSupported: boolean;
+  remotePresenterName?: string | null;
+  blockedMessage?: string;
   disabled?: boolean;
   onStart: () => void;
   onStop: () => void;
@@ -19,17 +21,22 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
   isSharing,
   screenShareState,
   isSupported,
+  remotePresenterName = null,
+  blockedMessage,
   disabled = false,
   onStart,
   onStop,
   compact = false,
 }) => {
   const isRequesting = screenShareState === 'requesting';
+  const isBlockedByRemote = !isSharing && Boolean(remotePresenterName);
   const tooltipText = !isSupported
     ? 'Screen sharing is not supported on this device/browser'
     : isSharing
       ? 'Stop Sharing'
-      : 'Share Screen';
+      : isBlockedByRemote
+        ? blockedMessage || 'Another participant is already sharing their screen.'
+        : 'Share Screen';
 
   return (
     <Tooltip>
@@ -37,10 +44,11 @@ export const ScreenShareButton: React.FC<ScreenShareButtonProps> = ({
         <Button
           type="button"
           size={compact ? 'icon' : 'default'}
-          disabled={disabled || !isSupported || isRequesting}
+          disabled={disabled || !isSupported || isRequesting || isBlockedByRemote}
           onClick={isSharing ? onStop : onStart}
           aria-label={isSharing ? 'Stop Sharing' : 'Share Screen'}
           aria-pressed={isSharing}
+          title={tooltipText}
           className={cn(
             'rounded-full transition-all duration-200 font-medium border',
             compact ? 'h-11 w-11' : 'h-11 px-4 gap-2',

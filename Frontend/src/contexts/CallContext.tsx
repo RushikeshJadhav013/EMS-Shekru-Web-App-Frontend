@@ -47,6 +47,7 @@ import {
   CAMERA_UNAVAILABLE_FALLBACK_MESSAGE,
   isAudioOutputSelectionSupported,
   listAvailableMediaDevices,
+  reconcileSelectedMediaDevice,
 } from '@/services/calling/callMediaService';
 import { isScreenShareApiSupported, normalizeScreenShareError } from '@/services/calling/screenShareService';
 import {
@@ -60,6 +61,7 @@ import {
 import { canEndCallForEveryone } from '@/utils/callPermissions';
 import {
   livekitService,
+  SCREEN_SHARE_OCCUPIED_MESSAGE,
   StaleCallSessionError,
   type LiveKitRoomSnapshot,
 } from '@/services/calling/livekitService';
@@ -99,11 +101,15 @@ interface CallContextValue {
   isMuted: boolean;
   isCameraOn: boolean;
   mediaErrorMessage: string | null;
+  audioInputs: MediaDeviceOption[];
+  selectedAudioInputId: string;
+  setSelectedAudioInputId: (deviceId: string) => Promise<void>;
   videoInputs: MediaDeviceOption[];
   audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   setSelectedAudioOutputId: (deviceId: string) => void;
   isAudioOutputSupported: boolean;
+  isEndingCall: boolean;
   formattedDuration: string;
   elapsedSeconds: number;
   screenShare: {
@@ -231,10 +237,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     livekitService.getSnapshot(),
   );
   const [mediaErrorMessage, setMediaErrorMessage] = useState<string | null>(null);
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceOption[]>([]);
+  const [selectedAudioInputId, setSelectedAudioInputId] = useState<string>('');
   const [videoInputs, setVideoInputs] = useState<MediaDeviceOption[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceOption[]>([]);
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>('');
   const [selectedAudioOutputId, setSelectedAudioOutputId] = useState<string>('');
+  const [isEndingCall, setIsEndingCall] = useState<boolean>(false);
   const [screenShareState, setScreenShareState] = useState<ScreenShareState>('idle');
   const [screenShareInfo, setScreenShareInfo] = useState<string | null>(null);
   const [screenShareError, setScreenShareError] = useState<string | null>(null);
@@ -247,7 +256,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const resolvedEmployeesRef = useRef<Map<string, { name: string; avatar?: string; role?: string }>>(
     new Map(),
   );
+  const failedEmployeeLookupIdsRef = useRef<BoundedIdCollection<string>>(
+    new BoundedIdCollection<string>({ maxSize: 200, ttlMs: 5 * 60_000 }),
+  );
+  const inFlightEmployeeLookupsRef = useRef<Map<string, Promise<void>>>(new Map());
+  const selectedAudioInputIdRef = useRef<string>(selectedAudioInputId);
   const selectedVideoDeviceIdRef = useRef<string>(selectedVideoDeviceId);
+  const selectedAudioOutputIdRef = useRef<string>(selectedAudioOutputId);
   const startCallInFlightRef = useRef(false);
   const acceptInFlightRef = useRef(false);
   const acceptedCallIdsRef = useRef<Set<number>>(new Set());
@@ -481,8 +496,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [chatContext?.availableUsers]);
 
   useEffect(() => {
+    selectedAudioInputIdRef.current = selectedAudioInputId;
+  }, [selectedAudioInputId]);
+
+  useEffect(() => {
     selectedVideoDeviceIdRef.current = selectedVideoDeviceId;
   }, [selectedVideoDeviceId]);
+
+  useEffect(() => {
+    selectedAudioOutputIdRef.current = selectedAudioOutputId;
+  }, [selectedAudioOutputId]);
 
   const applyResolvedDirectoryNamesToSession = useCallback(
     (session: CallSession | null): CallSession | null => {
@@ -573,6 +596,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             .map((id) => String(id).trim())
             .filter((id) => isValidNumericEmployeeId(id))
             .filter((id) => {
+              if (
+                resolvedEmployeesRef.current.has(id) ||
+                failedEmployeeLookupIdsRef.current.has(id)
+              ) {
+                return false;
+              }
               const resolved = resolveBestParticipantName(id, {
                 chatId,
                 sources: {
@@ -591,23 +620,41 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let didResolveNew = false;
       await Promise.all(
         idsToFetch.map(async (uid) => {
-          try {
-            const emp = await apiService.getEmployeeById(uid);
-            const empName =
-              emp && typeof emp.name === 'string' && !isPlaceholderDisplayName(emp.name, uid)
-                ? emp.name.trim()
-                : '';
-            if (empName) {
-              resolvedEmployeesRef.current.set(uid, {
-                name: empName,
-                avatar: typeof emp.profile_photo === 'string' ? emp.profile_photo : undefined,
-                role: typeof emp.role === 'string' ? emp.role : undefined,
-              });
-              didResolveNew = true;
-            }
-          } catch {
-            // Keep existing fallback gracefully if employee lookup is unavailable
+          const existingPromise = inFlightEmployeeLookupsRef.current.get(uid);
+          if (existingPromise) {
+            await existingPromise;
+            return;
           }
+
+          const lookupPromise = (async () => {
+            try {
+              const emp = await apiService.getEmployeeById(uid);
+              const empName =
+                emp && typeof emp.name === 'string' && !isPlaceholderDisplayName(emp.name, uid)
+                  ? emp.name.trim()
+                  : '';
+              if (empName) {
+                resolvedEmployeesRef.current.set(uid, {
+                  name: empName,
+                  avatar: typeof emp.profile_photo === 'string' ? emp.profile_photo : undefined,
+                  role: typeof emp.role === 'string' ? emp.role : undefined,
+                });
+                failedEmployeeLookupIdsRef.current.delete(uid);
+                didResolveNew = true;
+              } else {
+                failedEmployeeLookupIdsRef.current.add(uid);
+              }
+            } catch {
+              failedEmployeeLookupIdsRef.current.add(uid);
+            } finally {
+              if (inFlightEmployeeLookupsRef.current.get(uid) === lookupPromise) {
+                inFlightEmployeeLookupsRef.current.delete(uid);
+              }
+            }
+          })();
+
+          inFlightEmployeeLookupsRef.current.set(uid, lookupPromise);
+          await lookupPromise;
         }),
       );
 
@@ -638,9 +685,57 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshDevices = useCallback(async () => {
     const devices = await listAvailableMediaDevices();
+    setAudioInputs(devices.audioInputs);
     setVideoInputs(devices.videoInputs);
     setAudioOutputs(devices.audioOutputs);
+
+    const prevAudioIn = selectedAudioInputIdRef.current;
+    const nextAudioIn = reconcileSelectedMediaDevice(prevAudioIn, devices.audioInputs);
+    if (nextAudioIn !== prevAudioIn) {
+      setSelectedAudioInputId(nextAudioIn);
+      if (nextAudioIn && livekitService.getSnapshot().isRoomConnected) {
+        void livekitService.switchAudioInputDevice(nextAudioIn).catch(() => { });
+      }
+    }
+
+    const prevVideoIn = selectedVideoDeviceIdRef.current;
+    const nextVideoIn = reconcileSelectedMediaDevice(prevVideoIn, devices.videoInputs);
+    if (nextVideoIn !== prevVideoIn) {
+      setSelectedVideoDeviceId(nextVideoIn);
+      if (nextVideoIn && livekitService.getSnapshot().isCameraOn) {
+        void livekitService.switchVideoInputDevice(nextVideoIn).catch(() => { });
+      }
+    }
+
+    const prevAudioOut = selectedAudioOutputIdRef.current;
+    const nextAudioOut = reconcileSelectedMediaDevice(prevAudioOut, devices.audioOutputs);
+    if (nextAudioOut !== prevAudioOut) {
+      setSelectedAudioOutputId(nextAudioOut);
+      if (nextAudioOut && livekitService.getSnapshot().isRoomConnected) {
+        void livekitService.switchAudioOutputDevice(nextAudioOut).catch(() => { });
+      }
+    }
   }, []);
+
+  // Dynamically update audio/video device lists when headsets, mics, or cameras are attached or removed
+  useEffect(() => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.addEventListener !== 'function'
+    ) {
+      return;
+    }
+
+    const handleDeviceChange = () => {
+      void refreshDevices();
+    };
+
+    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+    };
+  }, [refreshDevices]);
 
   const isActuallyConnected = Boolean(
     activeCall && activeCall.status === 'connected' && activeCall.isTransportConnected,
@@ -733,6 +828,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setScreenShareInfo(null);
     setScreenShareError(null);
     setMediaErrorMessage(null);
+    setIsEndingCall(false);
     resetTimer();
     await livekitService.disconnect();
     logCallDiagnostic({
@@ -914,6 +1010,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 {
                   callId: sessionInfo.callId,
                   callType: sessionInfo.callType,
+                  audioDeviceId: selectedAudioInputIdRef.current || undefined,
                   videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
                   initialMicEnabled: preservedMicEnabled,
                   initialCameraEnabled: preservedCameraEnabled,
@@ -1062,6 +1159,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      if (!next.remoteScreenShare) {
+        setScreenShareError((prevErr) =>
+          prevErr === SCREEN_SHARE_OCCUPIED_MESSAGE ? null : prevErr,
+        );
+      }
+
       const newlyDiscoveredIds: string[] = [];
 
       setActiveCall((prev) => {
@@ -1075,13 +1178,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             remoteById.set(extracted, rp);
           }
         });
-        const knownIds = new Set(prev.participants.map((p) => p.userId));
+        const seenParticipantIds = new Set<string>();
 
-        const updatedParticipants: CallParticipantInfo[] = prev.participants.map((p) => {
+        const updatedParticipants: CallParticipantInfo[] = [];
+        prev.participants.forEach((p) => {
           if (p.isLocal) {
-            return {
+            seenParticipantIds.add(String(p.userId));
+            updatedParticipants.push({
               ...p,
               stream: next.localStream,
+              videoStream: next.localVideoStream,
+              audioStream: next.localAudioStream,
               isMuted: next.isMuted,
               isCameraOn: next.isCameraOn,
               isScreenSharing: next.isScreenSharing,
@@ -1091,11 +1198,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   next.connectionState === ConnectionState.SignalReconnecting
                   ? 'reconnecting'
                   : 'connecting',
-            };
+            });
+            return;
           }
 
           const normalizedParticipantId =
-            extractNumericUserIdFromIdentity(p.userId) || p.userId;
+            extractNumericUserIdFromIdentity(p.userId) || String(p.userId);
+          if (seenParticipantIds.has(normalizedParticipantId)) {
+            return;
+          }
+          seenParticipantIds.add(normalizedParticipantId);
+
           const remoteMatch =
             remoteById.get(p.userId) ?? remoteById.get(normalizedParticipantId);
           if (remoteMatch) {
@@ -1112,32 +1225,43 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (!resolved.isResolved && isValidNumericEmployeeId(normalizedParticipantId)) {
               newlyDiscoveredIds.push(normalizedParticipantId);
             }
-            return {
+            updatedParticipants.push({
               ...p,
+              userId: normalizedParticipantId,
               name: resolved.isResolved ? resolved.name : p.name,
               avatar: p.avatar || resolved.avatar,
               role: p.role || resolved.role,
               stream: remoteMatch.stream,
+              videoStream: remoteMatch.videoStream,
+              audioStream: remoteMatch.audioStream,
               isMuted: remoteMatch.isMuted,
               isCameraOn: remoteMatch.isCameraOn,
               isScreenSharing: remoteMatch.isScreenSharing,
               isSpeaking: remoteMatch.isSpeaking,
               connectionState: 'connected',
-            };
+            });
+            return;
           }
 
           if (p.connectionState === 'connected') {
-            return {
+            updatedParticipants.push({
               ...p,
+              userId: normalizedParticipantId,
               stream: null,
+              videoStream: null,
+              audioStream: null,
               isCameraOn: false,
               isScreenSharing: false,
               isSpeaking: false,
               connectionState: 'left',
-            };
+            });
+            return;
           }
 
-          return p;
+          updatedParticipants.push({
+            ...p,
+            userId: normalizedParticipantId,
+          });
         });
 
         // Include any dynamic remote participant in the LiveKit room not yet in local list
@@ -1145,8 +1269,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const normalizedRemoteId =
             extractNumericUserIdFromIdentity(remoteMatch.identity, remoteMatch.metadata) ||
             remoteMatch.identity;
-          if (!knownIds.has(remoteMatch.identity) && !knownIds.has(normalizedRemoteId)) {
-            knownIds.add(normalizedRemoteId);
+          if (
+            !seenParticipantIds.has(remoteMatch.identity) &&
+            !seenParticipantIds.has(normalizedRemoteId)
+          ) {
+            seenParticipantIds.add(normalizedRemoteId);
             const resolved = resolveBestParticipantName(normalizedRemoteId, {
               chatId: prev.chatId,
               livekitName: remoteMatch.name,
@@ -1166,6 +1293,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
               role: resolved.role,
               isLocal: false,
               stream: remoteMatch.stream,
+              videoStream: remoteMatch.videoStream,
+              audioStream: remoteMatch.audioStream,
               isMuted: remoteMatch.isMuted,
               isCameraOn: remoteMatch.isCameraOn,
               isScreenSharing: remoteMatch.isScreenSharing,
@@ -1287,6 +1416,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handledElsewhereCallIdsRef.current.clear();
       ringtoneAutoplayRejectedCallsRef.current.clear();
       resolvedEmployeesRef.current.clear();
+      failedEmployeeLookupIdsRef.current.clear();
+      inFlightEmployeeLookupsRef.current.clear();
       lastJoinSessionRef.current = null;
       callRingtoneService.clearSuppressedHistory();
       callTabLock.clearRefreshRecoveryCandidate();
@@ -1369,6 +1500,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       historyScopeKeyRef.current = '';
       historyAbortRef.current?.abort();
       resolvedEmployeesRef.current.clear();
+      failedEmployeeLookupIdsRef.current.clear();
+      inFlightEmployeeLookupsRef.current.clear();
       setCallHistory([]);
       setHistoryError(null);
 
@@ -2623,7 +2756,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const connectResult = await livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
           callId: tokenResp.call_id,
           callType,
-          videoDeviceId: selectedVideoDeviceId || undefined,
+          audioDeviceId: selectedAudioInputIdRef.current || undefined,
+          videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
           initialMicEnabled: true,
           initialCameraEnabled: callType === 'video',
           signal: attemptController.signal,
@@ -2827,7 +2961,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       refreshDevices,
       resetCallResources,
       resolveMissingParticipantNames,
-      selectedVideoDeviceId,
       showDedupedToast,
       toast,
       user,
@@ -2922,7 +3055,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const connectResult = await livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
         callId: tokenResp.call_id,
         callType,
-        videoDeviceId: selectedVideoDeviceId || undefined,
+        audioDeviceId: selectedAudioInputIdRef.current || undefined,
+        videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
         initialMicEnabled: true,
         initialCameraEnabled: callType === 'video',
         signal,
@@ -2987,7 +3121,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return next;
       });
     },
-    [refreshDevices, selectedVideoDeviceId, toast],
+    [refreshDevices, toast],
   );
 
   const acceptIncomingCall = useCallback(async () => {
@@ -3347,6 +3481,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (endInFlightRef.current) return;
     endInFlightRef.current = true;
+    setIsEndingCall(true);
     intentionalTerminationRef.current = true;
     sessionInstanceRef.current += 1;
     attemptAbortControllerRef.current?.abort();
@@ -3397,6 +3532,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       activeOwnershipGenerationRef.current = undefined;
       endInFlightRef.current = false;
+      setIsEndingCall(false);
     }
   }, [refreshCallHistory, resetCallResources]);
 
@@ -3413,6 +3549,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (endInFlightRef.current) return;
     endInFlightRef.current = true;
+    setIsEndingCall(true);
     intentionalTerminationRef.current = true;
     sessionInstanceRef.current += 1;
     attemptAbortControllerRef.current?.abort();
@@ -3489,6 +3626,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       activeOwnershipGenerationRef.current = undefined;
       endInFlightRef.current = false;
+      setIsEndingCall(false);
     }
   }, [currentAuthUserId, refreshCallHistory, resetCallResources, showDedupedToast]);
 
@@ -3619,15 +3757,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const handleToggleMute = useCallback(async () => {
     try {
-      await livekitService.setMicrophoneEnabled(roomSnapshot.isMuted);
+      const nextMicEnabled = !livekitService.getDesiredMicEnabled();
+      await livekitService.setMicrophoneEnabled(nextMicEnabled);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to toggle microphone.';
       toast({ title: 'Microphone Error', description: msg, variant: 'destructive' });
     }
-  }, [roomSnapshot.isMuted, toast]);
+  }, [toast]);
 
   const handleToggleCamera = useCallback(async () => {
-    const enablingCamera = !roomSnapshot.isCameraOn;
+    const enablingCamera = !livekitService.getDesiredCameraEnabled();
     try {
       await livekitService.setCameraEnabled(enablingCamera);
       setMediaErrorMessage(null);
@@ -3635,11 +3774,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       setMediaErrorMessage(CAMERA_UNAVAILABLE_FALLBACK_MESSAGE);
     }
-  }, [refreshDevices, roomSnapshot.isCameraOn]);
+  }, [refreshDevices]);
 
   const handleSwitchCamera = useCallback(async () => {
     if (videoInputs.length < 2) return;
-    const currentIdx = videoInputs.findIndex((d) => d.deviceId === selectedVideoDeviceId);
+    const currentIdx = videoInputs.findIndex((d) => d.deviceId === selectedVideoDeviceIdRef.current);
     const nextDevice = videoInputs[(currentIdx + 1) % videoInputs.length];
     if (!nextDevice) return;
 
@@ -3650,7 +3789,20 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const msg = err instanceof Error ? err.message : 'Unable to switch camera.';
       toast({ title: 'Camera Switch Failed', description: msg, variant: 'destructive' });
     }
-  }, [selectedVideoDeviceId, toast, videoInputs]);
+  }, [toast, videoInputs]);
+
+  const handleSelectAudioInputId = useCallback(
+    async (deviceId: string) => {
+      try {
+        await livekitService.switchAudioInputDevice(deviceId);
+        setSelectedAudioInputId(deviceId);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Unable to switch microphone.';
+        toast({ title: 'Microphone Switch Failed', description: msg, variant: 'destructive' });
+      }
+    },
+    [toast],
+  );
 
   const handleSelectAudioOutputId = useCallback((deviceId: string) => {
     setSelectedAudioOutputId(deviceId);
@@ -3660,6 +3812,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const startScreenShare = useCallback(async (): Promise<boolean> => {
     if (screenShareInFlightRef.current || roomSnapshot.isScreenSharing) {
       return roomSnapshot.isScreenSharing;
+    }
+    const existingRemoteShare =
+      activeCallRef.current?.remoteScreenShare || livekitService.getActiveRemoteScreenShare();
+    if (existingRemoteShare) {
+      setScreenShareState('failed');
+      setScreenShareInfo(null);
+      setScreenShareError(SCREEN_SHARE_OCCUPIED_MESSAGE);
+      showDedupedToast('screen-share-occupied', {
+        title: 'Screen Share Unavailable',
+        description: SCREEN_SHARE_OCCUPIED_MESSAGE,
+      });
+      return false;
     }
     if (!isScreenShareSupported) {
       setScreenShareState('failed');
@@ -3688,6 +3852,19 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return true;
     } catch (err: unknown) {
+      const errCode =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (errCode === 'SCREEN_SHARE_OCCUPIED') {
+        setScreenShareState('failed');
+        setScreenShareError(SCREEN_SHARE_OCCUPIED_MESSAGE);
+        showDedupedToast('screen-share-occupied', {
+          title: 'Screen Share Unavailable',
+          description: SCREEN_SHARE_OCCUPIED_MESSAGE,
+        });
+        return false;
+      }
       const normalized = normalizeScreenShareError(err);
       if (normalized.kind === 'cancelled') {
         setScreenShareState('idle');
@@ -3702,7 +3879,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       screenShareInFlightRef.current = false;
     }
-  }, [isScreenShareSupported, roomSnapshot.isScreenSharing]);
+  }, [isScreenShareSupported, roomSnapshot.isScreenSharing, showDedupedToast]);
 
   const stopScreenShare = useCallback((nextState: 'stopped' | 'idle' = 'stopped') => {
     livekitService
@@ -3758,11 +3935,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMuted: roomSnapshot.isMuted,
       isCameraOn: roomSnapshot.isCameraOn,
       mediaErrorMessage,
+      audioInputs,
+      selectedAudioInputId,
+      setSelectedAudioInputId: handleSelectAudioInputId,
       videoInputs,
       audioOutputs,
       selectedAudioOutputId,
       setSelectedAudioOutputId: handleSelectAudioOutputId,
       isAudioOutputSupported,
+      isEndingCall,
       formattedDuration,
       elapsedSeconds,
       screenShare: screenShareContextValue,
@@ -3782,11 +3963,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       acceptIncomingCall,
       retryJoinCall,
       activeCall,
+      audioInputs,
       audioOutputs,
       callHistory,
       elapsedSeconds,
       endCall,
       formattedDuration,
+      handleSelectAudioInputId,
       handleSelectAudioOutputId,
       handleSwitchCamera,
       handleToggleCamera,
@@ -3794,6 +3977,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       historyError,
       incomingCall,
       isAudioOutputSupported,
+      isEndingCall,
       isLoadingHistory,
       leaveCall,
       markCallMissed,
@@ -3804,6 +3988,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       roomSnapshot.isMuted,
       roomSnapshot.localStream,
       screenShareContextValue,
+      selectedAudioInputId,
       selectedAudioOutputId,
       signalingStatus,
       startCall,

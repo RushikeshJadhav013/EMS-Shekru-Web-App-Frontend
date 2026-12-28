@@ -23,7 +23,12 @@ export function isGroupCallCreator(
     call.callerId === null || call.callerId === undefined ? '' : String(call.callerId).trim();
   const normalizedUserId = String(currentUserId).trim();
 
-  if (!normalizedCallerId || !normalizedUserId) {
+  if (
+    !normalizedCallerId ||
+    !normalizedUserId ||
+    normalizedCallerId === '0' ||
+    normalizedUserId === '0'
+  ) {
     return false;
   }
 

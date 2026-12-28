@@ -168,3 +168,17 @@ export async function applyAudioOutputDevice(
     return false;
   }
 }
+
+export function reconcileSelectedMediaDevice(
+  selectedDeviceId: string,
+  availableDevices: MediaDeviceOption[],
+): string {
+  if (!selectedDeviceId) {
+    return '';
+  }
+  const stillPresent = availableDevices.some((d) => d.deviceId === selectedDeviceId);
+  if (stillPresent) {
+    return selectedDeviceId;
+  }
+  return availableDevices[0]?.deviceId || '';
+}

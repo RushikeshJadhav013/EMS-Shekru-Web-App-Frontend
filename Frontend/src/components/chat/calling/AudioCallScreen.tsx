@@ -11,10 +11,14 @@ interface AudioCallScreenProps {
   call: CallSession;
   isMuted: boolean;
   formattedDuration: string;
+  audioInputs?: MediaDeviceOption[];
+  selectedAudioInputId?: string;
   audioOutputs: MediaDeviceOption[];
   selectedAudioOutputId: string;
   isAudioOutputSupported: boolean;
+  isEndingCall?: boolean;
   onToggleMute: () => void;
+  onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
   onEndCall?: () => void;
@@ -25,10 +29,14 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   call,
   isMuted,
   formattedDuration,
+  audioInputs = [],
+  selectedAudioInputId = '',
   audioOutputs,
   selectedAudioOutputId,
   isAudioOutputSupported,
+  isEndingCall = false,
   onToggleMute,
+  onSelectAudioInput,
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
@@ -48,7 +56,8 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
     remoteParticipants.forEach((p) => {
       const audioEl = remoteAudioRefs.current.get(p.userId);
       if (audioEl) {
-        const nextStream = p.stream || null;
+        const nextStream =
+          p.audioStream !== undefined ? p.audioStream : p.stream || null;
         if (audioEl.srcObject !== nextStream) {
           audioEl.srcObject = nextStream;
         }
@@ -173,12 +182,16 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         screenShareState="idle"
         isScreenShareSupported={false}
         isAudioOutputSupported={isAudioOutputSupported}
+        audioInputs={audioInputs}
+        selectedAudioInputId={selectedAudioInputId}
         audioOutputs={audioOutputs}
         selectedAudioOutputId={selectedAudioOutputId}
+        isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
         onToggleCamera={() => { /* Audio call */ }}
         onStartScreenShare={() => { /* Video only */ }}
         onStopScreenShare={() => { /* Video only */ }}
+        onSelectAudioInput={onSelectAudioInput}
         onSelectAudioOutput={onSelectAudioOutput}
         onLeaveCall={onLeaveCall}
         onEndCall={onEndCall}
