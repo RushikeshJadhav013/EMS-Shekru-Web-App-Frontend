@@ -1,0 +1,134 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import esbuild from 'esbuild';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const FRONTEND_ROOT = path.resolve(__dirname, '..');
+
+const CALLING_SUITES = [
+  {
+    name: 'phase1-2',
+    label: 'Phase 1A + 1B + 2 (16 + 30 + 30 = 76 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase1And2.test.ts',
+  },
+  {
+    name: 'phase3',
+    label: 'Phase 3 (40 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase3.test.ts',
+  },
+  {
+    name: 'phase3a',
+    label: 'Phase 3A (24 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase3A.test.ts',
+  },
+  {
+    name: 'phase4',
+    label: 'Phase 4 (36 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase4.test.ts',
+  },
+  {
+    name: 'phase5',
+    label: 'Phase 5 (40 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase5.test.ts',
+  },
+  {
+    name: 'phase6a',
+    label: 'Phase 6A (36 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase6A.test.ts',
+  },
+];
+
+const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));
+const requestedFilter = suiteFilterArg ? suiteFilterArg.slice('--suite='.length).trim().toLowerCase() : '';
+const suitesToRun = requestedFilter
+  ? CALLING_SUITES.filter(
+      (s) =>
+        s.name.toLowerCase() === requestedFilter ||
+        s.entry.toLowerCase().includes(requestedFilter),
+    )
+  : CALLING_SUITES;
+
+if (suitesToRun.length === 0) {
+  console.error(`No calling test suites matched --suite=${requestedFilter}`);
+  process.exit(1);
+}
+
+const tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'staffly-calling-tests-'));
+let failedSuites = 0;
+
+try {
+  for (const suite of suitesToRun) {
+    const entryPath = path.resolve(FRONTEND_ROOT, suite.entry);
+    if (!fs.existsSync(entryPath)) {
+      console.error(`Missing test suite: ${entryPath}`);
+      failedSuites += 1;
+      continue;
+    }
+
+    const bundleOutPath = path.join(tempOutDir, `${suite.name}.cjs`);
+    console.log(`\n=== Building & Running ${suite.label} ===`);
+
+    await esbuild.build({
+      entryPoints: [entryPath],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      target: ['node18'],
+      outfile: bundleOutPath,
+      alias: {
+        '@': path.resolve(FRONTEND_ROOT, 'src'),
+        'livekit-client': path.resolve(
+          FRONTEND_ROOT,
+          'src/services/calling/__tests__/testMocks.ts',
+        ),
+        'socket.io-client': path.resolve(
+          FRONTEND_ROOT,
+          'src/services/calling/__tests__/testMocks.ts',
+        ),
+      },
+      define: {
+        'import.meta.env': JSON.stringify({
+          MODE: 'test',
+          DEV: false,
+          PROD: false,
+        }),
+      },
+      loader: {
+        '.mp3': 'dataurl',
+        '.png': 'dataurl',
+        '.jpg': 'dataurl',
+        '.jpeg': 'dataurl',
+        '.webp': 'dataurl',
+        '.svg': 'dataurl',
+      },
+      logLevel: 'silent',
+    });
+
+    const runResult = spawnSync(process.execPath, [bundleOutPath], {
+      cwd: FRONTEND_ROOT,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        NODE_NO_WARNINGS: '1',
+      },
+    });
+
+    if (runResult.status !== 0) {
+      console.error(`Suite failed: ${suite.label} (exit code ${runResult.status ?? 'unknown'})`);
+      failedSuites += 1;
+    }
+  }
+} finally {
+  fs.rmSync(tempOutDir, { recursive: true, force: true });
+}
+
+if (failedSuites > 0) {
+  console.error(`\nCalling test run failed (${failedSuites}/${suitesToRun.length} suite(s) failed).`);
+  process.exit(1);
+}
+
+console.log(`\nAll ${suitesToRun.length} calling test suite(s) completed with 0 failures.`);

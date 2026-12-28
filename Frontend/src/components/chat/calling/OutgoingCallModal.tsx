@@ -10,6 +10,8 @@ interface OutgoingCallModalProps {
   localStream: MediaStream | null;
   onEndCall: () => void;
   onRetryJoin?: () => void;
+  isEndingCall?: boolean;
+  isRetrying?: boolean;
 }
 
 export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
@@ -17,6 +19,8 @@ export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
   localStream,
   onEndCall,
   onRetryJoin,
+  isEndingCall = false,
+  isRetrying = false,
 }) => {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -102,22 +106,38 @@ export const OutgoingCallModal: React.FC<OutgoingCallModalProps> = ({
           {call.status === 'error' && call.isAccepted && onRetryJoin && (
             <Button
               type="button"
+              disabled={isEndingCall || isRetrying}
+              aria-busy={isRetrying}
               onClick={onRetryJoin}
-              className="h-12 px-6 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-2 shadow-lg shadow-emerald-600/30"
+              className="h-12 px-6 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold gap-2 shadow-lg shadow-emerald-600/30"
             >
-              <RotateCcw className="h-4 w-4" />
-              Retry Join
+              {isRetrying ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <RotateCcw className="h-4 w-4" />
+              )}
+              {isRetrying ? 'Retrying...' : 'Retry Join'}
             </Button>
           )}
           <Button
             type="button"
+            disabled={isEndingCall || isRetrying}
+            aria-busy={isEndingCall}
             onClick={onEndCall}
-            className="h-12 px-7 rounded-full bg-rose-600 hover:bg-rose-700 text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
+            className="h-12 px-7 rounded-full bg-rose-600 hover:bg-rose-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold gap-2 shadow-lg shadow-rose-600/30"
           >
-            <PhoneOff className="h-5 w-5" />
-            {call.status === 'error' || call.status === 'rejected' || call.status === 'busy' || call.status === 'missed'
-              ? 'Close'
-              : 'Cancel Call'}
+            {isEndingCall ? (
+              <Loader2 className="h-5 w-5 animate-spin" />
+            ) : (
+              <PhoneOff className="h-5 w-5" />
+            )}
+            {isEndingCall
+              ? call.status === 'error' || call.status === 'rejected' || call.status === 'busy' || call.status === 'missed'
+                ? 'Closing...'
+                : 'Cancelling...'
+              : call.status === 'error' || call.status === 'rejected' || call.status === 'busy' || call.status === 'missed'
+                ? 'Close'
+                : 'Cancel Call'}
           </Button>
         </div>
       </div>

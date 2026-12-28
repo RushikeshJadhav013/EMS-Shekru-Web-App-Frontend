@@ -84,6 +84,44 @@ const CALL_HISTORY_TIMEOUT_MS = 15_000;
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || "https://api-testing.staffly.space";
 
+/**
+ * Normalizes a profile photo path or URL against `apiBaseUrl` without double-prefixing
+ * absolute URLs (`http://`, `https://`, `blob:`, `data:image/`, protocol-relative `//`),
+ * double slashes, or `/api` prefixes, and rejects blank/invalid values cleanly.
+ */
+export function resolveSafeProfilePhotoUrl(
+  rawUrl?: string | null,
+  apiBaseUrl: string = API_BASE_URL,
+): string | undefined {
+  if (typeof rawUrl !== "string") return undefined;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.toLowerCase() === "null" ||
+    trimmed.toLowerCase() === "undefined"
+  ) {
+    return undefined;
+  }
+  if (/^(javascript|vbscript):/i.test(trimmed)) {
+    return undefined;
+  }
+  if (/^(https?:|blob:|data:image\/)/i.test(trimmed) || trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(trimmed)) {
+    return undefined;
+  }
+  const normalizedBase = (apiBaseUrl || "").trim().replace(/\/+$/, "");
+  const normalizedPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (
+    normalizedBase.endsWith("/api") &&
+    (normalizedPath === "/api" || normalizedPath.startsWith("/api/"))
+  ) {
+    return normalizedPath;
+  }
+  return normalizedBase ? `${normalizedBase}${normalizedPath}` : normalizedPath;
+}
+
 interface EmployeeData {
   name: string;
   email: string;

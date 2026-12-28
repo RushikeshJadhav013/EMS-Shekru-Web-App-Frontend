@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Phone, PhoneOff, Video, Users, Volume2 } from 'lucide-react';
+import { Loader2, Phone, PhoneOff, Video, Users, Volume2 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -10,12 +10,16 @@ interface IncomingCallModalProps {
   call: CallSession | null;
   onAccept: () => void;
   onReject: () => void;
+  isProcessing?: boolean;
+  processingAction?: 'accept' | 'reject' | null;
 }
 
 export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
   call,
   onAccept,
   onReject,
+  isProcessing = false,
+  processingAction = null,
 }) => {
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
@@ -91,30 +95,44 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
               <Button
                 type="button"
                 size="icon"
+                disabled={isProcessing}
+                aria-busy={isProcessing && processingAction === 'reject'}
                 onClick={onReject}
                 aria-label="Reject call"
-                className="h-14 w-14 rounded-full bg-rose-600 hover:bg-rose-700 text-white shadow-lg shadow-rose-600/30 transition-transform active:scale-95"
+                className="h-14 w-14 rounded-full bg-rose-600 hover:bg-rose-700 disabled:opacity-60 disabled:cursor-not-allowed text-white shadow-lg shadow-rose-600/30 transition-transform active:scale-95"
               >
-                <PhoneOff className="h-6 w-6" />
+                {isProcessing && processingAction === 'reject' ? (
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                ) : (
+                  <PhoneOff className="h-6 w-6" />
+                )}
               </Button>
-              <span className="text-xs font-medium text-slate-300">Decline</span>
+              <span className="text-xs font-medium text-slate-300">
+                {isProcessing && processingAction === 'reject' ? 'Declining...' : 'Decline'}
+              </span>
             </div>
 
             <div className="flex flex-col items-center gap-2">
               <Button
                 type="button"
                 size="icon"
+                disabled={isProcessing}
+                aria-busy={isProcessing && processingAction === 'accept'}
                 onClick={onAccept}
                 aria-label="Accept call"
-                className="h-14 w-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white shadow-lg shadow-emerald-500/30 transition-transform active:scale-95"
+                className="h-14 w-14 rounded-full bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 disabled:cursor-not-allowed text-white shadow-lg shadow-emerald-500/30 transition-transform active:scale-95"
               >
-                {call.callType === 'video' ? (
+                {isProcessing && processingAction === 'accept' ? (
+                  <Loader2 className="h-6 w-6 animate-spin" />
+                ) : call.callType === 'video' ? (
                   <Video className="h-6 w-6" />
                 ) : (
                   <Phone className="h-6 w-6" />
                 )}
               </Button>
-              <span className="text-xs font-medium text-emerald-300">Accept</span>
+              <span className="text-xs font-medium text-emerald-300">
+                {isProcessing && processingAction === 'accept' ? 'Joining...' : 'Accept'}
+              </span>
             </div>
           </div>
         </div>

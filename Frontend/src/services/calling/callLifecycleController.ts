@@ -155,7 +155,7 @@ export class CallLifecycleTimerManager {
 
   /**
    * Schedules a safety timeout while the initial pre-connection handshake is stalled.
-   * Cancelled immediately once Room/Transport connects or session state leaves `'connecting'`.
+   * Cancelled immediately once Room/Transport connects or session state leaves allowed statuses.
    */
   scheduleConnectingTimeout(params: {
     sessionCallId: string;
@@ -163,12 +163,14 @@ export class CallLifecycleTimerManager {
     getCurrentCall: () => CallSession | null;
     onTimeout: (timedOutCall: CallSession) => void;
     timeoutMs?: number;
+    allowedStatuses?: ReadonlyArray<CallSession['status']>;
   }): boolean {
     this.clearTimer('connecting');
+    const allowedStatuses = params.allowedStatuses ?? ['connecting'];
     const current = params.getCurrentCall();
     if (
       !current ||
-      current.status !== 'connecting' ||
+      !allowedStatuses.includes(current.status) ||
       current.isTransportConnected ||
       Boolean(current.connectedAt)
     ) {
@@ -192,7 +194,7 @@ export class CallLifecycleTimerManager {
         (params.backendCallId !== undefined && latest.backendCallId === params.backendCallId);
       if (!matchesSession) return;
       if (
-        latest.status !== 'connecting' ||
+        !allowedStatuses.includes(latest.status) ||
         latest.isTransportConnected ||
         Boolean(latest.connectedAt)
       ) {
@@ -516,4 +518,93 @@ export class BoundedIdCollection<T> {
     this.pruneExpired(this.nowFn());
     return this.entries.size;
   }
+}
+
+/**
+ * Determines which setup timers should be cleared on a LiveKit snapshot update:
+ * - Once both local room and remote peer(s) are connected (`isRoomConnected && hasRemoteParticipants`),
+ *   all pre-connection setup timers (`ringing` & `connecting`) are cleared.
+ * - On outgoing accepted calls still waiting for the remote peer to join LiveKit, keep
+ *   `connecting` armed so the caller cannot hang indefinitely after `call:accepted`.
+ */
+export function shouldClearSetupTimersOnSnapshot(params: {
+  call: CallSession | null | undefined;
+  isRoomConnected: boolean;
+  hasRemoteParticipants: boolean;
+}): { clearRinging: boolean; clearConnecting: boolean } {
+  const { call, isRoomConnected, hasRemoteParticipants } = params;
+  if (!call) {
+    return { clearRinging: false, clearConnecting: false };
+  }
+  const isPeerConnected = isRoomConnected && hasRemoteParticipants;
+  if (isPeerConnected) {
+    return { clearRinging: true, clearConnecting: true };
+  }
+  if (!isRoomConnected) {
+    return { clearRinging: false, clearConnecting: false };
+  }
+  const clearRinging =
+    call.direction === 'incoming' || isAcceptedOrConnectedSession(call);
+  const waitingForAcceptedPeerOnOutgoing =
+    call.direction === 'outgoing' && isAcceptedOrConnectedSession(call);
+  return {
+    clearRinging,
+    clearConnecting: !waitingForAcceptedPeerOnOutgoing,
+  };
+}
+
+/**
+ * Synchronous guard deciding whether an incoming call action (Accept / Decline / Missed)
+ * may begin without racing against an already in-flight Accept or Reject transition.
+ */
+export function canStartIncomingCallAction(params: {
+  incomingCall: CallSession | null | undefined;
+  isAcceptInFlight: boolean;
+  isRejectInFlight: boolean;
+  isLoggingOut: boolean;
+  hasActiveCall?: boolean;
+}): boolean {
+  if (!params.incomingCall) return false;
+  if (params.isLoggingOut) return false;
+  if (params.isAcceptInFlight || params.isRejectInFlight) return false;
+  if (params.hasActiveCall) return false;
+  return true;
+}
+
+/**
+ * Restores a transient-failed incoming call card ONLY if the call has not already
+ * terminated, been handled in another tab, been superseded by an active call, or begun logout.
+ */
+export function shouldRestoreIncomingCallAfterRejectFailure(params: {
+  failedCall: CallSession;
+  currentIncomingCall: CallSession | null | undefined;
+  currentActiveCall: CallSession | null | undefined;
+  isTerminatedCall: boolean;
+  isHandledElsewhere: boolean;
+  isLoggingOut: boolean;
+}): boolean {
+  if (params.isLoggingOut || params.isTerminatedCall || params.isHandledElsewhere) {
+    return false;
+  }
+  if (params.currentActiveCall) {
+    return false;
+  }
+  if (
+    params.currentIncomingCall &&
+    params.currentIncomingCall.callId !== params.failedCall.callId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Only release call/ringtone tab ownership on confirmed non-persisted page departure (`pagehide`
+ * with `!event.persisted`), never speculatively on `beforeunload` (which fires before reload/leave confirmation).
+ */
+export function shouldReleaseCallOwnershipOnLifecycleEvent(
+  eventName: 'pagehide' | 'beforeunload',
+  persisted?: boolean,
+): boolean {
+  return eventName === 'pagehide' && persisted === false;
 }

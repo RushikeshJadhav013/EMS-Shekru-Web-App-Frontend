@@ -27,6 +27,9 @@ export const CallModalHost: React.FC = () => {
     setSelectedAudioOutputId,
     isAudioOutputSupported,
     isEndingCall,
+    isAcceptingCall,
+    isRejectingCall,
+    isRetryingJoin,
     formattedDuration,
     screenShare,
     acceptIncomingCall,
@@ -43,6 +46,8 @@ export const CallModalHost: React.FC = () => {
     const incomingNode = (
       <IncomingCallModal
         call={incomingCall}
+        isProcessing={isAcceptingCall || isRejectingCall}
+        processingAction={isRejectingCall ? 'reject' : isAcceptingCall ? 'accept' : null}
         onAccept={() => {
           void acceptIncomingCall();
         }}
@@ -76,6 +81,8 @@ export const CallModalHost: React.FC = () => {
         call={activeCall}
         localStream={localStream}
         onEndCall={endCall}
+        isEndingCall={isEndingCall}
+        isRetrying={isRetryingJoin}
         onRetryJoin={activeCall.isAccepted ? () => { void retryJoinCall(); } : undefined}
       />
     );

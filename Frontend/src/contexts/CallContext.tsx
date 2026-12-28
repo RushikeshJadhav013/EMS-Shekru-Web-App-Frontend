@@ -33,7 +33,11 @@ import {
   buildRecoveryStopErrorSession,
   buildRestoredRefreshSession,
   canAttemptCallRecovery,
+  canStartIncomingCallAction,
   isAcceptedOrConnectedSession,
+  shouldClearSetupTimersOnSnapshot,
+  shouldReleaseCallOwnershipOnLifecycleEvent,
+  shouldRestoreIncomingCallAfterRejectFailure,
   shouldSaveRefreshRecoveryCandidate,
 } from '@/services/calling/callLifecycleController';
 import {
@@ -113,6 +117,9 @@ interface CallContextValue {
   setSelectedAudioOutputId: (deviceId: string) => void;
   isAudioOutputSupported: boolean;
   isEndingCall: boolean;
+  isAcceptingCall: boolean;
+  isRejectingCall: boolean;
+  isRetryingJoin: boolean;
   formattedDuration: string;
   elapsedSeconds: number;
   screenShare: {
@@ -247,6 +254,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>('');
   const [selectedAudioOutputId, setSelectedAudioOutputId] = useState<string>('');
   const [isEndingCall, setIsEndingCall] = useState<boolean>(false);
+  const [isAcceptingCall, setIsAcceptingCall] = useState<boolean>(false);
+  const [isRejectingCall, setIsRejectingCall] = useState<boolean>(false);
+  const [isRetryingJoin, setIsRetryingJoin] = useState<boolean>(false);
   const [screenShareState, setScreenShareState] = useState<ScreenShareState>('idle');
   const [screenShareInfo, setScreenShareInfo] = useState<string | null>(null);
   const [screenShareError, setScreenShareError] = useState<string | null>(null);
@@ -269,6 +279,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const selectedAudioOutputIdRef = useRef<string>(selectedAudioOutputId);
   const startCallInFlightRef = useRef(false);
   const acceptInFlightRef = useRef(false);
+  const rejectInFlightRef = useRef(false);
+  const rejectInFlightCallIdRef = useRef<number | null>(null);
   const acceptedCallIdsRef = useRef<Set<number>>(new Set());
   const lastJoinSessionRef = useRef<{
     callId: number;
@@ -1276,16 +1288,26 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
 
-      if (next.isRoomConnected) {
-        const cleared = timerManagerRef.current?.clearSetupTimers();
-        if (cleared?.clearedRinging || cleared?.clearedConnecting) {
+      const timerDisposition = shouldClearSetupTimersOnSnapshot({
+        call: currentCall,
+        isRoomConnected: next.isRoomConnected,
+        hasRemoteParticipants: next.hasRemoteParticipants,
+      });
+      if (timerDisposition.clearRinging || timerDisposition.clearConnecting) {
+        const clearedRinging = timerDisposition.clearRinging
+          ? timerManagerRef.current?.clearTimer('ringing') ?? false
+          : false;
+        const clearedConnecting = timerDisposition.clearConnecting
+          ? timerManagerRef.current?.clearTimer('connecting') ?? false
+          : false;
+        if (clearedRinging || clearedConnecting) {
           logCallDiagnostic({
             callId: currentCall.backendCallId ?? currentCall.callId,
             side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
             event: 'Setup timers cleared on LiveKit room connection',
             detail: {
-              clearedRinging: cleared.clearedRinging,
-              clearedConnecting: cleared.clearedConnecting,
+              clearedRinging,
+              clearedConnecting,
             },
           });
         }
@@ -2139,9 +2161,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
     const handlePageHide = (event: PageTransitionEvent) => {
-      // Passive on BFCache / tab switch: NEVER release active ownership or end call on hide/BFCache.
-      // Release local ringtone/document lock only on real unload so refresh doesn't leak a lock.
-      if (!event.persisted) {
+      // Passive on BFCache / tab switch / cancelled navigation: ONLY release active ownership or
+      // ringtone on confirmed non-persisted page unload (`event.persisted === false`), never on beforeunload.
+      if (shouldReleaseCallOwnershipOnLifecycleEvent('pagehide', event.persisted)) {
         const currentIncoming = incomingCallRef.current;
         if (currentIncoming) {
           callRingtoneService.stop(currentIncoming.callId);
@@ -2154,20 +2176,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           });
           activeOwnershipGenerationRef.current = undefined;
         }
-      }
-    };
-    const handleBeforeUnload = () => {
-      const currentIncoming = incomingCallRef.current;
-      if (currentIncoming) {
-        callRingtoneService.stop(currentIncoming.callId);
-        callTabLock.releaseRingtoneOwnership(currentIncoming.callId, 'tab_closed');
-      }
-      if (activeOwnershipGenerationRef.current !== undefined) {
-        void callTabLock.releaseOwnership({
-          generation: activeOwnershipGenerationRef.current,
-          reason: 'beforeunload',
-        });
-        activeOwnershipGenerationRef.current = undefined;
       }
     };
     const handleVisibilityChange = () => {
@@ -2183,7 +2191,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('online', handleOnline);
     window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('beforeunload', handleBeforeUnload);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const scheduleAutoCloseForCall = (callIdNum: number) => {
@@ -2521,11 +2528,54 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             clearedRingingTimer: Boolean(cleared),
           },
         });
+        const updated = applyCallAcceptedEvent(current, payload);
+        activeCallRef.current = updated;
         setActiveCall((prev) => {
           const next = applyCallAcceptedEvent(prev, payload);
           activeCallRef.current = next;
           return next;
         });
+        if (
+          updated &&
+          updated.status === 'connecting' &&
+          !updated.isTransportConnected &&
+          !updated.connectedAt
+        ) {
+          timerManagerRef.current?.scheduleConnectingTimeout({
+            sessionCallId: updated.callId,
+            backendCallId: updated.backendCallId,
+            allowedStatuses: ['connecting'],
+            getCurrentCall: () => activeCallRef.current,
+            onTimeout: (stalledCall) => {
+              logCallDiagnostic({
+                callId: stalledCall.backendCallId ?? stalledCall.callId,
+                side: 'caller',
+                event: 'Post-acceptance connecting handshake timeout fired',
+                prevState: stalledCall.status,
+                nextState: 'error',
+                detail: { terminationSource: 'timer:connecting_handshake_post_accept' },
+              });
+              attemptAbortControllerRef.current?.abort();
+              void livekitService.disconnect();
+              callTabLock.updateOwnershipCall({
+                backendCallId: stalledCall.backendCallId,
+                state: 'error',
+                generation: activeOwnershipGenerationRef.current,
+              });
+              const errored: CallSession = {
+                ...stalledCall,
+                status: 'error',
+                isAccepted: true,
+                errorMessage: 'Media connection timed out after call acceptance. Please retry or close.',
+                statusMessage: 'Media connection timed out after call acceptance. Please retry or close.',
+                isRoomConnected: false,
+                isTransportConnected: false,
+              };
+              activeCallRef.current = errored;
+              setActiveCall(errored);
+            },
+          });
+        }
         return;
       }
 
@@ -2679,7 +2729,6 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
       unsubCrossTab();
       unsubReconnect();
       unsubEvents();
@@ -2899,6 +2948,67 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return next;
         });
 
+        const armCallerConnectingTimeout = (
+          statuses: ReadonlyArray<CallSession['status']>,
+          diagnosticEvent: string,
+        ) => {
+          timerManagerRef.current?.scheduleConnectingTimeout({
+            sessionCallId: String(tokenResp.call_id),
+            backendCallId: tokenResp.call_id,
+            allowedStatuses: statuses,
+            getCurrentCall: () => activeCallRef.current,
+            onTimeout: (stalledCall) => {
+              logCallDiagnostic({
+                callId: tokenResp.call_id,
+                side: 'caller',
+                event: diagnosticEvent,
+                prevState: stalledCall.status,
+                nextState: 'error',
+                detail: { terminationSource: 'timer:connecting_handshake' },
+              });
+              attemptAbortControllerRef.current?.abort();
+              void livekitService.disconnect();
+              const errored: CallSession = {
+                ...stalledCall,
+                status: 'error',
+                isAccepted: Boolean(stalledCall.isAccepted),
+                errorMessage: stalledCall.isAccepted
+                  ? 'Media connection timed out after call acceptance. Please retry or close.'
+                  : 'Media connection timed out. Please try again.',
+                statusMessage: stalledCall.isAccepted
+                  ? 'Media connection timed out after call acceptance. Please retry or close.'
+                  : 'Media connection timed out. Please try again.',
+                isRoomConnected: false,
+                isTransportConnected: false,
+              };
+              activeCallRef.current = errored;
+              setActiveCall(errored);
+              if (stalledCall.isAccepted) {
+                callTabLock.updateOwnershipCall({
+                  backendCallId: tokenResp.call_id,
+                  state: 'error',
+                  generation: acquiredLockGen,
+                });
+              } else {
+                callApiService.endCall(tokenResp.call_id).catch(() => { });
+                void callTabLock.releaseOwnership({
+                  backendCallId: tokenResp.call_id,
+                  generation: acquiredLockGen,
+                  reason: 'connecting_handshake_timeout',
+                });
+                if (activeOwnershipGenerationRef.current === acquiredLockGen) {
+                  activeOwnershipGenerationRef.current = undefined;
+                }
+              }
+            },
+          });
+        };
+
+        armCallerConnectingTimeout(
+          ['requesting_media', 'connecting'],
+          'Caller LiveKit pre-connection handshake timeout fired',
+        );
+
         const connectResult = await livekitService.connect(tokenResp.livekit_url, tokenResp.token, {
           callId: tokenResp.call_id,
           callType,
@@ -2977,7 +3087,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return next;
         });
 
-        if (!isPeerConnected && activeCallRef.current?.status === 'ringing' && !isAcceptedOrConnectedSession(activeCallRef.current)) {
+        if (!isPeerConnected && activeCallRef.current?.status === 'connecting' && isAcceptedOrConnectedSession(activeCallRef.current)) {
+          timerManagerRef.current?.clearTimer('ringing');
+          armCallerConnectingTimeout(
+            ['connecting'],
+            'Caller post-acceptance connecting timeout fired',
+          );
+        } else if (!isPeerConnected && activeCallRef.current?.status === 'ringing' && !isAcceptedOrConnectedSession(activeCallRef.current)) {
+          timerManagerRef.current?.clearTimer('connecting');
           const scheduled = timerManagerRef.current?.scheduleRingingTimeout({
             sessionCallId: String(tokenResp.call_id),
             backendCallId: tokenResp.call_id,
@@ -3272,7 +3389,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const acceptIncomingCall = useCallback(async () => {
     const incoming = incomingCallRef.current;
-    if (!incoming || !user || acceptInFlightRef.current || isLoggingOutRef.current) return;
+    if (
+      !user ||
+      !canStartIncomingCallAction({
+        incomingCall: incoming,
+        isAcceptInFlight: acceptInFlightRef.current,
+        isRejectInFlight: rejectInFlightRef.current,
+        isLoggingOut: isLoggingOutRef.current,
+      }) ||
+      !incoming
+    ) {
+      return;
+    }
 
     const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
     if (!Number.isFinite(callIdNum) || callIdNum <= 0) {
@@ -3299,6 +3427,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     acceptInFlightRef.current = true;
+    setIsAcceptingCall(true);
     let acquiredLockGen: number | undefined;
     try {
       const lockResult = await callTabLock.acquireOwnership({
@@ -3322,6 +3451,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : SAFE_ERROR_MESSAGES.CALL_ACTIVE_IN_OTHER_TAB,
           variant: sameCallAnswered ? 'default' : 'destructive',
         });
+        acceptInFlightRef.current = false;
+        setIsAcceptingCall(false);
         return;
       }
 
@@ -3329,6 +3460,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeOwnershipGenerationRef.current = acquiredLockGen;
     } catch {
       acceptInFlightRef.current = false;
+      setIsAcceptingCall(false);
       return;
     }
 
@@ -3444,6 +3576,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         attemptAbortControllerRef.current = null;
       }
       acceptInFlightRef.current = false;
+      setIsAcceptingCall(false);
     }
   }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, showDedupedToast, toast, user]);
 
@@ -3458,6 +3591,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       Boolean(currentCall.isAccepted) || acceptedCallIdsRef.current.has(callIdNum);
 
     acceptInFlightRef.current = true;
+    setIsRetryingJoin(true);
     let lockGen = activeOwnershipGenerationRef.current;
     try {
       const lockResult = await callTabLock.acquireOwnership({
@@ -3474,12 +3608,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           variant: 'destructive',
         });
         acceptInFlightRef.current = false;
+        setIsRetryingJoin(false);
         return;
       }
       lockGen = lockResult.ownership.generation;
       activeOwnershipGenerationRef.current = lockGen;
     } catch {
       acceptInFlightRef.current = false;
+      setIsRetryingJoin(false);
       return;
     }
 
@@ -3576,17 +3712,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         attemptAbortControllerRef.current = null;
       }
       acceptInFlightRef.current = false;
+      setIsRetryingJoin(false);
     }
   }, [joinAndConnectLiveKit, refreshCallHistory, resetCallResources, showDedupedToast, user]);
 
   const rejectIncomingCall = useCallback(async () => {
     const incoming = incomingCallRef.current;
-    if (!incoming || !user) return;
+    if (
+      !user ||
+      !canStartIncomingCallAction({
+        incomingCall: incoming,
+        isAcceptInFlight: acceptInFlightRef.current,
+        isRejectInFlight: rejectInFlightRef.current,
+        isLoggingOut: isLoggingOutRef.current,
+      }) ||
+      !incoming
+    ) {
+      return;
+    }
 
     const callIdNum = incoming.backendCallId ?? Number(incoming.callId);
     callRingtoneService.stop(incoming.callId, true);
     callTabLock.releaseRingtoneOwnership(incoming.callId, 'terminal');
-    setIncomingCall(null);
 
     if (
       Number.isFinite(callIdNum) &&
@@ -3595,29 +3742,73 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         callTabLock.hasRemoteOwnerForCall(callIdNum))
     ) {
       // Do not send duplicate/conflicting Reject when another tab already accepted
+      setIncomingCall((prev) => (prev?.callId === incoming.callId ? null : prev));
       return;
     }
 
-    if (Number.isFinite(callIdNum) && callIdNum > 0) {
-      terminatedCallIdsRef.current.add(callIdNum);
-      callTabLock.postCrossTabMessage('CALL_REJECTED', {
-        callId: incoming.callId,
-        backendCallId: callIdNum,
-        reason: 'manual_reject',
-      });
-      try {
+    rejectInFlightRef.current = true;
+    rejectInFlightCallIdRef.current =
+      Number.isFinite(callIdNum) && callIdNum > 0 ? callIdNum : null;
+    setIsRejectingCall(true);
+
+    try {
+      if (Number.isFinite(callIdNum) && callIdNum > 0) {
         await callApiService.rejectCall(callIdNum);
-      } catch (err: unknown) {
-        console.error('Failed to reject call via API:', err);
+        terminatedCallIdsRef.current.add(callIdNum);
+        callTabLock.postCrossTabMessage('CALL_REJECTED', {
+          callId: incoming.callId,
+          backendCallId: callIdNum,
+          reason: 'manual_reject',
+        });
+        setIncomingCall((prev) => (prev?.callId === incoming.callId ? null : prev));
+        await refreshCallHistory().catch(() => { });
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          callId: incoming.callId,
+          backendCallId: callIdNum,
+          reason: 'reject',
+        });
+      } else {
+        setIncomingCall((prev) => (prev?.callId === incoming.callId ? null : prev));
       }
-      await refreshCallHistory().catch(() => { });
-      callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
-        callId: incoming.callId,
-        backendCallId: callIdNum,
-        reason: 'reject',
-      });
+    } catch (err: unknown) {
+      const isTerminated = Number.isFinite(callIdNum) && callIdNum > 0
+        ? isTerminatedCallError(err) || terminatedCallIdsRef.current.has(callIdNum)
+        : isTerminatedCallError(err);
+      const isElsewhere =
+        Number.isFinite(callIdNum) &&
+        callIdNum > 0 &&
+        (handledElsewhereCallIdsRef.current.has(callIdNum) ||
+          callTabLock.hasRemoteOwnerForCall(callIdNum));
+
+      if (isTerminated && Number.isFinite(callIdNum) && callIdNum > 0) {
+        terminatedCallIdsRef.current.add(callIdNum);
+      }
+
+      if (
+        shouldRestoreIncomingCallAfterRejectFailure({
+          failedCall: incoming,
+          currentIncomingCall: incomingCallRef.current,
+          currentActiveCall: activeCallRef.current,
+          isTerminatedCall: isTerminated,
+          isHandledElsewhere: isElsewhere,
+          isLoggingOut: isLoggingOutRef.current,
+        })
+      ) {
+        setIncomingCall(incoming);
+        showDedupedToast(`reject-failed-${incoming.callId}`, {
+          title: 'Decline Failed',
+          description: mapCallErrorMessage(err, 'reject'),
+          variant: 'destructive',
+        });
+      } else {
+        setIncomingCall((prev) => (prev?.callId === incoming.callId ? null : prev));
+      }
+    } finally {
+      rejectInFlightRef.current = false;
+      rejectInFlightCallIdRef.current = null;
+      setIsRejectingCall(false);
     }
-  }, [refreshCallHistory, user]);
+  }, [refreshCallHistory, showDedupedToast, user]);
 
   const leaveCall = useCallback(async () => {
     const currentCall = activeCallRef.current;
@@ -3891,6 +4082,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (callId: number) => {
       if (!Number.isFinite(callId) || callId <= 0) return;
       if (
+        (rejectInFlightRef.current && rejectInFlightCallIdRef.current === callId) ||
+        terminatedCallIdsRef.current.has(callId) ||
+        acceptedCallIdsRef.current.has(callId) ||
         handledElsewhereCallIdsRef.current.has(callId) ||
         callTabLock.hasRemoteOwnerForCall(callId)
       ) {
@@ -4110,6 +4304,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSelectedAudioOutputId: handleSelectAudioOutputId,
       isAudioOutputSupported,
       isEndingCall,
+      isAcceptingCall,
+      isRejectingCall,
+      isRetryingJoin,
       formattedDuration,
       elapsedSeconds,
       screenShare: screenShareContextValue,
@@ -4144,6 +4341,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       incomingCall,
       isAudioOutputSupported,
       isEndingCall,
+      isAcceptingCall,
+      isRejectingCall,
+      isRetryingJoin,
       isLoadingHistory,
       leaveCall,
       markCallMissed,

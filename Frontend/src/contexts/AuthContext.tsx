@@ -3,7 +3,11 @@ import { User, UserRole } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import { useNavigate } from 'react-router-dom';
 import { isTokenValid, getUserFromToken } from '@/utils/jwt';
-import { apiService, API_BASE_URL, notifyStafflyScopeChanged } from '@/lib/api';
+import {
+  apiService,
+  notifyStafflyScopeChanged,
+  resolveSafeProfilePhotoUrl,
+} from '@/lib/api';
 import { runBoundedPreLogoutCallCleanup } from '@/services/calling/callLogoutCoordinator';
 
 interface LoginResponse {
@@ -264,7 +268,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         department: userData.department || '',
         designation: userData.designation || '',
         joiningDate: userData.joining_date || new Date().toISOString(),
-        profilePhoto: userData.profile_photo ? `${API_BASE_URL}/${userData.profile_photo}` : undefined,
+        profilePhoto: resolveSafeProfilePhotoUrl(userData.profile_photo),
         branch_id: anyAuthData.branch_id || anyAuthData.branchId,
         company_id: anyAuthData.company_id || anyAuthData.companyId,
         ...(anyAuthData.employee_id || anyAuthData.employeeId

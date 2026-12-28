@@ -267,6 +267,29 @@ class LiveKitRoomService {
     }
   }
 
+  /**
+   * Races an async media/LiveKit operation against the attempt abort signal and
+   * tears down any late-acquired local tracks or room if the attempt was already cancelled.
+   */
+  private async raceWithAbort<T>(
+    promise: Promise<T>,
+    abortPromise: Promise<never>,
+    room: Room,
+    isCurrentAttempt: () => boolean,
+  ): Promise<T> {
+    promise.then(
+      () => {
+        if (!isCurrentAttempt()) {
+          void this.teardownObsoleteRoom(room);
+        }
+      },
+      () => {
+        // Late rejection after cancellation is intentionally ignored
+      },
+    );
+    return Promise.race([promise, abortPromise]);
+  }
+
   getDesiredMicEnabled(): boolean {
     if (this.micDesiredIntent !== null) return this.micDesiredIntent;
     if (this.micInFlightIntent !== null) return this.micInFlightIntent;
@@ -422,7 +445,12 @@ class LiveKitRoomService {
       // Enable microphone unless explicitly preserved muted (e.g. during recovery of a muted call)
       if (options.initialMicEnabled !== false) {
         try {
-          await room.localParticipant.setMicrophoneEnabled(true);
+          await this.raceWithAbort(
+            room.localParticipant.setMicrophoneEnabled(true),
+            abortDuringConnectPromise,
+            room,
+            isCurrentAttempt,
+          );
           if (!isCurrentAttempt()) {
             await this.teardownObsoleteRoom(room);
             throw new StaleCallSessionError();
@@ -459,9 +487,14 @@ class LiveKitRoomService {
       // instead of terminating the connected call.
       if (options.callType === 'video' && options.initialCameraEnabled !== false) {
         try {
-          await room.localParticipant.setCameraEnabled(
-            true,
-            this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
+          await this.raceWithAbort(
+            room.localParticipant.setCameraEnabled(
+              true,
+              this.currentVideoDeviceId ? { deviceId: this.currentVideoDeviceId } : undefined,
+            ),
+            abortDuringConnectPromise,
+            room,
+            isCurrentAttempt,
           );
           if (!isCurrentAttempt()) {
             await this.teardownObsoleteRoom(room);

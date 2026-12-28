@@ -8,7 +8,8 @@
     "build": "vite build --mode production",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:calling": "node scripts/run-calling-tests.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",
