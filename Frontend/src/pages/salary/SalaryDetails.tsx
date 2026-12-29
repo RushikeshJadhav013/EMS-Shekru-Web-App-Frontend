@@ -8,6 +8,7 @@ import { apiService } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
 import { SalarySlipPdfPreviewModal } from '@/components/salary/SalarySlipPdfPreviewModal';
 import type { SalarySlipPreviewTarget } from '@/utils/salarySlipPreview';
+import { parseSalaryPeriodQueryParams } from '@/utils/salaryNotifications';
 import {
     extractCalendarYMD,
     formatCalendarYMD,
@@ -186,8 +187,25 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const canEdit = userRole === 'admin' || (userRole === 'hr' && !isSelf);
 
     const [showSensitive, setShowSensitive] = useState(false);
-    const [selectedYear, setSelectedYear] = useState(() => getISTYearMonthDay().year);
-    const [selectedMonth, setSelectedMonth] = useState<string>("all");
+    const [selectedYear, setSelectedYear] = useState(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        return parsed.year ?? getISTYearMonthDay().year;
+    });
+    const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        return parsed.month !== undefined ? String(parsed.month) : "all";
+    });
+
+    // Synchronize Salary Archive year/month filters when navigating via notification query params
+    useEffect(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        if (parsed.year !== undefined) {
+            setSelectedYear(parsed.year);
+        }
+        if (parsed.month !== undefined) {
+            setSelectedMonth(String(parsed.month));
+        }
+    }, [location.search]);
     const [isAnnexureSending, setIsAnnexureSending] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
 

@@ -4406,6 +4406,14 @@ class ApiService {
     return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
+  async getSalaryUnreadCount(
+    slug?: string,
+    signal?: AbortSignal,
+  ): Promise<{ unread_count: number }> {
+    const endpoint = "/salary/notifications/unread/count";
+    return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
+  }
+
   async getProjectNotifications(slug?: string, signal?: AbortSignal) {
     const endpoint = "/projects/notifications";
     return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
@@ -4431,7 +4439,7 @@ class ApiService {
     return this.request(slug ? `/${slug}${endpoint}` : endpoint, { signal });
   }
 
-  async markNotificationAsRead(type: string, notificationId: number) {
+  async markNotificationAsRead(type: string, notificationId: number | string) {
     let module = type;
     // Map internal types to backend module path prefixes (must match GET endpoints exactly)
     if (type === 'meeting') module = 'meetings';
@@ -4446,7 +4454,8 @@ class ApiService {
     if (type === 'hiring') module = 'hiring';
     if (type === 'expenses' || type === 'expense') module = 'expenses';
 
-    return this.request(`/${module}/notifications/${notificationId}/read`, {
+    const encodedId = encodeURIComponent(String(notificationId));
+    return this.request(`/${module}/notifications/${encodedId}/read`, {
       method: "PUT",
       body: JSON.stringify({ notification_id: notificationId }),
     });

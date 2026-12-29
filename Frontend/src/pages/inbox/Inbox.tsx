@@ -264,7 +264,7 @@ export default function Inbox() {
                     </div>
                   </div>
 
-                  {(selectedNotification.actionUrl || selectedNotification.type === 'attendance' || selectedNotification.type === 'wfh' || selectedNotification.type === 'chat' || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
+                  {(selectedNotification.actionUrl || selectedNotification.type === 'salary' || selectedNotification.type === 'attendance' || selectedNotification.type === 'wfh' || selectedNotification.type === 'chat' || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
                     <div className="flex justify-end pt-4">
                       <Button
                         onClick={() => handleAction(selectedNotification)}
@@ -274,9 +274,10 @@ export default function Inbox() {
                           selectedNotification.type === 'leave' ? 'View Leave' :
                             selectedNotification.type === 'wfh' ? 'View WFH' :
                               selectedNotification.type === 'attendance' ? 'View Attendance' :
-                                selectedNotification.type === 'chat' ? 'Open Chat' :
-                                  selectedNotification.type === 'meeting' ? 'View Meeting' :
-                                    'View Details'}
+                                selectedNotification.type === 'salary' ? 'View Salary' :
+                                  selectedNotification.type === 'chat' ? 'Open Chat' :
+                                    selectedNotification.type === 'meeting' ? 'View Meeting' :
+                                      'View Details'}
                         <ChevronRight className="h-4 w-4" />
                       </Button>
                     </div>

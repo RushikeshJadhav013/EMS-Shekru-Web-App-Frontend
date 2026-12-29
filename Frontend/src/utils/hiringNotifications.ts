@@ -1,5 +1,7 @@
 import { formatBackendDateIST } from './timezone';
 
+import { normalizeSalaryBackendId } from './salaryNotifications';
+
 export type CanonicalHiringPermissionRole =
   | 'admin'
   | 'hr'
@@ -240,6 +242,11 @@ export function canMarkNotificationAsReadForUser(
     notification.backendId !== undefined && notification.backendId !== null;
 
   if (!isHiringNotificationLike(notification)) {
+    const isSalaryType =
+      String(notification.type ?? '').trim().toLowerCase() === 'salary';
+    if (isSalaryType && (hasExplicitBackendPrefix || hasBackendIdField)) {
+      return normalizeSalaryBackendId(notification.backendId) !== null;
+    }
     if (hasExplicitBackendPrefix || hasBackendIdField) {
       return isValidPositiveNotificationId(notification.backendId);
     }

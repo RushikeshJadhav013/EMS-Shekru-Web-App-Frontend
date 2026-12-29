@@ -21,6 +21,16 @@ import {
   isHiringNotificationLike,
   isValidPositiveNotificationId,
 } from '@/utils/hiringNotifications';
+import {
+  type RawSalaryNotificationPayload,
+  isAuthorizedSalaryNotificationRecipient,
+  normalizeSalaryBackendId,
+  normalizeSalaryPeriodMetadata,
+  parseNotificationReadFlag,
+  parseValidSalaryUnreadCount,
+  reconcileSalaryUnreadCount,
+  sanitizeSalaryDesktopNotificationBody,
+} from '@/utils/salaryNotifications';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
 import { toast } from '@/hooks/use-toast';
@@ -55,8 +65,13 @@ export interface Notification {
     msgId?: string;
     senderId?: string;
     expenseId?: string;
+    salaryId?: string;
+    salarySlipId?: string;
+    salaryMonth?: number;
+    salaryYear?: number;
+    employeeId?: string;
   };
-  backendId?: number;
+  backendId?: number | string;
   passDetails?: {
     from?: string;
     to?: string;
@@ -147,15 +162,7 @@ type BackendMeetingNotification = {
   created_at: string;
 };
 
-type BackendSalaryNotification = {
-  notification_id: number;
-  user_id: number;
-  notification_type: string;
-  title: string;
-  message: string;
-  is_read: boolean;
-  created_at: string;
-};
+type BackendSalaryNotification = RawSalaryNotificationPayload;
 
 type BackendProjectNotification = {
   notification_id: number;
@@ -515,6 +522,7 @@ interface EndpointPollHealth {
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [salaryExtraUnreadCount, setSalaryExtraUnreadCount] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scopeRevision, setScopeRevision] = useState(0);
@@ -794,19 +802,45 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }, []);
 
         const mapBackendSalaryNotification = useCallback((notification: BackendSalaryNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+          if (!notification || typeof notification !== 'object') return null;
+
+          const backendId = normalizeSalaryBackendId(notification.notification_id ?? notification.id);
+          if (backendId === null) return null;
+
+          if (!isAuthorizedSalaryNotificationRecipient(notification, currentUserId)) {
+            return null;
+          }
+
+          const explicitRecipientRaw =
+            notification.recipient_id ?? notification.target_user_id ?? notification.receiver_id;
+          const explicitRecipientId =
+            explicitRecipientRaw !== undefined && explicitRecipientRaw !== null
+              ? String(explicitRecipientRaw).trim()
+              : '';
+          const payloadUserId =
+            notification.user_id !== undefined && notification.user_id !== null
+              ? String(notification.user_id).trim()
+              : '';
+
+          const periodMeta = normalizeSalaryPeriodMetadata(notification);
+          const currentSlug = getActiveCompanySlug() || undefined;
+          const { url: actionUrl } = getNotificationNavigationTarget(
+            { type: 'salary', metadata: periodMeta },
+            userRole,
+            currentSlug,
+          );
 
           return {
-            id: `backend-salary-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
+            id: `backend-salary-${backendId}`,
+            backendId,
+            userId: explicitRecipientId || payloadUserId || (currentUserId || ''),
+            title: sanitizeNotificationText(notification.title, 'Salary Update'),
+            message: sanitizeNotificationText(notification.message, ''),
             type: 'salary',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: '/salary',
+            read: parseNotificationReadFlag(notification.is_read ?? notification.read),
+            createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, notification.timestamp),
+            actionUrl,
+            ...(Object.keys(periodMeta).length > 0 ? { metadata: periodMeta } : {}),
           };
         }, []);
 
@@ -1098,6 +1132,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
               const pollSignal = abortControllerRef.current?.signal;
               let hiringDeniedByBackend = false;
+              let salaryDeniedByBackend = false;
               const runEndpointFetch = async (
                 endpointKey: string,
                 fetcher: () => Promise<unknown>,
@@ -1112,6 +1147,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                   if (endpointKey === 'hiring' && existing.blockedStatus === 403) {
                     hiringDeniedByBackend = true;
                     return [];
+                  }
+                  if ((endpointKey === 'salary' || endpointKey === 'salary-unread-count') && existing.blockedStatus === 403) {
+                    if (endpointKey === 'salary') {
+                      salaryDeniedByBackend = true;
+                    }
+                    return endpointKey === 'salary' ? [] : null;
                   }
                   if (!isManualRefresh || existing.blockedStatus === 404) {
                     return [];
@@ -1137,6 +1178,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                   if (status === 403 || status === 404) {
                     if (endpointKey === 'hiring' && status === 403) {
                       hiringDeniedByBackend = true;
+                    }
+                    if (endpointKey === 'salary' && status === 403) {
+                      salaryDeniedByBackend = true;
                     }
                     endpointPollHealthRef.current.set(stateKey, {
                       blockedStatus: status,
@@ -1166,6 +1210,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                 { key: 'wfh', isCore: true, run: () => runEndpointFetch('wfh', () => apiService.getWFHNotifications(undefined, pollSignal)) },
                 { key: 'meetings', isCore: true, run: () => runEndpointFetch('meetings', () => apiService.getMeetingNotifications(undefined, pollSignal)) },
                 { key: 'salary', isCore: true, run: () => runEndpointFetch('salary', () => apiService.getSalaryNotifications(undefined, pollSignal)) },
+                { key: 'salary-unread-count', run: () => runEndpointFetch('salary-unread-count', () => apiService.getSalaryUnreadCount(undefined, pollSignal)) },
                 { key: 'projects', isCore: true, run: () => runEndpointFetch('projects', () => apiService.getProjectNotifications(undefined, pollSignal)) },
                 { key: 'chats', isCore: true, run: () => runEndpointFetch('chats', () => apiService.getChatNotifications(undefined, pollSignal)) },
                 { key: 'attendance', isCore: true, run: () => runEndpointFetch('attendance', () => apiService.getAttendanceNotifications(undefined, pollSignal)) },
@@ -1216,7 +1261,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               if (getResult('shift')?.status === 'fulfilled') allFetchedShifts.push(...unwrap<BackendShiftNotification>(getResult('shift')));
               if (getResult('wfh')?.status === 'fulfilled') allFetchedWFH.push(...unwrap<BackendWFHNotification>(getResult('wfh')));
               if (getResult('meetings')?.status === 'fulfilled') allFetchedMeetings.push(...unwrap<BackendMeetingNotification>(getResult('meetings')));
-              if (getResult('salary')?.status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(getResult('salary')));
+              if (getResult('salary')?.status === 'fulfilled' && !salaryDeniedByBackend) {
+                allFetchedSalary.push(...unwrap<BackendSalaryNotification>(getResult('salary')));
+              }
+              const salaryUnreadResult = getResult('salary-unread-count');
+              const backendSalaryUnreadCount = salaryDeniedByBackend
+                ? 0
+                : salaryUnreadResult?.status === 'fulfilled'
+                  ? parseValidSalaryUnreadCount(salaryUnreadResult.value)
+                  : null;
               if (getResult('projects')?.status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(getResult('projects')));
               if (getResult('chats')?.status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(getResult('chats')));
               const attendanceResult = getResult('attendance');
@@ -1522,12 +1575,28 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
               const dismissedIds = new Set<string>(JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[]);
 
               const filteredBackendNotifications = backendNotifications.filter((n) => {
+                if (salaryDeniedByBackend && n.type === 'salary') return false;
                 if (dismissedIds.has(n.id)) return false;
                 if (n.backendId && (dismissedIds.has(`${n.type}:${n.backendId}`) || dismissedIds.has(String(n.backendId)))) {
                   return false;
                 }
                 return true;
               });
+
+              const listSalaryUnreadCount = filteredBackendNotifications.filter((n) => {
+                if (n.type !== 'salary') return false;
+                if (n.read) return false;
+                if (inFlightReadIdsRef.current.has(n.id)) return false;
+                const confirmedSeq = confirmedReadMutationSeqRef.current.get(n.id);
+                if (confirmedSeq !== undefined && confirmedSeq > fetchStartMutationSeq) {
+                  return false;
+                }
+                return true;
+              }).length;
+              const reconciledSalaryUnread = salaryDeniedByBackend
+                ? 0
+                : reconcileSalaryUnreadCount(listSalaryUnreadCount, backendSalaryUnreadCount);
+              setSalaryExtraUnreadCount(Math.max(0, reconciledSalaryUnread - listSalaryUnreadCount));
 
               setNotifications((prev) => {
                 const coveredExpenseIds = new Set(
@@ -1536,7 +1605,9 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                     .map(n => String(n.metadata!.expenseId))
                 );
                 const accessiblePrev = prev.filter(
-                  (n) => !isHiringNotificationLike(n) || stillHiringAuthorized,
+                  (n) =>
+                    (!isHiringNotificationLike(n) || stillHiringAuthorized) &&
+                    (!salaryDeniedByBackend || n.type !== 'salary'),
                 );
                 const localOnly = accessiblePrev.filter((n) => {
                   if (n.backendId || isClientPersistedNotificationId(n.id)) return false;
@@ -1607,8 +1678,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
                     const tag = n.type === 'chat' && n.metadata?.msgId
                       ? `staffly-chat-msg-${n.metadata.msgId}`
                       : `staffly-${n.id}`;
+                    const desktopBody = n.type === 'salary'
+                      ? sanitizeSalaryDesktopNotificationBody(n.title, n.message)
+                      : n.message;
                     sendDesktopNotification(n.title, {
-                      body: n.message,
+                      body: desktopBody,
                       tag,
                       url: target.url,
                       state: target.state,
@@ -1682,6 +1756,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         confirmedReadMutationSeqRef.current.clear();
         endpointPollHealthRef.current.clear();
         endpointHealthScopeRef.current = '';
+        setSalaryExtraUnreadCount(0);
         setNotifications([]);
         apiService.clearEmployeeLookupCache();
         return;
@@ -1715,6 +1790,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           seenNotificationIdsRef.current = new Set();
           inFlightReadIdsRef.current.clear();
           confirmedReadMutationSeqRef.current.clear();
+          setSalaryExtraUnreadCount(0);
           setNotifications([]);
         } else {
           // Same user/tenant but role changed: purge inaccessible Hiring notifications immediately
@@ -1847,8 +1923,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             // Play sound & desktop notification for programmatic additions
             playNotificationChime();
             const target = getNotificationNavigationTarget(newNotification, user.role);
+            const desktopBody = newNotification.type === 'salary'
+              ? sanitizeSalaryDesktopNotificationBody(notification.title, notification.message)
+              : notification.message;
             sendDesktopNotification(notification.title, {
-              body: notification.message,
+              body: desktopBody,
               tag: `staffly-${newNotification.id}`,
               url: target.url,
               state: target.state,
@@ -1930,7 +2009,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }, [user]);
 
         const markAllAsRead = useCallback(async () => {
-          const toMark: { clientId: string; type: string; id: number }[] = [];
+          const toMark: { clientId: string; type: string; id: number | string }[] = [];
           const clientOnlyIds: string[] = [];
           const wfhRequestIdsToPersist: string[] = [];
           const expenseNotifIdsToPersist: string[] = [];
@@ -2082,6 +2161,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }, [user]);
 
   const clearAll = useCallback(() => {
+    setSalaryExtraUnreadCount(0);
     setNotifications([]);
     if (user) localStorage.removeItem(`notifications_${user.id}`);
   }, [user]);
@@ -2090,7 +2170,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     () => filterAccessibleNotifications(notifications, user),
     [notifications, user],
   );
-  const unreadCount = accessibleNotifications.filter(n => !n.read).length;
+  const unreadCount = useMemo(
+    () => accessibleNotifications.filter(n => !n.read).length + salaryExtraUnreadCount,
+    [accessibleNotifications, salaryExtraUnreadCount],
+  );
   const refreshNotifications = useCallback(() => fetchBackendNotifications(true), [fetchBackendNotifications]);
 
 const contextValue = useMemo(() => ({

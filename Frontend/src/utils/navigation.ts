@@ -194,6 +194,11 @@ export interface NotificationRouteSource {
     chatId?: string;
     senderId?: string;
     expenseId?: string;
+    salaryId?: string;
+    salarySlipId?: string;
+    salaryMonth?: number;
+    salaryYear?: number;
+    employeeId?: string;
   };
   wfh_id?: string | number;
   wfhId?: string | number;
@@ -279,7 +284,22 @@ export const getNotificationNavigationTarget = (
   }
 
   if (notification.type === 'salary') {
-    return { url: `${slugPrefix}/salary` };
+    const base = `${slugPrefix}/salary`;
+    const params = new URLSearchParams();
+    const year = Number(notification.metadata?.salaryYear);
+    const month = Number(notification.metadata?.salaryMonth);
+    if (Number.isInteger(year) && year >= 2000 && year <= 2100) {
+      params.set('year', String(year));
+    }
+    if (Number.isInteger(month) && month >= 1 && month <= 12) {
+      params.set('month', String(month));
+    }
+    const slipId = notification.metadata?.salarySlipId;
+    if (slipId && String(slipId).trim()) {
+      params.set('slipId', String(slipId).trim());
+    }
+    const query = params.toString();
+    return { url: query ? `${base}?${query}` : base };
   }
 
   if (notification.type === 'attendance') {
