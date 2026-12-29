@@ -63,6 +63,46 @@ export function getTimestampMsSafe(ts?: string | null): number | null {
   return parsed ? parsed.getTime() : null;
 }
 
+const TERMINAL_CALL_OUTCOMES = new Set([
+  'completed',
+  'ended',
+  'missed',
+  'rejected',
+  'cancelled',
+  'failed',
+]);
+
+function mergeCallLogMetadata(
+  prev: ChatMessage['callLog'],
+  incoming: ChatMessage['callLog'],
+): ChatMessage['callLog'] {
+  if (!prev) return incoming;
+  if (!incoming) return prev;
+  const prevIsTerminal = TERMINAL_CALL_OUTCOMES.has(prev.outcome);
+  const incomingIsNonTerminal = incoming.outcome === 'ongoing' || incoming.outcome === 'unknown';
+  const keepPrevOutcome = prevIsTerminal && incomingIsNonTerminal;
+  return {
+    ...prev,
+    ...incoming,
+    callId: incoming.callId ?? prev.callId,
+    callType: incoming.callType !== 'unknown' ? incoming.callType : prev.callType,
+    callMode: incoming.callMode ?? prev.callMode,
+    outcome: keepPrevOutcome ? prev.outcome : incoming.outcome !== 'unknown' ? incoming.outcome : prev.outcome,
+    eventKind: keepPrevOutcome ? prev.eventKind : incoming.eventKind ?? prev.eventKind,
+    participantStatus: incoming.participantStatus ?? prev.participantStatus,
+    direction: incoming.direction ?? prev.direction,
+    durationSeconds:
+      incoming.durationSeconds !== undefined ? incoming.durationSeconds : prev.durationSeconds,
+    initiatedBy: incoming.initiatedBy ?? prev.initiatedBy,
+    initiatorName: incoming.initiatorName ?? prev.initiatorName,
+    groupName: incoming.groupName ?? prev.groupName,
+    startedAt: incoming.startedAt ?? prev.startedAt,
+    connectedAt: incoming.connectedAt ?? prev.connectedAt,
+    endedAt: incoming.endedAt ?? prev.endedAt,
+    summaryText: keepPrevOutcome ? (prev.summaryText || incoming.summaryText) : (incoming.summaryText || prev.summaryText),
+  };
+}
+
 /**
  * Deduplicates and chronologically merges an incoming `ChatMessage` into existing
  * messages for a conversation:
@@ -85,13 +125,24 @@ export function mergeOrDeduplicateMessages(
 
   if (sameChatIdxById >= 0) {
     const prev = existing[sameChatIdxById];
+    const preservedSystem =
+      prev.isSystemMessage === true || incoming.isSystemMessage === true
+        ? true
+        : incoming.isSystemMessage;
+    const preservedEditable =
+      prev.isEditable === false || incoming.isEditable === false || preservedSystem === true
+        ? false
+        : incoming.isEditable ?? prev.isEditable;
     const merged: ChatMessage = {
       ...prev,
       ...incoming,
       senderName: incoming.senderName || prev.senderName,
       senderAvatar: incoming.senderAvatar || prev.senderAvatar,
       senderEmployeeId: incoming.senderEmployeeId || prev.senderEmployeeId,
-      callLog: incoming.callLog || prev.callLog,
+      callLog: mergeCallLogMetadata(prev.callLog, incoming.callLog),
+      isSystemMessage: preservedSystem,
+      isEditable: preservedEditable,
+      deletedAt: prev.deletedAt || incoming.deletedAt,
       timestamp: incoming.timestamp || prev.timestamp,
       isRead: Boolean(prev.isRead || incoming.isRead),
     };
@@ -100,20 +151,36 @@ export function mergeOrDeduplicateMessages(
     return sortMessagesChronologically(next);
   }
 
-  // Also deduplicate persistent call logs by stable backend `callId` when present
-  if (incoming.messageType === 'call_log' && incoming.callLog?.callId) {
+  // Conservative call-log reconciliation:
+  // Never collapse two distinct stable backend message IDs solely because they share callId
+  // (a single call may emit separate started and ended messages).
+  // Only fall back to (chatId, callId, eventKind) when stable backend identity is absent
+  // and eventKind is explicitly present.
+  const isSyntheticOrMissingId = (id: string) => !id || id.startsWith('call-log-') || id.startsWith('local_');
+  if (
+    incoming.messageType === 'call_log' &&
+    incoming.callLog?.callId &&
+    incoming.callLog?.eventKind &&
+    isSyntheticOrMissingId(incomingIdStr)
+  ) {
     const callIdx = existing.findIndex(
       (m) =>
         String(m.chatId) === String(incoming.chatId) &&
         m.messageType === 'call_log' &&
-        m.callLog?.callId === incoming.callLog?.callId,
+        m.callLog?.callId === incoming.callLog?.callId &&
+        m.callLog?.eventKind === incoming.callLog?.eventKind &&
+        isSyntheticOrMissingId(String(m.id || '').trim()),
     );
     if (callIdx >= 0) {
+      const prev = existing[callIdx];
       const next = [...existing];
       next[callIdx] = {
-        ...existing[callIdx],
+        ...prev,
         ...incoming,
-        id: incoming.id || existing[callIdx].id,
+        id: incoming.id || prev.id,
+        isSystemMessage: true,
+        isEditable: false,
+        callLog: incoming.callLog || prev.callLog,
       };
       return sortMessagesChronologically(next);
     }

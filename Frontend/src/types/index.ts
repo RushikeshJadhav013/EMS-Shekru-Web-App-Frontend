@@ -166,9 +166,19 @@ export interface DashboardStats {
 // Chat Types
 export interface ChatCallLogPayload {
   callId?: number;
-  callType: "audio" | "video";
+  callType: "audio" | "video" | "unknown";
   callMode?: "individual" | "group";
-  outcome: "completed" | "missed" | "rejected" | "cancelled" | "ended";
+  outcome:
+    | "completed"
+    | "ended"
+    | "missed"
+    | "rejected"
+    | "cancelled"
+    | "failed"
+    | "ongoing"
+    | "unknown";
+  eventKind?: "started" | "ended" | "missed" | "rejected" | "cancelled" | "failed" | "ongoing";
+  participantStatus?: string;
   direction?: "incoming" | "outgoing";
   durationSeconds?: number | null;
   initiatedBy?: string;
@@ -190,6 +200,8 @@ export interface ChatMessage {
   senderAvatar?: string;
   content: string;
   messageType: "text" | "emoji" | "file" | "image" | "call_log";
+  isSystemMessage?: boolean;
+  isEditable?: boolean;
   timestamp: string;
   displayTimeIst?: string;
   callLog?: ChatCallLogPayload;

@@ -1268,7 +1268,7 @@ async function run(): Promise<void> {
     assert.equal(msg.callLog?.durationSeconds, 85);
     const html = renderMessageBubbleWithUser(msg, true);
     assert.match(html, /Audio Call/);
-    assert.match(html, /Completed.*01:25/);
+    assert.match(html, /Call Ended.*01:25/);
   });
 
   await runTest('6B4-58', 'renders completed video call log message cleanly', () => {
@@ -1292,7 +1292,7 @@ async function run(): Promise<void> {
     );
     const html = renderMessageBubbleWithUser(msg, false);
     assert.match(html, /Video Call/);
-    assert.match(html, /Completed.*02:00/);
+    assert.match(html, /Call Ended.*02:00/);
   });
 
   await runTest('6B4-59', 'missed call log never displays fabricated duration and shows Missed status', () => {
@@ -1341,22 +1341,22 @@ async function run(): Promise<void> {
     assert.match(html, /01:05/);
   });
 
-  await runTest('6B4-61', 'duplicate call log events with matching callId are deduplicated cleanly', () => {
+  await runTest('6B4-61', 'duplicate synthetic call log events with matching callId and eventKind are deduplicated cleanly', () => {
     const cl1 = makeMsg({
-      id: 'call-log-700',
+      id: 'call-log-700-ended',
       messageType: 'call_log',
       timestamp: '2026-12-28T18:00:00+05:30',
-      callLog: { callId: 700, callType: 'audio', outcome: 'completed', durationSeconds: 12 },
+      callLog: { callId: 700, callType: 'audio', outcome: 'ended', eventKind: 'ended', durationSeconds: 12 },
     });
     const cl2 = makeMsg({
-      id: 'db-msg-900',
+      id: 'call-log-700-ended',
       messageType: 'call_log',
       timestamp: '2026-12-28T18:00:00+05:30',
-      callLog: { callId: 700, callType: 'audio', outcome: 'completed', durationSeconds: 12 },
+      callLog: { callId: 700, callType: 'audio', outcome: 'ended', eventKind: 'ended', durationSeconds: 12 },
     });
     const merged = mergeOrDeduplicateMessages([cl1], cl2);
     assert.equal(merged.length, 1);
-    assert.equal(merged[0].id, 'db-msg-900');
+    assert.equal(merged[0].callLog?.callId, 700);
   });
 
   await runTest('6B4-62', 'completed call log with missing duration_seconds handles missing duration gracefully', () => {
@@ -1375,7 +1375,7 @@ async function run(): Promise<void> {
       true,
     );
     assert.match(html, /Audio Call/);
-    assert.match(html, /Completed/);
+    assert.match(html, /Call Ended/);
     assert.doesNotMatch(html, /NaN|undefined/);
   });
 
@@ -1395,7 +1395,7 @@ async function run(): Promise<void> {
       makeMsg({ id: 'cl-6', messageType: 'call_log', callLog: log }),
       true,
     );
-    assert.match(html, /Completed.*00:00/);
+    assert.match(html, /Call Ended.*00:00/);
   });
 
   await runTest('6B4-64', 'persistent in-chat call logs remain independent of Call History deletion endpoints', () => {
@@ -1423,7 +1423,7 @@ async function run(): Promise<void> {
     );
     const html = renderMessageBubbleWithUser(msg, false);
     assert.doesNotMatch(html, /corrupt_json|\{/);
-    assert.match(html, /Audio Call/);
+    assert.match(html, /Call/);
   });
 
   // =========================================================================

@@ -28,6 +28,7 @@ import { playNotificationChime } from '@/utils/notificationSound';
 import { areAppNotificationsEnabled, showNativeDesktopNotification } from '@/utils/desktopNotifications';
 import { getChatNavigationUrl } from '@/utils/navigation';
 import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
+import { canEditChatMessage } from '@/utils/chatMessagePermissions';
 import { getSyncedNowDate, getSyncedNowMs } from '@/services/serverTime';
 import {
   isAbortedRequestError,
@@ -986,10 +987,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [activeChat, toast],
   );
 
-  // Edit message
+  // Edit message (programmatically guarded against call logs, system, non-editable, deleted, or unauthorized messages)
   const editMessage = useCallback(
     async (messageId: string, newContent: string) => {
       if (!activeChat) return;
+      const targetMsg = messages.find(
+        (m) => String(m.chatId) === String(activeChat.id) && String(m.id) === String(messageId),
+      );
+      const check = canEditChatMessage(targetMsg, {
+        currentUserId: user?.id,
+        nowMs: getSyncedNowMs(),
+      });
+      if (!check.allowed) {
+        toast({
+          title: 'Edit restricted',
+          description:
+            check.reason === 'window_expired'
+              ? 'Messages can only be edited within 2 minutes of sending.'
+              : 'This message cannot be edited.',
+          variant: 'destructive',
+        });
+        return;
+      }
       try {
         await chatService.editMessage(activeChat.id, activeChat.type, messageId, newContent);
         setMessages((prev) =>
@@ -1005,7 +1024,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toast({ title: 'Error', description: 'Failed to edit message', variant: 'destructive' });
       }
     },
-    [activeChat, toast],
+    [activeChat, messages, toast, user?.id],
   );
 
   // Update group name

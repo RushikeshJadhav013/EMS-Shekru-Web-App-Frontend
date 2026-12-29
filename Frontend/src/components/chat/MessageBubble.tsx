@@ -12,16 +12,13 @@ import {
   X,
   Share2,
   ExternalLink,
-  Phone,
-  Video,
-  PhoneIncoming,
-  PhoneOutgoing,
-  PhoneMissed,
 } from 'lucide-react';
 import { ChatMessage } from '@/types';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { formatCallDuration } from '@/hooks/calling/useCallTimer';
+import { CallSystemCard } from '@/components/chat/calling/CallSystemCard';
+import { canEditChatMessage, isSystemCallMessage } from '@/utils/chatMessagePermissions';
+import { getSyncedNowMs } from '@/services/serverTime';
 import { formatInstantInIST } from '@/utils/istCalendar';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
@@ -487,83 +484,18 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
     resolveSafeProfilePhotoUrl(isOwn ? user?.profilePhoto : message.senderAvatar) || '';
 
   // Dedicated centered/structured persistent in-chat call log card (`call_chat_log`)
-  if (message.messageType === 'call_log') {
-    const log = message.callLog;
-    const callType = log?.callType === 'video' ? 'video' : 'audio';
-    const outcome = log?.outcome || 'completed';
-    const isMissed = outcome === 'missed';
-    const isRejectedOrCancelled = outcome === 'rejected' || outcome === 'cancelled';
-    const isIncoming = log?.direction === 'incoming' || (!isOwn && log?.direction !== 'outgoing');
-    const titleLabel = `${log?.callMode === 'group' ? 'Group ' : ''}${callType === 'video' ? 'Video Call' : 'Audio Call'}`;
-    const outcomeLabel = isMissed
-      ? 'Missed'
-      : outcome === 'rejected'
-        ? 'Declined'
-        : outcome === 'cancelled'
-          ? 'Cancelled'
-          : typeof log?.durationSeconds === 'number'
-            ? `Completed • ${formatCallDuration(log.durationSeconds)}`
-            : 'Completed';
-    const safeSummary =
-      log?.summaryText && !log.summaryText.trim().startsWith('{')
-        ? log.summaryText
-        : `${titleLabel} • ${outcomeLabel}`;
-
-    return (
-      <div className="w-full flex justify-center my-2 px-2">
-        <div
-          role="note"
-          aria-label={safeSummary}
-          className={cn(
-            'inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl border shadow-sm max-w-full sm:max-w-md',
-            isMissed || isRejectedOrCancelled
-              ? isDark
-                ? 'bg-rose-950/30 border-rose-800/50 text-rose-200'
-                : 'bg-rose-50/80 border-rose-200 text-rose-800'
-              : isDark
-                ? 'bg-[#202c33] border-slate-700/70 text-slate-200'
-                : 'bg-white/95 border-slate-200 text-slate-800',
-          )}
-        >
-          <div
-            className={cn(
-              'h-8 w-8 rounded-full flex items-center justify-center shrink-0',
-              isMissed || isRejectedOrCancelled
-                ? 'bg-rose-500/15 text-rose-500'
-                : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-            )}
-          >
-            {callType === 'video' ? (
-              <Video className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Phone className="h-4 w-4" aria-hidden="true" />
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs font-semibold">
-              {isMissed ? (
-                <PhoneMissed className="h-3.5 w-3.5 text-rose-500 shrink-0" aria-hidden="true" />
-              ) : isIncoming ? (
-                <PhoneIncoming className="h-3.5 w-3.5 text-emerald-500 shrink-0" aria-hidden="true" />
-              ) : (
-                <PhoneOutgoing className="h-3.5 w-3.5 text-sky-500 shrink-0" aria-hidden="true" />
-              )}
-              <span className="truncate">{titleLabel}</span>
-            </div>
-            <div className="text-[11px] opacity-80 flex items-center gap-1.5 flex-wrap">
-              <span>{outcomeLabel}</span>
-              <span>•</span>
-              <span>{formatTime(message.timestamp)}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+  if (isSystemCallMessage(message)) {
+    return <CallSystemCard message={message} isOwn={isOwn} isDark={isDark} />;
   }
 
   // Detect if this is a media message to suppress Edit action
   const trimmed = message.content.trim();
   const isMediaMsg = message.messageType === 'image' || message.messageType === 'file' || isImageUrl(trimmed) || isPdfUrl(trimmed);
+  const canEditThisMessage = canEditChatMessage(message, {
+    currentUserId: user?.id,
+    nowMs: getSyncedNowMs(),
+    isMedia: isMediaMsg,
+  }).allowed;
 
   return (
     <>
@@ -675,8 +607,8 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({
 
                 {isOwn && (
                   <>
-                    {/* Edit – only for text messages */}
-                    {!isMediaMsg && (
+                    {/* Edit – guarded by centralized chatMessagePermissions helper */}
+                    {canEditThisMessage && (
                       <Button
                         variant="ghost" size="icon"
                         className="h-8 w-8 rounded-xl hover:bg-amber-500/10 hover:text-amber-500 transition-all active:scale-90"

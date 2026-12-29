@@ -130,22 +130,63 @@ export function normalizeChatTimestamp(
   };
 }
 
+function readStrictBoolean(obj: Record<string, unknown>, keys: string[]): boolean | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'boolean') return val;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves conflicting edit-permission booleans safely.
+ * Explicit `false` denial ALWAYS wins over `true`. Never uses Boolean("false").
+ */
+function readStrictEditPermission(obj: Record<string, unknown>): boolean | undefined {
+  const candidates: boolean[] = [];
+  for (const key of ['is_editable', 'can_edit', 'isEditable', 'canEdit']) {
+    if (typeof obj[key] === 'boolean') {
+      candidates.push(obj[key] as boolean);
+    }
+  }
+  if (candidates.length === 0) return undefined;
+  if (candidates.includes(false)) return false;
+  return true;
+}
+
+function isCallSpecificMetadataObject(obj: unknown): obj is Record<string, unknown> {
+  if (!isRecord(obj)) return false;
+  const hasCallId = readNumber(obj, ['call_id', 'callId']) !== undefined;
+  const hasCallDiscriminator = Boolean(
+    readString(obj, ['call_type', 'callType', 'call_status', 'event_kind', 'eventKind']),
+  );
+  return hasCallId && hasCallDiscriminator;
+}
+
+function isNonEmptyCallObject(obj: unknown): obj is Record<string, unknown> {
+  if (!isRecord(obj)) return false;
+  return Object.keys(obj).length > 0;
+}
+
 /**
  * Defensively parses backend persistent `call_chat_log` message payloads
- * without exposing raw JSON or fabricating durations for missed calls.
+ * without exposing raw JSON, spoofing from plain user text, or fabricating
+ * missing call types, outcomes, or durations.
  */
 export function normalizeCallChatLogPayload(
   rawMsg: Record<string, unknown>,
   options: { currentUserId?: string } = {},
 ): ChatCallLogPayload | undefined {
   const rawType = (readString(rawMsg, ['message_type', 'type']) || '').toLowerCase();
-  const nestedLog = isRecord(rawMsg.call_chat_log)
+  const nestedLog = isNonEmptyCallObject(rawMsg.call_chat_log)
     ? rawMsg.call_chat_log
-    : isRecord(rawMsg.call_log)
+    : isNonEmptyCallObject(rawMsg.call_log)
       ? rawMsg.call_log
-      : isRecord(rawMsg.call_data)
+      : isNonEmptyCallObject(rawMsg.call_data)
         ? rawMsg.call_data
-        : undefined;
+        : isCallSpecificMetadataObject(rawMsg.metadata)
+          ? rawMsg.metadata
+          : undefined;
 
   const isCallLogType =
     rawType === 'call_chat_log' ||
@@ -158,6 +199,7 @@ export function normalizeCallChatLogPayload(
     return undefined;
   }
 
+  // Only parse JSON content when already inside a recognized structured call contract
   let parsedJsonContent: Record<string, unknown> | undefined;
   const rawContent = rawMsg.content;
   if (typeof rawContent === 'string' && rawContent.trim().startsWith('{')) {
@@ -172,8 +214,13 @@ export function normalizeCallChatLogPayload(
   }
 
   const src = nestedLog ?? parsedJsonContent ?? rawMsg;
-  const rawCallType = (readString(src, ['call_type', 'callType']) || 'audio').toLowerCase();
-  const callType: 'audio' | 'video' = rawCallType === 'video' ? 'video' : 'audio';
+  const rawCallType = (readString(src, ['call_type', 'callType']) || '').toLowerCase();
+  const callType: ChatCallLogPayload['callType'] =
+    rawCallType === 'video'
+      ? 'video'
+      : rawCallType === 'audio' || rawCallType === 'voice'
+        ? 'audio'
+        : 'unknown';
 
   const rawChatType = (readString(src, ['call_mode', 'chat_type', 'chatType']) || '').toLowerCase();
   const callMode: 'individual' | 'group' | undefined =
@@ -183,19 +230,44 @@ export function normalizeCallChatLogPayload(
         ? 'individual'
         : undefined;
 
+  const participantStatus = readString(src, ['participant_status', 'participantStatus']);
   const statusRaw = (
-    readString(src, ['call_status', 'status', 'outcome', 'participant_status']) || ''
+    readString(src, ['call_status', 'status', 'outcome', 'participant_status', 'participantStatus']) || ''
   ).toLowerCase();
 
-  let outcome: ChatCallLogPayload['outcome'] = 'completed';
+  let outcome: ChatCallLogPayload['outcome'] = 'unknown';
   if (statusRaw === 'missed' || statusRaw === 'no_answer' || statusRaw === 'unanswered') {
     outcome = 'missed';
   } else if (statusRaw === 'rejected' || statusRaw === 'declined') {
     outcome = 'rejected';
   } else if (statusRaw === 'cancelled' || statusRaw === 'canceled') {
     outcome = 'cancelled';
-  } else if (statusRaw === 'ended' || statusRaw === 'completed' || statusRaw === 'answered') {
+  } else if (statusRaw === 'failed' || statusRaw === 'error') {
+    outcome = 'failed';
+  } else if (statusRaw === 'ongoing' || statusRaw === 'active' || statusRaw === 'in_progress') {
+    outcome = 'ongoing';
+  } else if (statusRaw === 'ended') {
+    outcome = 'ended';
+  } else if (statusRaw === 'completed' || statusRaw === 'answered') {
     outcome = 'completed';
+  }
+
+  const rawEventKind = (readString(src, ['event_kind', 'eventKind', 'event']) || '').toLowerCase();
+  let eventKind: ChatCallLogPayload['eventKind'];
+  if (rawEventKind === 'started' || rawEventKind === 'call_started') {
+    eventKind = 'started';
+  } else if (rawEventKind === 'ended' || rawEventKind === 'call_ended' || outcome === 'ended' || outcome === 'completed') {
+    eventKind = 'ended';
+  } else if (rawEventKind === 'missed' || outcome === 'missed') {
+    eventKind = 'missed';
+  } else if (rawEventKind === 'rejected' || outcome === 'rejected') {
+    eventKind = 'rejected';
+  } else if (rawEventKind === 'cancelled' || outcome === 'cancelled') {
+    eventKind = 'cancelled';
+  } else if (rawEventKind === 'failed' || outcome === 'failed') {
+    eventKind = 'failed';
+  } else if (rawEventKind === 'ongoing' || outcome === 'ongoing') {
+    eventKind = 'ongoing';
   }
 
   const initiatedByRaw =
@@ -212,11 +284,13 @@ export function normalizeCallChatLogPayload(
   const direction: 'incoming' | 'outgoing' | undefined =
     explicitDir === 'incoming' || explicitDir === 'outgoing'
       ? explicitDir
-      : normalizedCurrent && normalizedInitiator
-        ? normalizedCurrent === normalizedInitiator
-          ? 'outgoing'
-          : 'incoming'
-        : undefined;
+      : callMode === 'group'
+        ? undefined
+        : normalizedCurrent && normalizedInitiator
+          ? normalizedCurrent === normalizedInitiator
+            ? 'outgoing'
+            : 'incoming'
+          : undefined;
 
   const callId = readNumber(src, ['call_id', 'callId']);
   const rawDuration = readNumber(src, ['duration_seconds', 'duration', 'durationSeconds']);
@@ -231,10 +305,16 @@ export function normalizeCallChatLogPayload(
     timestamp_ist: src.ended_at as string | undefined,
   }).iso || undefined;
 
+  const isNoDurationOutcome =
+    outcome === 'missed' ||
+    outcome === 'rejected' ||
+    outcome === 'cancelled' ||
+    outcome === 'failed';
+
   let durationSeconds: number | null | undefined;
-  if (outcome === 'missed' || outcome === 'rejected' || outcome === 'cancelled') {
+  if (isNoDurationOutcome) {
     durationSeconds = null;
-  } else if (rawDuration !== undefined && rawDuration >= 0) {
+  } else if (rawDuration !== undefined && Number.isFinite(rawDuration) && rawDuration >= 0) {
     durationSeconds = Math.floor(rawDuration);
   } else if (connectedAt && endedAt) {
     const startDate = parseISTInstant(connectedAt);
@@ -245,7 +325,9 @@ export function normalizeCallChatLogPayload(
     }
   }
 
-  const labelType = callType === 'video' ? 'Video Call' : 'Audio Call';
+  const labelType =
+    callType === 'video' ? 'Video Call' : callType === 'audio' ? 'Audio Call' : 'Call';
+  const groupPrefix = callMode === 'group' ? 'Group ' : '';
   const plainFallback =
     typeof rawContent === 'string' && rawContent.trim() && !rawContent.trim().startsWith('{')
       ? rawContent.trim()
@@ -254,15 +336,27 @@ export function normalizeCallChatLogPayload(
   let summaryText = plainFallback;
   if (!summaryText) {
     if (outcome === 'missed') {
-      summaryText = `Missed ${labelType}`;
+      summaryText = callMode === 'group' && !participantStatus ? `${groupPrefix}${labelType} Ended` : `Missed ${groupPrefix}${labelType}`;
     } else if (outcome === 'rejected') {
-      summaryText = `Declined ${labelType}`;
+      summaryText = `Declined ${groupPrefix}${labelType}`;
     } else if (outcome === 'cancelled') {
-      summaryText = `Cancelled ${labelType}`;
-    } else if (typeof durationSeconds === 'number') {
-      summaryText = `${labelType} • ${formatCallDuration(durationSeconds)}`;
+      summaryText = `Cancelled ${groupPrefix}${labelType}`;
+    } else if (outcome === 'failed') {
+      summaryText = `${groupPrefix}${labelType} Failed`;
+    } else if (outcome === 'ongoing') {
+      summaryText = `${groupPrefix}${labelType} Ongoing`;
+    } else if (outcome === 'ended') {
+      summaryText =
+        typeof durationSeconds === 'number'
+          ? `${groupPrefix}${labelType} Ended • ${formatCallDuration(durationSeconds)}`
+          : `${groupPrefix}${labelType} Ended`;
+    } else if (outcome === 'completed') {
+      summaryText =
+        typeof durationSeconds === 'number'
+          ? `${groupPrefix}${labelType} • ${formatCallDuration(durationSeconds)}`
+          : `${groupPrefix}${labelType} Completed`;
     } else {
-      summaryText = labelType;
+      summaryText = `${groupPrefix}${labelType}`;
     }
   }
 
@@ -271,6 +365,8 @@ export function normalizeCallChatLogPayload(
     callType,
     callMode,
     outcome,
+    eventKind,
+    participantStatus,
     direction,
     durationSeconds,
     initiatedBy: normalizedInitiator,
@@ -462,10 +558,22 @@ export function normalizeChatMessageRecord(
     readBoolean(msg, ['is_read', 'isRead']) ??
     (readByArr ? readByArr.length > 1 : false);
 
+  const rawIsSystem = readStrictBoolean(msg, [
+    'is_system_message',
+    'is_system',
+    'isSystemMessage',
+    'isSystem',
+  ]);
+  const rawIsEditable = readStrictEditPermission(msg);
+  const isSystemMessage = callLog ? true : rawIsSystem;
+  const isEditable = callLog ? false : rawIsSystem === true ? false : rawIsEditable;
+
   return {
     id:
       readString(msg, ['id', 'msg_id', 'message_id']) ||
-      (callLog?.callId ? `call-log-${callLog.callId}` : ''),
+      (callLog?.callId
+        ? `call-log-${callLog.callId}${callLog.eventKind ? `-${callLog.eventKind}` : ''}`
+        : ''),
     chatId,
     senderId,
     senderName,
@@ -475,6 +583,8 @@ export function normalizeChatMessageRecord(
     senderAvatar,
     content,
     messageType,
+    isSystemMessage,
+    isEditable,
     timestamp: ts.iso,
     displayTimeIst: ts.displayTimeIst,
     callLog,

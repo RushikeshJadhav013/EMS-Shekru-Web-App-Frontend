@@ -41,6 +41,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { formatInstantInIST, getISTDateGroupLabel, parseISTInstant } from '@/utils/istCalendar';
+import { canEditChatMessage } from '@/utils/chatMessagePermissions';
 import { getSyncedNowMs } from '@/services/serverTime';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
@@ -369,15 +370,17 @@ const ChatBox: React.FC = () => {
   };
 
   const handleEditClick = (message: any) => {
-    // Check if within 2 minutes using synchronized server clock
-    const sentTime = parseISTInstant(message.timestamp)?.getTime() ?? new Date(message.timestamp).getTime();
-    const now = getSyncedNowMs();
-    const diffMins = (now - sentTime) / (1000 * 60);
-
-    if (diffMins > 2) {
+    const check = canEditChatMessage(message, {
+      currentUserId: user?.id,
+      nowMs: getSyncedNowMs(),
+    });
+    if (!check.allowed) {
       toast({
         title: "Edit restricted",
-        description: "Messages can only be edited within 2 minutes of sending.",
+        description:
+          check.reason === 'window_expired'
+            ? "Messages can only be edited within 2 minutes of sending."
+            : "This message cannot be edited.",
         variant: "destructive"
       });
       return;
@@ -390,6 +393,26 @@ const ChatBox: React.FC = () => {
 
   const handleConfirmEdit = async () => {
     if (!messageToEdit || !editText.trim()) return;
+    const latestMsg =
+      enrichedMessages.find((m) => String(m.id) === String(messageToEdit.id)) || messageToEdit;
+    const check = canEditChatMessage(latestMsg, {
+      currentUserId: user?.id,
+      nowMs: getSyncedNowMs(),
+    });
+    if (!check.allowed) {
+      setIsEditDialogOpen(false);
+      setMessageToEdit(null);
+      setEditText('');
+      toast({
+        title: "Edit restricted",
+        description:
+          check.reason === 'window_expired'
+            ? "Messages can only be edited within 2 minutes of sending."
+            : "This message cannot be edited.",
+        variant: "destructive"
+      });
+      return;
+    }
     try {
       await editMessage(messageToEdit.id, editText);
       setIsEditDialogOpen(false);
