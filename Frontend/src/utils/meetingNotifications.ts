@@ -238,3 +238,53 @@ export function parseMeetingNavigationParams(search: string): {
     return { meetingId: null, projectId: null };
   }
 }
+
+export type MeetingResolutionResult<T> =
+  | { status: "matched"; meeting: T }
+  | { status: "ambiguous"; matches: T[] }
+  | { status: "not_found" };
+
+/**
+ * Resolves a meeting deep-link target safely against candidate meetings without
+ * choosing an arbitrary first match when IDs collide across scopes or projects.
+ */
+export function resolveMeetingNavigationTarget<
+  T extends { id?: number | string; project_id?: number | string | null; type?: string | null },
+>(
+  candidates: T[],
+  target: { meetingId: number; projectId?: number | null },
+): MeetingResolutionResult<T> {
+  if (!Number.isSafeInteger(target.meetingId) || target.meetingId <= 0) {
+    return { status: "not_found" };
+  }
+
+  const byCompositeKey = new Map<string, T>();
+  for (const item of candidates) {
+    if (!item) continue;
+    const itemId = Number(item.id);
+    if (!Number.isSafeInteger(itemId) || itemId !== target.meetingId) continue;
+
+    const itemProjectId =
+      item.project_id !== undefined && item.project_id !== null && String(item.project_id).trim() !== ""
+        ? Number(item.project_id)
+        : null;
+    const safeProjectKey =
+      itemProjectId !== null && Number.isSafeInteger(itemProjectId) && itemProjectId > 0
+        ? String(itemProjectId)
+        : "";
+
+    if (target.projectId) {
+      if (itemProjectId !== target.projectId) continue;
+    }
+
+    const scopeKey = `${String(item.type || "").trim().toLowerCase()}|${safeProjectKey}|${itemId}`;
+    if (!byCompositeKey.has(scopeKey)) {
+      byCompositeKey.set(scopeKey, item);
+    }
+  }
+
+  const matches = Array.from(byCompositeKey.values());
+  if (matches.length === 0) return { status: "not_found" };
+  if (matches.length === 1) return { status: "matched", meeting: matches[0] };
+  return { status: "ambiguous", matches };
+}

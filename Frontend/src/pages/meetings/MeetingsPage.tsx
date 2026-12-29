@@ -68,7 +68,10 @@ import {
 } from "@/utils/meetingReminders";
 import { MeetingReminderSelector } from "@/components/meetings/MeetingReminderSelector";
 import { formatReminderDurationLabel } from "@/utils/meetingReminderUI";
-import { parseMeetingNavigationParams } from "@/utils/meetingNotifications";
+import {
+    parseMeetingNavigationParams,
+    resolveMeetingNavigationTarget,
+} from "@/utils/meetingNotifications";
 
 interface Meeting {
     id: number;
@@ -266,6 +269,7 @@ const MeetingsPage: React.FC = () => {
     const [viewMeeting, setViewMeeting] = useState<Meeting | null>(null);
     const [searchParams, setSearchParams] = useSearchParams();
     const lastConsumedMeetingParamRef = useRef<string | null>(null);
+    const meetingNavRequestIdRef = useRef(0);
     const [participantSearchQuery, setParticipantSearchQuery] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [formErrors, setFormErrors] = useState<MeetingFormErrors>({});
@@ -680,29 +684,48 @@ useEffect(() => {
         return;
     }
 
+    const navRequestIdRef = meetingNavRequestIdRef;
+    const requestId = ++navRequestIdRef.current;
     const { meetingId, projectId } = parseMeetingNavigationParams(searchParams.toString());
-    const clearParams = () => {
-        const next = new URLSearchParams(searchParams);
-        next.delete("meetingId");
-        next.delete("projectId");
-        setSearchParams(next, { replace: true });
+    const clearParamsIfCurrent = () => {
+        setSearchParams((prev) => {
+            const curMeeting = prev.get("meetingId");
+            const curProject = prev.get("projectId");
+            if (`${curMeeting ?? ""}:${curProject ?? ""}` !== intentKey) {
+                return prev;
+            }
+            const next = new URLSearchParams(prev);
+            next.delete("meetingId");
+            next.delete("projectId");
+            return next;
+        }, { replace: true });
     };
 
     if (!meetingId) {
         lastConsumedMeetingParamRef.current = intentKey;
-        clearParams();
+        clearParamsIfCurrent();
         return;
     }
 
-    const matchesTarget = (m: Meeting) =>
-        m.id === meetingId && (!projectId || m.project_id === projectId);
-    const foundLocal =
-        meetings.find(matchesTarget) || myMeetings.find(matchesTarget);
+    const resolution = resolveMeetingNavigationTarget(
+        [...meetings, ...myMeetings],
+        { meetingId, projectId },
+    );
 
-    if (foundLocal) {
+    if (resolution.status === "matched") {
         lastConsumedMeetingParamRef.current = intentKey;
-        setViewMeeting(foundLocal);
-        clearParams();
+        setViewMeeting(resolution.meeting);
+        clearParamsIfCurrent();
+        return;
+    }
+
+    if (resolution.status === "ambiguous") {
+        lastConsumedMeetingParamRef.current = intentKey;
+        toast({
+            title: "Multiple Meetings Found",
+            description: "Please select the meeting directly from the list below.",
+        });
+        clearParamsIfCurrent();
         return;
     }
 
@@ -714,7 +737,7 @@ useEffect(() => {
             const raw = projectId
                 ? await apiService.getProjectMeeting(projectId, meetingId)
                 : await apiService.getMeeting(meetingId);
-            if (cancelled) return;
+            if (cancelled || meetingNavRequestIdRef.current !== requestId) return;
             const normalized = normalizeMeeting(raw);
             if (normalized?.id) {
                 setViewMeeting(normalized);
@@ -726,7 +749,7 @@ useEffect(() => {
                 });
             }
         } catch (err: unknown) {
-            if (cancelled) return;
+            if (cancelled || meetingNavRequestIdRef.current !== requestId) return;
             const status =
                 err && typeof err === "object" && "status" in err
                     ? Number((err as { status?: unknown }).status)
@@ -740,8 +763,8 @@ useEffect(() => {
                 variant: "destructive",
             });
         } finally {
-            if (!cancelled) {
-                clearParams();
+            if (!cancelled && meetingNavRequestIdRef.current === requestId) {
+                clearParamsIfCurrent();
             }
         }
     };
@@ -749,8 +772,11 @@ useEffect(() => {
     void lookupMeeting();
     return () => {
         cancelled = true;
+        if (lastConsumedMeetingParamRef.current === intentKey && navRequestIdRef.current === requestId) {
+            lastConsumedMeetingParamRef.current = null;
+        }
     };
-}, [searchParams, setSearchParams, loading, meetings, myMeetings]);
+}, [searchParams, setSearchParams, loading, meetings, myMeetings, user?.id]);
 
 
 

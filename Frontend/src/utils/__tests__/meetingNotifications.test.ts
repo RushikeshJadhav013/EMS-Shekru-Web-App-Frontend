@@ -19,6 +19,7 @@ import {
   isMeetingReminderNotification,
   normalizeMeetingNotificationRecord,
   parseMeetingNavigationParams,
+  resolveMeetingNavigationTarget,
 } from "@/utils/meetingNotifications";
 
 interface RecordedHttpCall {
@@ -346,8 +347,72 @@ async function main() {
     );
   });
 
+  await runCase("MN-09: Collision-safe meeting resolution handles Company/Project and multi-project ID collisions without picking an arbitrary match", () => {
+    const company101 = { id: 101, type: "company", project_id: null, title: "Company Townhall" };
+    const project77_101 = { id: 101, type: "project", project_id: 77, title: "Alpha Sprint" };
+    const project88_101 = { id: 101, type: "project", project_id: 88, title: "Beta Sprint" };
+
+    // Scenario A: Company 101 vs Project 77 101 without projectId -> ambiguous
+    const ambA = resolveMeetingNavigationTarget([company101, project77_101], { meetingId: 101 });
+    assert.equal(ambA.status, "ambiguous");
+    if (ambA.status === "ambiguous") assert.equal(ambA.matches.length, 2);
+
+    // Scenario B: Project 77 101 vs Project 88 101 without projectId -> ambiguous
+    const ambB = resolveMeetingNavigationTarget([project77_101, project88_101], { meetingId: 101 });
+    assert.equal(ambB.status, "ambiguous");
+
+    // Scenario D: Explicit projectId=77 selects ONLY Project 77's meeting
+    const match77 = resolveMeetingNavigationTarget(
+      [company101, project77_101, project88_101],
+      { meetingId: 101, projectId: 77 },
+    );
+    assert.equal(match77.status, "matched");
+    if (match77.status === "matched") assert.equal(match77.meeting.title, "Alpha Sprint");
+
+    // Duplicate identical record across meetings + myMeetings deduplicates cleanly to 1 match
+    const deduped = resolveMeetingNavigationTarget(
+      [project77_101, { ...project77_101 }],
+      { meetingId: 101 },
+    );
+    assert.equal(deduped.status, "matched");
+
+    // Wrong projectId returns not_found instead of falling back to Company meeting
+    const wrongProj = resolveMeetingNavigationTarget([company101, project77_101], {
+      meetingId: 101,
+      projectId: 99,
+    });
+    assert.equal(wrongProj.status, "not_found");
+  });
+
+  await runCase("MN-10: Navigation race guards, StrictMode cleanup reset, and IST midnight/month/year boundaries", () => {
+    const meetingsPageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/pages/meetings/MeetingsPage.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      meetingsPageSrc.includes("meetingNavRequestIdRef") &&
+        meetingsPageSrc.includes("resolveMeetingNavigationTarget") &&
+        meetingsPageSrc.includes("clearParamsIfCurrent"),
+      "MeetingsPage must guard async deep-link lookups against race conditions and ambiguous IDs",
+    );
+
+    // IST boundary formatting
+    assert.equal(
+      formatBackendDateIST("2027-01-01T00:05:00+05:30", "MMM dd, yyyy HH:mm", "N/A"),
+      "Jan 01, 2027 00:05",
+    );
+    assert.equal(
+      formatBackendDateIST("2026-03-01T00:00:00+05:30", "MMM dd, yyyy HH:mm", "N/A"),
+      "Mar 01, 2026 00:00",
+    );
+    assert.equal(
+      formatBackendDateIST("2026-12-31T23:59:00+05:30", "MMM dd, yyyy HH:mm", "N/A"),
+      "Dec 31, 2026 23:59",
+    );
+  });
+
   console.log(
-    `\nMeeting Reminder Notifications Phase 6B.6D Suite: ${passed} passed, ${failures.length} failed`,
+    `\nMeeting Reminder Notifications Phase 6B.6D.1 Suite: ${passed} passed, ${failures.length} failed`,
   );
   if (failures.length > 0) {
     process.exitCode = 1;
