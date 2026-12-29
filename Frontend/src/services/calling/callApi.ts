@@ -408,6 +408,18 @@ function extractUserObjectFields(obj: unknown): ExtractedParticipantRecord {
   };
 }
 
+const CONFIRMED_PARTICIPANT_EXITED = new Set(['left', 'ended', 'completed']);
+const CONFIRMED_PARTICIPANT_JOINED = new Set(['joined', 'connected', 'accepted', 'answered']);
+const GLOBAL_ACTIVE_STATUSES = new Set([
+  'ongoing',
+  'in_progress',
+  'active',
+  'ringing',
+  'connecting',
+  'initiated',
+]);
+const GLOBAL_UNANSWERED_STATUSES = new Set(['missed', 'no_answer', 'unanswered']);
+
 export function normalizeCallHistoryOutcome(
   callStatusRaw?: string,
   participantStatusRaw?: string,
@@ -415,6 +427,7 @@ export function normalizeCallHistoryOutcome(
   const participantStatus = (participantStatusRaw || '').toLowerCase().trim();
   const callStatus = (callStatusRaw || '').toLowerCase().trim();
 
+  // 1. Explicit negative terminal participant outcomes always win for this user
   if (participantStatus === 'missed' || participantStatus === 'no_answer') return 'missed';
   if (participantStatus === 'rejected' || participantStatus === 'declined') {
     return 'rejected';
@@ -427,7 +440,20 @@ export function normalizeCallHistoryOutcome(
     return 'failed';
   }
 
-  if (callStatus === 'missed' || callStatus === 'no_answer' || callStatus === 'unanswered') {
+  // 2. Explicit confirmed participation wins over contradictory global statuses
+  //    (e.g., group global call_status="missed" when this user actually joined/left/completed)
+  if (CONFIRMED_PARTICIPANT_EXITED.has(participantStatus)) {
+    return 'completed';
+  }
+  if (CONFIRMED_PARTICIPANT_JOINED.has(participantStatus)) {
+    if (GLOBAL_ACTIVE_STATUSES.has(callStatus)) {
+      return 'ongoing';
+    }
+    return 'completed';
+  }
+
+  // 3. Fallback to global call status only when participant-specific evidence is absent/pending
+  if (GLOBAL_UNANSWERED_STATUSES.has(callStatus)) {
     return 'missed';
   }
   if (callStatus === 'rejected' || callStatus === 'declined') return 'rejected';
@@ -435,31 +461,11 @@ export function normalizeCallHistoryOutcome(
   if (callStatus === 'failed' || callStatus === 'error' || callStatus === 'timeout') return 'failed';
   if (callStatus === 'busy') return 'busy';
 
-  if (
-    callStatus === 'ongoing' ||
-    callStatus === 'in_progress' ||
-    callStatus === 'active' ||
-    callStatus === 'ringing' ||
-    callStatus === 'connecting' ||
-    callStatus === 'initiated'
-  ) {
-    if (
-      participantStatus === 'left' ||
-      participantStatus === 'ended' ||
-      participantStatus === 'completed'
-    ) {
-      return 'completed';
-    }
+  if (GLOBAL_ACTIVE_STATUSES.has(callStatus)) {
     return 'ongoing';
   }
 
   if (
-    participantStatus === 'left' ||
-    participantStatus === 'ended' ||
-    participantStatus === 'joined' ||
-    participantStatus === 'accepted' ||
-    participantStatus === 'connected' ||
-    participantStatus === 'completed' ||
     callStatus === 'ended' ||
     callStatus === 'completed' ||
     callStatus === 'answered' ||
@@ -694,6 +700,23 @@ export function normalizeCallHistoryResponse(
     const participantStatus =
       readString(item, ['participant_status', 'outcome']) || currentUserParticipant?.participantStatus;
     const outcome = normalizeCallHistoryOutcome(callStatus, participantStatus);
+    const normalizedP = (participantStatus || '').toLowerCase().trim();
+    const normalizedC = (callStatus || '').toLowerCase().trim();
+    if (
+      GLOBAL_UNANSWERED_STATUSES.has(normalizedC) &&
+      (CONFIRMED_PARTICIPANT_JOINED.has(normalizedP) || CONFIRMED_PARTICIPANT_EXITED.has(normalizedP))
+    ) {
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: 'system',
+        event: 'HISTORY_STATUS_CONFLICT',
+        detail: {
+          globalStatus: normalizedC,
+          participantOutcome: normalizedP,
+          resolvedOutcome: outcome,
+        },
+      });
+    }
 
     const rawDuration = readNumber(item, ['duration_seconds', 'duration', 'durationSeconds']);
     const durationSeconds = computeSafeCallDurationSeconds({
@@ -769,9 +792,45 @@ export function normalizeCallHistoryResponse(
       const existingIdx = indexByCallId.get(callIdNum);
       if (existingIdx !== undefined) {
         const existing = parsed[existingIdx];
+        const existingConfirmed =
+          existing.outcome === 'completed' || existing.outcome === 'ongoing';
+        const incomingFallbackNegative =
+          entry.outcome === 'missed' || entry.outcome === 'cancelled';
+        const incomingHasExplicitParticipantNegative =
+          Boolean(entry.participantStatus) &&
+          ['missed', 'no_answer', 'rejected', 'declined', 'cancelled', 'canceled'].includes(
+            entry.participantStatus.toLowerCase().trim(),
+          );
+        const existingIsCompletedTerminal = existing.outcome === 'completed';
+        const incomingIsStaleOngoing = entry.outcome === 'ongoing';
+        const existingEndedMs = parseISTInstant(existing.endedAt)?.getTime() ?? 0;
+        const incomingConnectedMs = parseISTInstant(entry.connectedAt)?.getTime() ?? 0;
+        const hasNewerRejoinTimestamp =
+          existingEndedMs > 0 && incomingConnectedMs > existingEndedMs;
+        const preserveExistingOutcome =
+          (existingConfirmed &&
+            incomingFallbackNegative &&
+            !incomingHasExplicitParticipantNegative) ||
+          (existingIsCompletedTerminal &&
+            incomingIsStaleOngoing &&
+            !hasNewerRejoinTimestamp);
+        logCallDiagnostic({
+          callId: callIdNum,
+          side: 'system',
+          event: 'HISTORY_DUPLICATE_MERGED',
+          detail: {
+            preservedExistingOutcome: preserveExistingOutcome,
+            resolvedOutcome: preserveExistingOutcome ? existing.outcome : entry.outcome,
+          },
+        });
         parsed[existingIdx] = {
           ...existing,
           ...entry,
+          outcome: preserveExistingOutcome ? existing.outcome : entry.outcome,
+          callStatus: preserveExistingOutcome ? existing.callStatus : entry.callStatus,
+          participantStatus: preserveExistingOutcome
+            ? existing.participantStatus
+            : entry.participantStatus,
           chatName:
             !isPlaceholderDisplayName(existing.chatName, existing.peerUserId)
               ? existing.chatName

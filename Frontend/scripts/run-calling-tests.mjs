@@ -70,6 +70,11 @@ const CALLING_SUITES = [
     label: 'Phase 7C End for Everyone & Termination (21 tests)',
     entry: 'src/services/calling/__tests__/callingPhase7C.test.ts',
   },
+  {
+    name: 'phase7e',
+    label: 'Phase 7E Call History Status Accuracy (24 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase7E.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

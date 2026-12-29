@@ -102,8 +102,11 @@ function getOutcomeBadge(outcome: CallHistoryEntry['outcome'], callStatus?: stri
         label: 'Completed',
         className: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
       };
-    case 'ongoing':
-      return (callStatus || '').toLowerCase() === 'ringing'
+    case 'ongoing': {
+      const normalizedStatus = (callStatus || '').toLowerCase().trim();
+      return normalizedStatus === 'ringing' ||
+        normalizedStatus === 'invited' ||
+        normalizedStatus === 'initiated'
         ? {
             label: 'Ringing',
             className: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30',
@@ -112,6 +115,7 @@ function getOutcomeBadge(outcome: CallHistoryEntry['outcome'], callStatus?: stri
             label: 'Ongoing',
             className: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
           };
+    }
     case 'missed':
       return {
         label: 'Missed',
