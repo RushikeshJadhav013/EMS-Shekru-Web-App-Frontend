@@ -421,8 +421,8 @@ async function main() {
     );
 
     assert.ok(
-      meetingsPageSrc.includes("formData.type !== 'project'"),
-      "MeetingsPage must restrict MeetingReminderSelector to non-project meetings",
+      !meetingsPageSrc.includes("formData.type !== 'project' &&"),
+      "Phase 6B.6C enables MeetingReminderSelector for both Company and Project meetings in MeetingsPage",
     );
     assert.ok(
       meetingsPageSrc.includes("MeetingReminderSelector"),
@@ -438,7 +438,11 @@ async function main() {
     );
     assert.ok(
       !projectMgmtSrc.includes("MeetingReminderSelector"),
-      "Phase 6B.6B must NOT wire MeetingReminderSelector into ProjectManagement",
+      "ProjectManagement displays read-only reminder info without duplicating MeetingReminderSelector",
+    );
+    assert.ok(
+      projectMgmtSrc.includes("formatReminderDurationLabel"),
+      "ProjectManagement must reuse formatReminderDurationLabel for read-only reminder display",
     );
     assert.ok(
       !selectorSrc.includes("setInterval") &&

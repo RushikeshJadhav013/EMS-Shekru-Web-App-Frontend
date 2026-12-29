@@ -60,6 +60,7 @@ import {
   Video,
   RefreshCcw,
   ArrowRight,
+  BellRing,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService, API_BASE_URL } from "@/lib/api";
@@ -73,7 +74,12 @@ import {
   resolveEffectiveTaskStatus,
   resolveTaskOverdue,
 } from "@/utils/taskOverdue";
-import { normalizeMeetingListResponse } from "@/utils/meetingReminders";
+import {
+  normalizeMeetingListResponse,
+  normalizeMeetingReminderMinutes,
+  normalizeMeetingReminderSentAt,
+} from "@/utils/meetingReminders";
+import { formatReminderDurationLabel } from "@/utils/meetingReminderUI";
 
 const TASK_STATUSES = [
   "Pending",
@@ -3180,6 +3186,60 @@ export default function ProjectManagement() {
                                     { assumeNaiveIST: true },
                                   )}
                                 </span>
+                                {(() => {
+                                  const hasReminderField =
+                                    (Object.prototype.hasOwnProperty.call(
+                                      meeting,
+                                      "reminder_minutes",
+                                    ) &&
+                                      meeting.reminder_minutes !== undefined) ||
+                                    (Object.prototype.hasOwnProperty.call(
+                                      meeting,
+                                      "reminderMinutes",
+                                    ) &&
+                                      meeting.reminderMinutes !== undefined);
+                                  if (!hasReminderField) return null;
+                                  const normalizedMinutes =
+                                    normalizeMeetingReminderMinutes(
+                                      meeting.reminder_minutes ??
+                                        meeting.reminderMinutes,
+                                    );
+                                  const normalizedSentAt =
+                                    normalizeMeetingReminderSentAt(
+                                      meeting.reminder_sent_at ??
+                                        meeting.reminderSentAt,
+                                    );
+                                  return (
+                                    <span className="flex flex-wrap items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+                                      <BellRing
+                                        className={`h-4 w-4 shrink-0 ${
+                                          normalizedMinutes !== null
+                                            ? "text-blue-600 dark:text-blue-400"
+                                            : "text-slate-400"
+                                        }`}
+                                      />
+                                      <span>
+                                        {normalizedMinutes !== null
+                                          ? formatReminderDurationLabel(
+                                              normalizedMinutes,
+                                            )
+                                          : "No Reminder"}
+                                      </span>
+                                      {normalizedSentAt && (
+                                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                          (Sent{" "}
+                                          {formatInstantInIST(
+                                            normalizedSentAt,
+                                            "dd MMM, hh:mm a",
+                                            "",
+                                            { assumeNaiveIST: true },
+                                          )}{" "}
+                                          IST)
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             </div>
                             <div className="flex items-center gap-2 flex-shrink-0">
