@@ -1910,7 +1910,9 @@ export default function ProjectManagement() {
       const meetingsRaw =
         meetingsRes.status === "fulfilled" ? meetingsRes.value : null;
       const meetings: ProjectMeeting[] = Array.isArray(meetingsRaw)
-        ? (normalizeMeetingListResponse(meetingsRaw) as ProjectMeeting[])
+        ? (normalizeMeetingListResponse(meetingsRaw, {
+            projectId,
+          }) as ProjectMeeting[])
         : [];
 
       const localProject = projects.find((p) => p.project_id === projectId);

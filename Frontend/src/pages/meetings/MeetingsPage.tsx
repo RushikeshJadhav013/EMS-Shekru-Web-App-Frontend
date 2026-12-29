@@ -571,8 +571,16 @@ const MeetingsPage: React.FC = () => {
 
             const rawAll = extractMeetings(allMeetingsData);
             const rawMy = extractMeetings(participationData);
-            const rawProject = extractMeetings(projectMeetingsData);
-            const rawTeam = extractMeetings(teamMeetingsData);
+            const rawProject = extractMeetings(projectMeetingsData).map((m: Record<string, unknown>) =>
+                m && typeof m === 'object'
+                    ? { ...m, type: (m.type as string) || (m.meeting_type as string) || (m.meetingType as string) || 'project' }
+                    : m
+            );
+            const rawTeam = extractMeetings(teamMeetingsData).map((m: Record<string, unknown>) =>
+                m && typeof m === 'object'
+                    ? { ...m, type: (m.type as string) || (m.meeting_type as string) || (m.meetingType as string) || 'team' }
+                    : m
+            );
 
             // Merge all sources. normalizeMeeting will determine the type correctly from API fields.
             const mergedAll = [...rawAll, ...rawProject, ...rawTeam];
@@ -823,13 +831,8 @@ const handleCreateMeeting = async () => {
         }
 
         if (selectedMeeting) {
-            // Preserve an existing backend-configured reminder while edit modal has no reminder dropdown yet
-            const existingReminder = normalizeMeetingReminderMinutes(
-                selectedMeeting.reminder_minutes ?? selectedMeeting.reminderMinutes,
-            );
-            if (existingReminder !== null) {
-                payload.reminder_minutes = existingReminder;
-            }
+            // Backend uses exclude_unset=True: omit unchanged reminder_minutes so existing
+            // configuration stays intact and reminder_sent_at is not unnecessarily reset.
             if (formData.type === "project" && formData.project_id) {
                 await apiService.updateProjectMeeting(formData.project_id, selectedMeeting.id, payload);
             } else {
@@ -840,6 +843,15 @@ const handleCreateMeeting = async () => {
             if (formData.type === "project" && formData.project_id) {
                 await apiService.createProjectMeeting(formData.project_id, payload);
             } else {
+                if (payload.participant_ids.length === 0) {
+                    toast({
+                        title: "Missing Participants",
+                        description: "Please select at least one participant before scheduling.",
+                        variant: "destructive",
+                    });
+                    setIsSubmitting(false);
+                    return;
+                }
                 await apiService.createMeeting(payload);
             }
             toast({ title: "Meeting Scheduled", description: "The meeting has been successfully created." });

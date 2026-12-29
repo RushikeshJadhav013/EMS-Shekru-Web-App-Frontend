@@ -4269,7 +4269,10 @@ class ApiService {
     const queryString = query.toString() ? `?${query.toString()}` : "";
 
     const res = await this.request(`/meetings/${queryString}`);
-    return normalizeMeetingListResponse(res);
+    return normalizeMeetingListResponse(
+      res,
+      params?.project_id ? { projectId: params.project_id } : undefined,
+    );
   }
 
   async getMeeting(meetingId: number): Promise<MeetingResponseRecord> {
@@ -4282,6 +4285,7 @@ class ApiService {
   ): Promise<MeetingResponseRecord> {
     const payload = buildMeetingWritePayload(
       meetingData as unknown as Record<string, unknown>,
+      { scope: "company", operation: "create" },
     );
     const res = await this.request("/meetings/", {
       method: "POST",
@@ -4294,25 +4298,28 @@ class ApiService {
     projectId: number,
     meetingData: ProjectMeetingCreatePayload,
   ): Promise<MeetingResponseRecord> {
-    const payload = buildMeetingWritePayload({
-      project_id: projectId,
-      ...(meetingData as unknown as Record<string, unknown>),
-    });
+    const payload = buildMeetingWritePayload(
+      {
+        project_id: projectId,
+        ...(meetingData as unknown as Record<string, unknown>),
+      },
+      { scope: "project", operation: "create" },
+    );
     const res = await this.request(`/projects/${projectId}/meetings/`, {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    return normalizeSingleMeetingResponse(res);
+    return normalizeSingleMeetingResponse(res, { projectId });
   }
 
   async getProjectMeetings(projectId: number): Promise<MeetingResponseRecord[]> {
     const res = await this.request(`/projects/${projectId}/meetings/`);
-    return normalizeMeetingListResponse(res);
+    return normalizeMeetingListResponse(res, { projectId });
   }
 
   async getProjectInvitedMeetings(projectId: number): Promise<MeetingResponseRecord[]> {
     const res = await this.request(`/projects/${projectId}/meetings/invited`);
-    return normalizeMeetingListResponse(res);
+    return normalizeMeetingListResponse(res, { projectId });
   }
 
   async getProjectMeeting(
@@ -4320,7 +4327,7 @@ class ApiService {
     meetingId: number,
   ): Promise<MeetingResponseRecord> {
     const res = await this.request(`/projects/${projectId}/meetings/${meetingId}`);
-    return normalizeSingleMeetingResponse(res);
+    return normalizeSingleMeetingResponse(res, { projectId });
   }
 
   async updateProjectMeeting(
@@ -4328,16 +4335,19 @@ class ApiService {
     meetingId: number,
     meetingData: ProjectMeetingUpdatePayload,
   ): Promise<MeetingResponseRecord> {
-    const payload = buildMeetingWritePayload({
-      project_id: projectId,
-      meeting_id: meetingId,
-      ...(meetingData as unknown as Record<string, unknown>),
-    });
+    const payload = buildMeetingWritePayload(
+      {
+        project_id: projectId,
+        meeting_id: meetingId,
+        ...(meetingData as unknown as Record<string, unknown>),
+      },
+      { scope: "project", operation: "update" },
+    );
     const res = await this.request(`/projects/${projectId}/meetings/${meetingId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     });
-    return normalizeSingleMeetingResponse(res);
+    return normalizeSingleMeetingResponse(res, { projectId });
   }
 
   async getProjectMeetingParticipants(
@@ -4363,10 +4373,13 @@ class ApiService {
     meetingId: number,
     meetingData: CompanyMeetingUpdatePayload,
   ): Promise<MeetingResponseRecord> {
-    const payload = buildMeetingWritePayload({
-      meeting_id: meetingId,
-      ...(meetingData as unknown as Record<string, unknown>),
-    });
+    const payload = buildMeetingWritePayload(
+      {
+        meeting_id: meetingId,
+        ...(meetingData as unknown as Record<string, unknown>),
+      },
+      { scope: "company", operation: "update" },
+    );
     const res = await this.request(`/meetings/${meetingId}`, {
       method: "PUT",
       body: JSON.stringify(payload),

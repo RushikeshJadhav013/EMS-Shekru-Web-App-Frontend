@@ -1,7 +1,11 @@
 import { formatInstantInIST, IST_OFFSET, parseISTInstant } from '@/utils/istCalendar';
 
 export const MIN_MEETING_REMINDER_MINUTES = 0;
+export const MIN_ACTIVE_MEETING_REMINDER_MINUTES = 1;
 export const MAX_MEETING_REMINDER_MINUTES = 10080;
+
+export type MeetingWriteScope = 'company' | 'project';
+export type MeetingWriteOperation = 'create' | 'update';
 
 export interface MeetingReminderFields {
   reminder_minutes?: number | null;
@@ -34,9 +38,8 @@ export interface CompanyMeetingCreatePayload extends MeetingWriteReminderFields 
   department_id?: number;
   team_name?: string;
   project_id?: number;
-  participant_ids?: number[];
+  participant_ids: number[];
 }
-
 export interface CompanyMeetingUpdatePayload extends MeetingWriteReminderFields {
   title?: string;
   description?: string;
@@ -179,10 +182,20 @@ export function validateMeetingReminderMinutes(value: unknown): ReminderValidati
   };
 }
 
+export function isActiveMeetingReminderMinutes(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Number.isInteger(value) &&
+    value >= MIN_ACTIVE_MEETING_REMINDER_MINUTES &&
+    value <= MAX_MEETING_REMINDER_MINUTES
+  );
+}
+
 /**
  * Safely normalizes `reminder_minutes` from backend meeting responses.
- * Preserves explicit `0` cleanly and treats missing/`null`/malformed metadata as `null`
- * so malformed optional reminder metadata never corrupts valid meeting records.
+ * Normalizes `0` as disabled (`null`), preserves active integers `1..10080`,
+ * and degrades missing/`null`/malformed metadata to `null`.
  */
 export function normalizeMeetingReminderMinutes(raw: unknown): number | null {
   if (raw === undefined || raw === null || raw === '') {
@@ -209,6 +222,11 @@ export function normalizeMeetingReminderMinutes(raw: unknown): number | null {
     candidate < MIN_MEETING_REMINDER_MINUTES ||
     candidate > MAX_MEETING_REMINDER_MINUTES
   ) {
+    return null;
+  }
+
+  // Confirmed backend contract: 0 disables reminders and is stored as null.
+  if (candidate === 0) {
     return null;
   }
 
@@ -246,13 +264,82 @@ export function normalizeMeetingReminderSentAt(raw: unknown): string | null {
 }
 
 /**
+ * Validates and normalizes `participant_ids` per confirmed Company vs Project create/update rules:
+ * - `company_create`: requires >= 1 valid positive integer participant ID.
+ * - `project_create`: supports omitted or `[]` (backend includes active project members),
+ *   and strictly rejects malformed explicit entries rather than degrading to `[]`.
+ * - `update`: validates if explicitly supplied; omits if undefined.
+ */
+export function validateAndNormalizeParticipantIds(
+  rawParticipantIds: unknown,
+  mode: 'company_create' | 'project_create' | 'update',
+): { provided: boolean; value?: number[] } {
+  if (rawParticipantIds === undefined) {
+    if (mode === 'company_create') {
+      throw new Error('Company meetings require at least one valid participant.');
+    }
+    return { provided: false };
+  }
+
+  if (!Array.isArray(rawParticipantIds)) {
+    throw new Error('Invalid participant_ids: expected an array of positive integer user IDs.');
+  }
+
+  if (rawParticipantIds.length === 0) {
+    if (mode === 'company_create') {
+      throw new Error('Company meetings require at least one valid participant.');
+    }
+    return { provided: true, value: [] };
+  }
+
+  const normalizedIds: number[] = [];
+  for (const item of rawParticipantIds) {
+    if (typeof item !== 'number' || !Number.isSafeInteger(item) || item <= 0) {
+      throw new Error('Invalid participant_ids: every participant ID must be a positive integer.');
+    }
+    if (!normalizedIds.includes(item)) {
+      normalizedIds.push(item);
+    }
+  }
+
+  return { provided: true, value: normalizedIds };
+}
+
+/**
+ * Computes an edit-safe reminder patch using confirmed `exclude_unset=True` semantics:
+ * - Returns `{}` (omitted) if the reminder setting is unchanged.
+ * - Normalizes `0` -> `null` when explicitly disabling reminders.
+ */
+export function buildMeetingEditReminderPatch(options: {
+  initialReminderMinutes?: number | null;
+  nextReminderMinutes?: number | null;
+}): MeetingWriteReminderFields {
+  const { initialReminderMinutes, nextReminderMinutes } = options;
+  if (nextReminderMinutes === undefined) {
+    return {};
+  }
+  const check = validateMeetingReminderMinutes(nextReminderMinutes);
+  if (!check.valid) {
+    throw new Error(check.error || 'Invalid reminder_minutes value');
+  }
+  const targetNormalized = check.value === 0 ? null : check.value ?? null;
+  const initialNormalized = normalizeMeetingReminderMinutes(initialReminderMinutes);
+  if (targetNormalized === initialNormalized) {
+    return {};
+  }
+  return { reminder_minutes: targetNormalized };
+}
+
+/**
  * Builds and validates a write payload (Create/Update) for Company or Project Meetings.
- * - Validates explicit `reminder_minutes` before any network request is sent.
- * - Preserves `0` and explicit `null`, and omits `undefined` keys completely.
+ * - Validates explicit `reminder_minutes` (`0..10080` or `null`) before any network request.
+ * - Normalizes outgoing `0` to `null` (disabled), preserves explicit `null`, and omits `undefined`.
+ * - Enforces Company vs Project `participant_ids` rules when `scope` and `operation` are supplied.
  * - Strips read-only server metadata (`reminder_sent_at`, `reminderSentAt`) and camelCase duplicates.
  */
 export function buildMeetingWritePayload<T extends Record<string, unknown>>(
   rawPayload: T,
+  options?: { scope?: MeetingWriteScope; operation?: MeetingWriteOperation },
 ): Omit<T, 'reminder_sent_at' | 'reminderSentAt' | 'reminderMinutes'> {
   const sanitized = { ...rawPayload } as Record<string, unknown>;
   delete sanitized.reminder_sent_at;
@@ -268,19 +355,44 @@ export function buildMeetingWritePayload<T extends Record<string, unknown>>(
     if (!check.provided) {
       delete sanitized.reminder_minutes;
     } else {
-      sanitized.reminder_minutes = check.value;
+      // Normalize 0 -> null for outgoing requests so disable intent matches backend storage.
+      sanitized.reminder_minutes = check.value === 0 ? null : check.value;
+    }
+  }
+
+  if (options?.operation) {
+    const participantMode =
+      options.operation === 'update'
+        ? 'update'
+        : options.scope === 'project'
+          ? 'project_create'
+          : 'company_create';
+    const participantCheck = validateAndNormalizeParticipantIds(
+      rawPayload.participant_ids,
+      participantMode,
+    );
+    if (!participantCheck.provided) {
+      delete sanitized.participant_ids;
+    } else {
+      sanitized.participant_ids = participantCheck.value;
     }
   }
 
   return sanitized as Omit<T, 'reminder_sent_at' | 'reminderSentAt' | 'reminderMinutes'>;
 }
 
+export interface NormalizeMeetingResponseOptions {
+  projectId?: number;
+}
+
 /**
  * Normalizes reminder metadata on a single Company or Project Meeting response object
- * while preserving backward compatibility for legacy backends that omit reminder fields.
+ * while preserving backward compatibility for legacy backends that omit reminder fields
+ * and retaining trusted originating `project_id` context when `MeetingOut` omits it.
  */
 export function normalizeMeetingResponseRecord<T extends Record<string, unknown>>(
   raw: T,
+  options?: NormalizeMeetingResponseOptions,
 ): T & MeetingReminderFields {
   if (!raw || typeof raw !== 'object') {
     return raw;
@@ -292,6 +404,19 @@ export function normalizeMeetingResponseRecord<T extends Record<string, unknown>
     rawRecord.reminder_sent_at !== undefined || rawRecord.reminderSentAt !== undefined;
 
   const next: Record<string, unknown> = { ...raw };
+
+  if (
+    typeof options?.projectId === 'number' &&
+    Number.isSafeInteger(options.projectId) &&
+    options.projectId > 0
+  ) {
+    if (next.project_id === undefined || next.project_id === null) {
+      next.project_id = options.projectId;
+    }
+    if (next.type === undefined || next.type === null || next.type === '') {
+      next.type = 'project';
+    }
+  }
 
   if (hasMinutesField) {
     const rawReminderMinutes =
@@ -320,11 +445,14 @@ export function normalizeMeetingResponseRecord<T extends Record<string, unknown>
  * Normalizes either a bare array or a wrapped object response (`{ meetings }`, `{ data }`,
  * `{ results }`) from meeting list endpoints without altering outer response structure.
  */
-export function normalizeMeetingListResponse<T>(rawResponse: T): T {
+export function normalizeMeetingListResponse<T>(
+  rawResponse: T,
+  options?: NormalizeMeetingResponseOptions,
+): T {
   if (Array.isArray(rawResponse)) {
     return rawResponse.map((item) =>
       item && typeof item === 'object'
-        ? normalizeMeetingResponseRecord(item as Record<string, unknown>)
+        ? normalizeMeetingResponseRecord(item as Record<string, unknown>, options)
         : item,
     ) as unknown as T;
   }
@@ -339,7 +467,7 @@ export function normalizeMeetingListResponse<T>(rawResponse: T): T {
     if (Array.isArray(obj[key])) {
       normalized[key] = (obj[key] as unknown[]).map((item) =>
         item && typeof item === 'object'
-          ? normalizeMeetingResponseRecord(item as Record<string, unknown>)
+          ? normalizeMeetingResponseRecord(item as Record<string, unknown>, options)
           : item,
       );
     }
@@ -351,7 +479,10 @@ export function normalizeMeetingListResponse<T>(rawResponse: T): T {
  * Normalizes a single-item meeting response whether returned unwrapped or under
  * `{ meeting }` / `{ data }` without breaking existing response access patterns.
  */
-export function normalizeSingleMeetingResponse<T>(rawResponse: T): T {
+export function normalizeSingleMeetingResponse<T>(
+  rawResponse: T,
+  options?: NormalizeMeetingResponseOptions,
+): T {
   if (!rawResponse || typeof rawResponse !== 'object' || Array.isArray(rawResponse)) {
     return rawResponse;
   }
@@ -363,13 +494,16 @@ export function normalizeSingleMeetingResponse<T>(rawResponse: T): T {
     obj.title !== undefined;
 
   if (hasDirectMeetingId) {
-    return normalizeMeetingResponseRecord(obj) as unknown as T;
+    return normalizeMeetingResponseRecord(obj, options) as unknown as T;
   }
 
   const next: Record<string, unknown> = { ...obj };
   for (const key of ['meeting', 'data']) {
     if (obj[key] && typeof obj[key] === 'object' && !Array.isArray(obj[key])) {
-      next[key] = normalizeMeetingResponseRecord(obj[key] as Record<string, unknown>);
+      next[key] = normalizeMeetingResponseRecord(
+        obj[key] as Record<string, unknown>,
+        options,
+      );
     }
   }
   return next as T;
