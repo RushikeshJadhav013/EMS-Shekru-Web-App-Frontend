@@ -31,6 +31,10 @@ import {
   reconcileSalaryUnreadCount,
   sanitizeSalaryDesktopNotificationBody,
 } from '@/utils/salaryNotifications';
+import {
+  type BackendMeetingNotificationPayload,
+  normalizeMeetingNotificationRecord,
+} from '@/utils/meetingNotifications';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
 import { toast } from '@/hooks/use-toast';
@@ -61,6 +65,9 @@ export interface Notification {
     wfhId?: string;
     attendanceId?: string;
     meetingId?: string;
+    projectId?: string;
+    notificationType?: string;
+    meetingNotificationCategory?: string;
     chatId?: string;
     msgId?: string;
     senderId?: string;
@@ -151,16 +158,7 @@ type BackendWFHNotification = {
   created_at: string;
 };
 
-type BackendMeetingNotification = {
-  notification_id: number;
-  user_id: number;
-  meeting_id: number;
-  notification_type: string;
-  title: string;
-  message: string;
-  is_read: boolean;
-  created_at: string;
-};
+type BackendMeetingNotification = BackendMeetingNotificationPayload;
 
 type BackendSalaryNotification = RawSalaryNotificationPayload;
 
@@ -782,22 +780,34 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }, []);
 
         const mapBackendMeetingNotification = useCallback((notification: BackendMeetingNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+          const normalized = normalizeMeetingNotificationRecord(notification, currentUserId);
+          if (!normalized) return null;
+
+          const metadata: NonNullable<Notification['metadata']> = {
+            ...(normalized.meetingId ? { meetingId: normalized.meetingId } : {}),
+            ...(normalized.projectId ? { projectId: normalized.projectId } : {}),
+            ...(normalized.notificationType ? { notificationType: normalized.notificationType } : {}),
+            meetingNotificationCategory: normalized.category,
+          };
+
+          const currentSlug = getActiveCompanySlug() || undefined;
+          const { url: actionUrl } = getNotificationNavigationTarget(
+            { type: 'meeting', metadata },
+            userRole,
+            currentSlug,
+          );
 
           return {
-            id: `backend-meeting-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
+            id: `backend-meeting-${normalized.backendId}`,
+            backendId: normalized.backendId,
+            userId: normalized.userId,
+            title: normalized.title,
+            message: normalized.message,
             type: 'meeting',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
-            actionUrl: '/meetings',
-            metadata: {
-              meetingId: String(notification.meeting_id),
-            },
+            read: normalized.read,
+            createdAt: resolveNotificationTimestamp(normalized.rawCreatedAt),
+            actionUrl,
+            metadata,
           };
         }, []);
 

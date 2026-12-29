@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellOff, Check, X, Clock, AlertCircle, CheckCircle, FileText, Calendar, Loader2, IndianRupee, Home, Video, MessageSquare, Briefcase, UserPlus, UserCheck, Wallet } from 'lucide-react';
+import { Bell, BellOff, BellRing, Check, X, Clock, AlertCircle, CheckCircle, FileText, Calendar, Loader2, IndianRupee, Home, Video, MessageSquare, Briefcase, UserPlus, UserCheck, Wallet } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,6 +22,7 @@ import {
   filterAccessibleNotifications,
   isHiringNotificationLike,
 } from '@/utils/hiringNotifications';
+import { isMeetingReminderNotification } from '@/utils/meetingNotifications';
 
 export const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
@@ -154,8 +155,11 @@ export const NotificationBell: React.FC = () => {
     }
   };
 
-  const getNotificationIcon = (type: string) => {
-    switch (type) {
+  const getNotificationIcon = (notification: Notification) => {
+    if (isMeetingReminderNotification(notification)) {
+      return <BellRing className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />;
+    }
+    switch (notification.type) {
       case 'leave':
         return <Calendar className="h-5 w-5 text-purple-500" />;
       case 'task':
@@ -216,8 +220,11 @@ export const NotificationBell: React.FC = () => {
     }
   };
 
-  const getModuleLabel = (type: string) => {
-    switch (type) {
+  const getModuleLabel = (notification: Notification) => {
+    if (isMeetingReminderNotification(notification)) {
+      return 'Reminder';
+    }
+    switch (notification.type) {
       case 'leave':
         return 'Leave';
       case 'task':
@@ -252,7 +259,7 @@ export const NotificationBell: React.FC = () => {
     >
       <div className="flex gap-3 w-full min-w-0 items-start">
         <div className="flex-shrink-0 mt-0.5">
-          {getNotificationIcon(notification.type)}
+          {getNotificationIcon(notification)}
         </div>
         <div className="flex-1 space-y-1.5 min-w-0 max-w-full overflow-hidden">
           <div className="flex items-start justify-between gap-2 w-full">
@@ -283,7 +290,7 @@ export const NotificationBell: React.FC = () => {
           <div className="flex items-center justify-between pt-1 gap-2 flex-wrap w-full">
             <div className="flex items-center gap-2 flex-wrap min-w-0">
               <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-700 dark:text-slate-300 flex-shrink-0">
-                {getModuleLabel(notification.type)}
+                {getModuleLabel(notification)}
               </span>
               <p className="text-[10px] text-muted-foreground whitespace-nowrap">
                 {(() => {

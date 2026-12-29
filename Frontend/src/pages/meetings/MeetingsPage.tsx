@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
     Video,
     Plus,
@@ -67,6 +68,7 @@ import {
 } from "@/utils/meetingReminders";
 import { MeetingReminderSelector } from "@/components/meetings/MeetingReminderSelector";
 import { formatReminderDurationLabel } from "@/utils/meetingReminderUI";
+import { parseMeetingNavigationParams } from "@/utils/meetingNotifications";
 
 interface Meeting {
     id: number;
@@ -262,6 +264,8 @@ const MeetingsPage: React.FC = () => {
     const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
     const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
     const [viewMeeting, setViewMeeting] = useState<Meeting | null>(null);
+    const [searchParams, setSearchParams] = useSearchParams();
+    const lastConsumedMeetingParamRef = useRef<string | null>(null);
     const [participantSearchQuery, setParticipantSearchQuery] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [formErrors, setFormErrors] = useState<MeetingFormErrors>({});
@@ -662,6 +666,91 @@ useEffect(() => {
         loadEmployeeProjectMembers(projects.length > 0 ? projects : undefined);
     }
 }, [isCreateDialogOpen, isEmployee]);
+
+useEffect(() => {
+    const rawMeetingParam = searchParams.get("meetingId");
+    const rawProjectParam = searchParams.get("projectId");
+    if (!rawMeetingParam) {
+        lastConsumedMeetingParamRef.current = null;
+        return;
+    }
+
+    const intentKey = `${rawMeetingParam}:${rawProjectParam ?? ""}`;
+    if (lastConsumedMeetingParamRef.current === intentKey || loading) {
+        return;
+    }
+
+    const { meetingId, projectId } = parseMeetingNavigationParams(searchParams.toString());
+    const clearParams = () => {
+        const next = new URLSearchParams(searchParams);
+        next.delete("meetingId");
+        next.delete("projectId");
+        setSearchParams(next, { replace: true });
+    };
+
+    if (!meetingId) {
+        lastConsumedMeetingParamRef.current = intentKey;
+        clearParams();
+        return;
+    }
+
+    const matchesTarget = (m: Meeting) =>
+        m.id === meetingId && (!projectId || m.project_id === projectId);
+    const foundLocal =
+        meetings.find(matchesTarget) || myMeetings.find(matchesTarget);
+
+    if (foundLocal) {
+        lastConsumedMeetingParamRef.current = intentKey;
+        setViewMeeting(foundLocal);
+        clearParams();
+        return;
+    }
+
+    let cancelled = false;
+    lastConsumedMeetingParamRef.current = intentKey;
+
+    const lookupMeeting = async () => {
+        try {
+            const raw = projectId
+                ? await apiService.getProjectMeeting(projectId, meetingId)
+                : await apiService.getMeeting(meetingId);
+            if (cancelled) return;
+            const normalized = normalizeMeeting(raw);
+            if (normalized?.id) {
+                setViewMeeting(normalized);
+            } else {
+                toast({
+                    title: "Meeting Unavailable",
+                    description: "This meeting could not be found or may have been deleted.",
+                    variant: "destructive",
+                });
+            }
+        } catch (err: unknown) {
+            if (cancelled) return;
+            const status =
+                err && typeof err === "object" && "status" in err
+                    ? Number((err as { status?: unknown }).status)
+                    : undefined;
+            toast({
+                title: status === 403 ? "Access Denied" : "Meeting Unavailable",
+                description:
+                    status === 403
+                        ? "You do not have permission to view this meeting."
+                        : "This meeting could not be found or may have been cancelled.",
+                variant: "destructive",
+            });
+        } finally {
+            if (!cancelled) {
+                clearParams();
+            }
+        }
+    };
+
+    void lookupMeeting();
+    return () => {
+        cancelled = true;
+    };
+}, [searchParams, setSearchParams, loading, meetings, myMeetings]);
 
 
 

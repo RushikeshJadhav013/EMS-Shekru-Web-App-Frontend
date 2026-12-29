@@ -191,6 +191,10 @@ export interface NotificationRouteSource {
     taskId?: string;
     wfhId?: string;
     attendanceId?: string;
+    meetingId?: string;
+    projectId?: string;
+    notificationType?: string;
+    meetingNotificationCategory?: string;
     chatId?: string;
     senderId?: string;
     expenseId?: string;
@@ -280,7 +284,17 @@ export const getNotificationNavigationTarget = (
   }
 
   if (notification.type === 'meeting') {
-    return { url: `${slugPrefix}/meetings` };
+    const meetingId = notification.metadata?.meetingId;
+    const projectId = notification.metadata?.projectId;
+    const params = new URLSearchParams();
+    if (meetingId && /^\d+$/.test(String(meetingId).trim()) && Number(meetingId) > 0) {
+      params.set('meetingId', String(meetingId).trim());
+    }
+    if (projectId && /^\d+$/.test(String(projectId).trim()) && Number(projectId) > 0) {
+      params.set('projectId', String(projectId).trim());
+    }
+    const query = params.toString();
+    return { url: `${slugPrefix}/meetings${query ? `?${query}` : ''}` };
   }
 
   if (notification.type === 'salary') {
