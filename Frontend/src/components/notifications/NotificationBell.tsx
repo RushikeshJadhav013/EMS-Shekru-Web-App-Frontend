@@ -17,6 +17,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useNotificationSound } from '@/hooks/useNotificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
 import { getNotificationNavigationTarget } from '@/utils/navigation';
+import {
+  canAccessHiringNotifications,
+  filterAccessibleNotifications,
+  isHiringNotificationLike,
+} from '@/utils/hiringNotifications';
 
 export const NotificationBell: React.FC = () => {
   const navigate = useNavigate();
@@ -57,14 +62,21 @@ export const NotificationBell: React.FC = () => {
     return stored === null ? true : stored === 'true';
   };
 
-  // Show ONLY unread notifications in the Notification Panel (newest first)
+  // Show ONLY unread accessible notifications in the Notification Panel (newest first)
+  const canSeeHiring = useMemo(
+    () => canAccessHiringNotifications(user),
+    [user],
+  );
+
   const allNotifications = useMemo(
     () =>
-      notifications
+      filterAccessibleNotifications(notifications, user)
         .filter((n) => !n.read)
         .sort((a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt)),
-    [notifications],
+    [notifications, user],
   );
+
+  const visibleUnreadCount = allNotifications.length;
 
   // Group unread notifications by type (maintaining sort order)
   const leaveNotifications = useMemo(() => allNotifications.filter(n => n.type === 'leave'), [allNotifications]);
@@ -74,7 +86,10 @@ export const NotificationBell: React.FC = () => {
   const meetingNotifications = useMemo(() => allNotifications.filter(n => n.type === 'meeting'), [allNotifications]);
   const chatNotifications = useMemo(() => allNotifications.filter(n => n.type === 'chat'), [allNotifications]);
   const attendanceNotifications = useMemo(() => allNotifications.filter(n => n.type === 'attendance'), [allNotifications]);
-  const hiringNotifications = useMemo(() => allNotifications.filter(n => n.type === 'hiring'), [allNotifications]);
+  const hiringNotifications = useMemo(
+    () => (canSeeHiring ? allNotifications.filter(n => n.type === 'hiring') : []),
+    [allNotifications, canSeeHiring],
+  );
   const projectNotifications = useMemo(() => allNotifications.filter(n => n.type === 'project'), [allNotifications]);
   const expenseNotifications = useMemo(() => allNotifications.filter(n => n.type === 'expenses'), [allNotifications]);
   const salaryNotifications = useMemo(() => allNotifications.filter(n => n.type === 'salary'), [allNotifications]);
@@ -119,6 +134,9 @@ export const NotificationBell: React.FC = () => {
 
   const handleNotificationClick = (notification: Notification) => {
     setIsOpen(false);
+    if (isHiringNotificationLike(notification) && !canAccessHiringNotifications(user)) {
+      return;
+    }
     if (!notification.read) {
       void markAsRead(notification.id);
     }
@@ -127,7 +145,7 @@ export const NotificationBell: React.FC = () => {
   };
 
   const handleMarkAllAsRead = async () => {
-    if (isMarkingAll || unreadCount === 0) return;
+    if (isMarkingAll || visibleUnreadCount === 0) return;
     setIsMarkingAll(true);
     try {
       await markAllAsRead();
@@ -323,10 +341,10 @@ export const NotificationBell: React.FC = () => {
           size="icon"
           className="relative h-10 w-10 rounded-lg border border-[#5e5b5b] hover:bg-blue-50 dark:hover:bg-blue-950 transition-all duration-300 hover:scale-110"
         >
-          <Bell className={`h-5 w-5 text-blue-600 dark:text-blue-400 ${unreadCount > 0 ? 'animate-shake' : ''}`} />
-          {unreadCount > 0 && (
+          <Bell className={`h-5 w-5 text-blue-600 dark:text-blue-400 ${visibleUnreadCount > 0 ? 'animate-shake' : ''}`} />
+          {visibleUnreadCount > 0 && (
             <span className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-gradient-to-r from-red-500 to-rose-600 text-[10px] font-bold text-white flex items-center justify-center animate-pulse shadow-lg border-2 border-white dark:border-gray-900">
-              {unreadCount > 9 ? '9+' : unreadCount}
+              {visibleUnreadCount > 9 ? '9+' : visibleUnreadCount}
             </span>
           )}
         </Button>
@@ -362,7 +380,7 @@ export const NotificationBell: React.FC = () => {
               variant="outline"
               size="sm"
               onClick={handleMarkAllAsRead}
-              disabled={unreadCount === 0 || isMarkingAll}
+              disabled={visibleUnreadCount === 0 || isMarkingAll}
               className="flex-1 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 shadow-sm"
             >
               {isMarkingAll ? (
@@ -392,9 +410,9 @@ export const NotificationBell: React.FC = () => {
                   className="rounded-none border-b-2 border-transparent data-[state=active]:border-blue-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
                 >
                   <span className="text-xs font-semibold uppercase tracking-wider">All</span>
-                  {unreadCount > 0 && (
+                  {visibleUnreadCount > 0 && (
                     <Badge className="ml-2 h-5 min-w-[20px] rounded-full p-0 flex items-center justify-center text-[10px] bg-red-600 text-white border-0 shadow-sm animate-pulse">
-                      {unreadCount}
+                      {visibleUnreadCount}
                     </Badge>
                   )}
                 </TabsTrigger>
@@ -491,7 +509,7 @@ export const NotificationBell: React.FC = () => {
                   </TabsTrigger>
                 )}
 
-                {hiringNotifications.length > 0 && (
+                {canSeeHiring && hiringNotifications.length > 0 && (
                   <TabsTrigger
                     value="hiring"
                     className="rounded-none border-b-2 border-transparent data-[state=active]:border-pink-500 data-[state=active]:bg-transparent px-4 py-3 transition-colors hover:bg-muted/50"
@@ -646,17 +664,19 @@ export const NotificationBell: React.FC = () => {
                 )}
               </TabsContent>
 
-              <TabsContent value="hiring" className="m-0 divide-y w-full max-w-full overflow-hidden">
-                {hiringNotifications.length === 0 ? (
-                  <div className="flex items-center justify-center py-8 text-muted-foreground">
-                    <p className="text-sm">No hiring notifications</p>
-                  </div>
-                ) : (
-                  hiringNotifications.map((notification) => (
-                    <NotificationItem key={notification.id} notification={notification} />
-                  ))
-                )}
-              </TabsContent>
+              {canSeeHiring && (
+                <TabsContent value="hiring" className="m-0 divide-y w-full max-w-full overflow-hidden">
+                  {hiringNotifications.length === 0 ? (
+                    <div className="flex items-center justify-center py-8 text-muted-foreground">
+                      <p className="text-sm">No hiring notifications</p>
+                    </div>
+                  ) : (
+                    hiringNotifications.map((notification) => (
+                      <NotificationItem key={notification.id} notification={notification} />
+                    ))
+                  )}
+                </TabsContent>
+              )}
 
               <TabsContent value="project" className="m-0 divide-y w-full max-w-full overflow-hidden">
                 {projectNotifications.length === 0 ? (

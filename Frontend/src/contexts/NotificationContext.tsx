@@ -1,10 +1,26 @@
 /* eslint-disable react-refresh/only-export-components */
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useAuth } from './AuthContext';
-import { apiService } from '@/lib/api';
+import { apiService, STAFFLY_SCOPE_CHANGED_EVENT } from '@/lib/api';
 import { playNotificationChime, unlockAudio } from '@/utils/notificationSound';
 import { useDesktopNotification } from '@/hooks/useDesktopNotification';
-import { getAttendanceNavigationUrl, getChatNavigationUrl, getExpenseNavigationUrl, getNotificationNavigationTarget, getRoleBasePath, normalizeRole } from '@/utils/navigation';
+import {
+  getActiveCompanySlug,
+  getAttendanceNavigationUrl,
+  getChatNavigationUrl,
+  getExpenseNavigationUrl,
+  getNotificationNavigationTarget,
+  getRoleBasePath,
+  normalizeRole,
+} from '@/utils/navigation';
+import {
+  buildNotificationScopeKey,
+  canAccessHiringNotifications,
+  canMarkNotificationAsReadForUser,
+  filterAccessibleNotifications,
+  isHiringNotificationLike,
+  isValidPositiveNotificationId,
+} from '@/utils/hiringNotifications';
 import { canApproveOrRejectExpense, expensesService, isExpenseOwnedByUser, type ExpenseOut } from '@/services/expensesService';
 import { getCategoryLabel } from '@/constants/expenseConstants';
 import { toast } from '@/hooks/use-toast';
@@ -477,6 +493,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scopeRevision, setScopeRevision] = useState(0);
   const pollIntervalRef = useRef<number | null>(null);
   const pollIdleTimeoutRef = useRef<number | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -484,6 +501,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const lastFetchRef = useRef<number>(0);
   const endpointPollHealthRef = useRef<Map<string, EndpointPollHealth>>(new Map());
   const endpointHealthScopeRef = useRef<string>('');
+  const fetchGenerationRef = useRef<number>(0);
+  const previousScopeKeyRef = useRef<string>('');
   // -1 means "baseline not yet established" — avoids sound on initial load
   const previousUnreadCountRef = useRef<number>(-1);
   const isFetchingRef = useRef<boolean>(false);
@@ -494,6 +513,25 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const readMutationCounterRef = useRef<number>(0);
   const inFlightReadIdsRef = useRef<Set<string>>(new Set());
   const confirmedReadMutationSeqRef = useRef<Map<string, number>>(new Map());
+
+  const activeCompanySlug = getActiveCompanySlug();
+  const activeCompanyId = typeof window !== 'undefined' ? localStorage.getItem('companyId') : null;
+  const activeBranchId = typeof window !== 'undefined' ? localStorage.getItem('branchId') : null;
+  const activeScopeKey = useMemo(
+    () =>
+      buildNotificationScopeKey(user, {
+        companySlug: activeCompanySlug,
+        companyId: activeCompanyId,
+        branchId: activeBranchId,
+      }),
+    // scopeRevision triggers re-evaluation when localStorage tenant/scope mutates outside React user state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [user, activeCompanySlug, activeCompanyId, activeBranchId, scopeRevision],
+  );
+  const activeScopeKeyRef = useRef<string>(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
+  const activeUserRef = useRef(user);
+  activeUserRef.current = user;
 
   useEffect(() => {
     notificationsRef.current = notifications;
@@ -509,44 +547,48 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const userId = user?.id;
 
   useEffect(() => {
-        if (!userId) {
-          setNotifications([]);
-          return;
-        }
+    if (!userId) {
+      setNotifications([]);
+      return;
+    }
 
-        const stored = localStorage.getItem(`notifications_${userId}`);
-        if (stored) {
-          try {
-            const parsed: Notification[] = JSON.parse(stored);
-            const normalized = Array.isArray(parsed)
-              ? parsed.map((n) =>
-                isExpenseNotificationLike(n)
-                  ? { ...n, type: 'expenses' as const }
-                  : isWFHNotificationLike(n)
-                    ? { ...n, type: 'wfh' as const }
-                    : n
-              )
-              : [];
-            setNotifications(normalized);
-          } catch (error) {
-            console.error('Failed to parse stored notifications', error);
-            localStorage.removeItem(`notifications_${userId}`);
-            setNotifications([]);
-          }
-        } else {
-          setNotifications([]);
-        }
-      }, [userId]);
+    const stored = localStorage.getItem(`notifications_${userId}`);
+    if (stored) {
+      try {
+        const parsed: Notification[] = JSON.parse(stored);
+        const normalized = Array.isArray(parsed)
+          ? parsed.map((n) =>
+            isExpenseNotificationLike(n)
+              ? { ...n, type: 'expenses' as const }
+              : isWFHNotificationLike(n)
+                ? { ...n, type: 'wfh' as const }
+                : n
+          )
+          : [];
+        const accessible = filterAccessibleNotifications(normalized, user);
+        setNotifications(accessible);
+      } catch (error) {
+        console.error('Failed to parse stored notifications', error);
+        localStorage.removeItem(`notifications_${userId}`);
+        setNotifications([]);
+      }
+    } else {
+      setNotifications([]);
+    }
+  }, [userId, user]);
 
-useEffect(() => {
-  if (!user) return;
-  const localNotifications = notifications.filter((notification) => !notification.backendId);
-  if (localNotifications.length > 0) {
-    localStorage.setItem(`notifications_${user.id}`, JSON.stringify(localNotifications));
-  } else {
-    localStorage.removeItem(`notifications_${user.id}`);
-  }
-}, [notifications, user]);
+  useEffect(() => {
+    if (!user) return;
+    const accessibleLocal = filterAccessibleNotifications(
+      notifications.filter((notification) => !notification.backendId),
+      user,
+    );
+    if (accessibleLocal.length > 0) {
+      localStorage.setItem(`notifications_${user.id}`, JSON.stringify(accessibleLocal));
+    } else {
+      localStorage.removeItem(`notifications_${user.id}`);
+    }
+  }, [notifications, user]);
 
 // Sound is handled by the notificationSound utility imported above
 
@@ -809,19 +851,23 @@ useEffect(() => {
         }, []);
 
         const mapBackendHiringNotification = useCallback((notification: BackendHiringNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+          if (!notification || !canAccessHiringNotifications(activeUserRef.current)) {
+            return null;
+          }
+          const notificationUserId = String(notification.user_id ?? '');
+          if (currentUserId && notificationUserId && notificationUserId !== currentUserId) return null;
+          if (!isValidPositiveNotificationId(notification.notification_id)) return null;
 
           const actionUrl = userRole ? `${getRoleBasePath(userRole)}/hiring` : '/hiring';
 
           return {
             id: `backend-hiring-${notification.notification_id}`,
             backendId: notification.notification_id,
-            userId: notificationUserId,
+            userId: notificationUserId || (currentUserId || ''),
             title: notification.title,
             message: notification.message,
             type: 'hiring',
-            read: notification.is_read,
+            read: Boolean(notification.is_read),
             createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
             actionUrl,
             metadata: {},
@@ -932,6 +978,8 @@ useEffect(() => {
           const now = Date.now();
           if (!isManualRefresh && !bypassThrottle && (now - lastFetchRef.current) < MIN_FETCH_INTERVAL_MS) return;
 
+          const requestGeneration = ++fetchGenerationRef.current;
+          const requestScopeKey = activeScopeKeyRef.current;
           const fetchStartMutationSeq = readMutationCounterRef.current;
           isFetchingRef.current = true;
           lastFetchRef.current = now;
@@ -943,8 +991,8 @@ useEffect(() => {
           setError(null);
 
           try {
-              const unwrap = <T,>(result: PromiseSettledResult<unknown>): T[] => {
-                if (result.status === 'fulfilled' && result.value) {
+              const unwrap = <T,>(result?: PromiseSettledResult<unknown>): T[] => {
+                if (result && result.status === 'fulfilled' && result.value) {
                   const val = result.value;
                   if (Array.isArray(val)) return val as T[];
                   if (typeof val === 'object' && val !== null) {
@@ -978,8 +1026,12 @@ useEffect(() => {
               const userRole = (user.role || '').toLowerCase();
               const normUserRole = normalizeWfhRole(userRole);
               const isAdminUser = normUserRole === 'admin';
-              const activeCompanySlug = (localStorage.getItem('company_slug') || '').trim() || 'default';
-              const healthScope = `${activeCompanySlug}:${currentUserId}:${userRole || 'unknown'}`;
+              const currentSlug = getActiveCompanySlug() || undefined;
+              const isHiringAuthorized = canAccessHiringNotifications(user, {
+                companySlug: currentSlug,
+              });
+              const activeCompanySlug = currentSlug || 'default';
+              const healthScope = `${activeScopeKeyRef.current || activeCompanySlug}:${currentUserId}:${userRole || 'unknown'}`;
 
               if (endpointHealthScopeRef.current !== healthScope) {
                 endpointHealthScopeRef.current = healthScope;
@@ -987,6 +1039,7 @@ useEffect(() => {
               }
 
               const pollSignal = abortControllerRef.current?.signal;
+              let hiringDeniedByBackend = false;
               const runEndpointFetch = async (
                 endpointKey: string,
                 fetcher: () => Promise<unknown>,
@@ -998,6 +1051,10 @@ useEffect(() => {
                 if (existing?.blockedStatus === 403 || existing?.blockedStatus === 404) {
                   // Confirmed 403 Forbidden or 404 Not Found for this user/company/role:
                   // do not hammer this endpoint on automatic polls or visibility refreshes.
+                  if (endpointKey === 'hiring' && existing.blockedStatus === 403) {
+                    hiringDeniedByBackend = true;
+                    return [];
+                  }
                   if (!isManualRefresh || existing.blockedStatus === 404) {
                     return [];
                   }
@@ -1020,6 +1077,9 @@ useEffect(() => {
                       ? Number((err as { status?: unknown }).status)
                       : undefined;
                   if (status === 403 || status === 404) {
+                    if (endpointKey === 'hiring' && status === 403) {
+                      hiringDeniedByBackend = true;
+                    }
                     endpointPollHealthRef.current.set(stateKey, {
                       blockedStatus: status,
                       consecutiveErrors: (existing?.consecutiveErrors ?? 0) + 1,
@@ -1040,41 +1100,70 @@ useEffect(() => {
                 }
               };
 
-              // ✅ FIX: Do NOT pass slug to apiService methods.
-              // apiService.request() already auto-injects company_slug from localStorage.
-              const basePromises: Promise<unknown>[] = [
-                runEndpointFetch('tasks', () => apiService.getTaskNotifications(undefined, pollSignal)),
-                runEndpointFetch('leave', () => apiService.getLeaveNotifications(undefined, pollSignal)),
-                runEndpointFetch('shift', () => apiService.getShiftNotifications(undefined, pollSignal)),
-                runEndpointFetch('wfh', () => apiService.getWFHNotifications(undefined, pollSignal)),
-                runEndpointFetch('meetings', () => apiService.getMeetingNotifications(undefined, pollSignal)),
-                runEndpointFetch('salary', () => apiService.getSalaryNotifications(undefined, pollSignal)),
-                runEndpointFetch('projects', () => apiService.getProjectNotifications(undefined, pollSignal)),
-                runEndpointFetch('chats', () => apiService.getChatNotifications(undefined, pollSignal)),
-                runEndpointFetch('attendance', () => apiService.getAttendanceNotifications(undefined, pollSignal)),
-                runEndpointFetch('hiring', () => apiService.getHiringNotifications(undefined, pollSignal)),
-                runEndpointFetch('expenses', () => apiService.getExpenseNotifications(undefined, pollSignal)),
-                runEndpointFetch('expenses-list', () => expensesService.getExpenses({ limit: 100 })),
+              // Build named endpoint tasks so skipping unauthorized categories never shifts array indexes.
+              const endpointTasks: Array<{ key: string; isCore?: boolean; run: () => Promise<unknown> }> = [
+                { key: 'tasks', isCore: true, run: () => runEndpointFetch('tasks', () => apiService.getTaskNotifications(undefined, pollSignal)) },
+                { key: 'leave', isCore: true, run: () => runEndpointFetch('leave', () => apiService.getLeaveNotifications(undefined, pollSignal)) },
+                { key: 'shift', isCore: true, run: () => runEndpointFetch('shift', () => apiService.getShiftNotifications(undefined, pollSignal)) },
+                { key: 'wfh', isCore: true, run: () => runEndpointFetch('wfh', () => apiService.getWFHNotifications(undefined, pollSignal)) },
+                { key: 'meetings', isCore: true, run: () => runEndpointFetch('meetings', () => apiService.getMeetingNotifications(undefined, pollSignal)) },
+                { key: 'salary', isCore: true, run: () => runEndpointFetch('salary', () => apiService.getSalaryNotifications(undefined, pollSignal)) },
+                { key: 'projects', isCore: true, run: () => runEndpointFetch('projects', () => apiService.getProjectNotifications(undefined, pollSignal)) },
+                { key: 'chats', isCore: true, run: () => runEndpointFetch('chats', () => apiService.getChatNotifications(undefined, pollSignal)) },
+                { key: 'attendance', isCore: true, run: () => runEndpointFetch('attendance', () => apiService.getAttendanceNotifications(undefined, pollSignal)) },
               ];
 
-              if (isAdminUser) {
-                basePromises.push(runEndpointFetch('admin-wfh', () => apiService.getAllWFHRequests()));
-                basePromises.push(runEndpointFetch('admin-employees', () => apiService.getEmployees()));
+              if (isHiringAuthorized) {
+                endpointTasks.push({
+                  key: 'hiring',
+                  isCore: true,
+                  run: () => runEndpointFetch('hiring', () => apiService.getHiringNotifications(undefined, pollSignal)),
+                });
               }
 
-              const results = await Promise.allSettled(basePromises);
+              endpointTasks.push(
+                { key: 'expenses', isCore: true, run: () => runEndpointFetch('expenses', () => apiService.getExpenseNotifications(undefined, pollSignal)) },
+                { key: 'expenses-list', run: () => runEndpointFetch('expenses-list', () => expensesService.getExpenses({ limit: 100 })) },
+              );
 
-              // Unpack every fulfilled result independently so a 403 on shifts or salary never blocks leaves or WFH!
-              if (results[0].status === 'fulfilled') allFetchedTasks.push(...unwrap<BackendTaskNotification>(results[0]));
-              if (results[1].status === 'fulfilled') allFetchedLeaves.push(...unwrap<BackendLeaveNotification>(results[1]));
-              if (results[2].status === 'fulfilled') allFetchedShifts.push(...unwrap<BackendShiftNotification>(results[2]));
-              if (results[3].status === 'fulfilled') allFetchedWFH.push(...unwrap<BackendWFHNotification>(results[3]));
-              if (results[4].status === 'fulfilled') allFetchedMeetings.push(...unwrap<BackendMeetingNotification>(results[4]));
-              if (results[5].status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(results[5]));
-              if (results[6].status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(results[6]));
-              if (results[7].status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(results[7]));
-              if (results[8].status === 'fulfilled') {
-                const rawAttendance = unwrap<RawNotificationRecord>(results[8]);
+              if (isAdminUser) {
+                endpointTasks.push(
+                  { key: 'admin-wfh', run: () => runEndpointFetch('admin-wfh', () => apiService.getAllWFHRequests()) },
+                  { key: 'admin-employees', run: () => runEndpointFetch('admin-employees', () => apiService.getEmployees()) },
+                );
+              }
+
+              const settled = await Promise.allSettled(endpointTasks.map((task) => task.run()));
+
+              // Discard stale response if user logged out, changed role, or switched company/branch mid-flight
+              if (
+                pollSignal?.aborted ||
+                fetchGenerationRef.current !== requestGeneration ||
+                activeScopeKeyRef.current !== requestScopeKey ||
+                !activeUserRef.current
+              ) {
+                return;
+              }
+
+              const resultsByKey = new Map<string, PromiseSettledResult<unknown>>();
+              endpointTasks.forEach((task, idx) => {
+                resultsByKey.set(task.key, settled[idx]);
+              });
+
+              const getResult = (key: string) => resultsByKey.get(key);
+
+              // Unpack every fulfilled result independently by key
+              if (getResult('tasks')?.status === 'fulfilled') allFetchedTasks.push(...unwrap<BackendTaskNotification>(getResult('tasks')));
+              if (getResult('leave')?.status === 'fulfilled') allFetchedLeaves.push(...unwrap<BackendLeaveNotification>(getResult('leave')));
+              if (getResult('shift')?.status === 'fulfilled') allFetchedShifts.push(...unwrap<BackendShiftNotification>(getResult('shift')));
+              if (getResult('wfh')?.status === 'fulfilled') allFetchedWFH.push(...unwrap<BackendWFHNotification>(getResult('wfh')));
+              if (getResult('meetings')?.status === 'fulfilled') allFetchedMeetings.push(...unwrap<BackendMeetingNotification>(getResult('meetings')));
+              if (getResult('salary')?.status === 'fulfilled') allFetchedSalary.push(...unwrap<BackendSalaryNotification>(getResult('salary')));
+              if (getResult('projects')?.status === 'fulfilled') allFetchedProjects.push(...unwrap<BackendProjectNotification>(getResult('projects')));
+              if (getResult('chats')?.status === 'fulfilled') allFetchedChats.push(...unwrap<BackendChatNotification>(getResult('chats')));
+              const attendanceResult = getResult('attendance');
+              if (attendanceResult?.status === 'fulfilled') {
+                const rawAttendance = unwrap<RawNotificationRecord>(attendanceResult);
                 rawAttendance.forEach((item) => {
                   if (isWFHNotificationLike(item)) {
                     allFetchedWFH.push(item as unknown as BackendWFHNotification);
@@ -1083,19 +1172,34 @@ useEffect(() => {
                   }
                 });
               }
-              if (results[9].status === 'fulfilled') allFetchedHiring.push(...unwrap<BackendHiringNotification>(results[9]));
-              if (results[10].status === 'fulfilled') allFetchedExpenses.push(...unwrap<BackendExpenseNotification>(results[10]));
+              const stillHiringAuthorized =
+                !hiringDeniedByBackend &&
+                canAccessHiringNotifications(activeUserRef.current, { companySlug: currentSlug });
+              if (stillHiringAuthorized && getResult('hiring')?.status === 'fulfilled') {
+                allFetchedHiring.push(...unwrap<BackendHiringNotification>(getResult('hiring')));
+              }
+              if (getResult('expenses')?.status === 'fulfilled') allFetchedExpenses.push(...unwrap<BackendExpenseNotification>(getResult('expenses')));
 
               // Only stop polling if all core notification endpoints failed with 401 (session is expired)
-              const allRejected401 = results.slice(0, 11).every(r => r.status === 'rejected' && r.reason?.status === 401);
+              const coreResults = endpointTasks
+                .filter((task) => task.isCore)
+                .map((task) => resultsByKey.get(task.key))
+                .filter((r): r is PromiseSettledResult<unknown> => Boolean(r));
+              const allRejected401 =
+                coreResults.length > 0 &&
+                coreResults.every(
+                  (r) => r.status === 'rejected' && (r.reason as { status?: number } | undefined)?.status === 401,
+                );
               if (allRejected401) {
                 stopPolling();
                 return;
               }
 
               const wfhMetaById = new Map<string, { requesterId?: string; requesterRole?: string; requesterName?: string }>();
-              const adminWfhRequests = isAdminUser && results[12] ? unwrap<RawWFHRequestRecord>(results[12]) : [];
-              const adminEmployees = isAdminUser && results[13] ? unwrap<RawEmployeeRecord>(results[13]) : [];
+              const adminWfhResult = getResult('admin-wfh');
+              const adminEmployeesResult = getResult('admin-employees');
+              const adminWfhRequests = isAdminUser && adminWfhResult ? unwrap<RawWFHRequestRecord>(adminWfhResult) : [];
+              const adminEmployees = isAdminUser && adminEmployeesResult ? unwrap<RawEmployeeRecord>(adminEmployeesResult) : [];
 
               if (isAdminUser) {
                 const userRoleMap: Record<string, string> = {};
@@ -1187,7 +1291,10 @@ useEffect(() => {
               // Supplement Expense notifications from GET /{company_slug}/expenses/ (and company-scoped cache if restricted)
               // so all Staffly profiles (Admin, HR, Manager, Team Lead, Employee) reliably see expense notifications.
               const supplementedExpenseNotifications: Notification[] = [];
-              const expenseApiResult = results[11]?.status === 'fulfilled' ? (results[11].value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined) : undefined;
+              const expenseListResult = getResult('expenses-list');
+              const expenseApiResult = expenseListResult?.status === 'fulfilled'
+                ? (expenseListResult.value as { restricted?: boolean; expenses?: ExpenseOut[] } | undefined)
+                : undefined;
               let candidateExpenses: CachedOrApiExpense[] = [];
               if (expenseApiResult && !expenseApiResult.restricted && Array.isArray(expenseApiResult.expenses)) {
                 candidateExpenses = expenseApiResult.expenses;
@@ -1329,7 +1436,11 @@ useEffect(() => {
                 });
               }
 
-              const backendNotifications: Notification[] = [
+              const mappedHiringNotifications = stillHiringAuthorized
+                ? allFetchedHiring.map(n => mapBackendHiringNotification(n, userRole, currentUserId))
+                : [];
+
+              const rawCombinedBackendNotifications: Notification[] = [
                 ...allFetchedTasks.map(n => mapBackendTaskNotification(n, userRole, currentUserId)),
                 ...allFetchedLeaves.map(n => mapBackendLeaveNotification(n, userRole, currentUserId)),
                 ...allFetchedShifts.map(n => mapBackendShiftNotification(n, userRole, currentUserId)),
@@ -1340,10 +1451,14 @@ useEffect(() => {
                 ...allFetchedProjects.map(n => mapBackendProjectNotification(n, userRole, currentUserId)),
                 ...allFetchedChats.map(n => mapBackendChatNotification(n, userRole, currentUserId)),
                 ...allFetchedAttendance.map(n => mapBackendAttendanceNotification(n, userRole, currentUserId)),
-                ...allFetchedHiring.map(n => mapBackendHiringNotification(n, userRole, currentUserId)),
+                ...mappedHiringNotifications,
                 ...mappedBackendExpenses,
                 ...supplementedExpenseNotifications,
               ].filter((n): n is Notification => n !== null);
+
+              const backendNotifications = stillHiringAuthorized
+                ? filterAccessibleNotifications(rawCombinedBackendNotifications, activeUserRef.current, { companySlug: currentSlug })
+                : rawCombinedBackendNotifications.filter((n) => !isHiringNotificationLike(n));
 
               const dismissedKey = `dismissed_notifications_${user.id}`;
               const dismissedIds = new Set<string>(JSON.parse(localStorage.getItem(dismissedKey) || '[]') as string[]);
@@ -1362,7 +1477,10 @@ useEffect(() => {
                     .filter(n => n.type === 'expenses' && n.metadata?.expenseId)
                     .map(n => String(n.metadata!.expenseId))
                 );
-                const localOnly = prev.filter((n) => {
+                const accessiblePrev = prev.filter(
+                  (n) => !isHiringNotificationLike(n) || stillHiringAuthorized,
+                );
+                const localOnly = accessiblePrev.filter((n) => {
                   if (n.backendId || isClientPersistedNotificationId(n.id)) return false;
                   if (n.type === 'expenses' && n.metadata?.expenseId && coveredExpenseIds.has(String(n.metadata.expenseId))) {
                     return false;
@@ -1470,10 +1588,34 @@ useEffect(() => {
     }, [user, mapBackendTaskNotification, mapBackendLeaveNotification, mapBackendShiftNotification, mapBackendWFHNotification, mapBackendMeetingNotification, mapBackendSalaryNotification, mapBackendProjectNotification, mapBackendChatNotification, mapBackendAttendanceNotification, mapBackendHiringNotification, mapBackendExpenseNotification, stopPolling, sendDesktopNotification]);
 
     useEffect(() => {
+      const handleScopeChanged = () => {
+        setScopeRevision((rev) => rev + 1);
+      };
+      const handleStorage = (event: StorageEvent) => {
+        if (
+          !event.key ||
+          ['company_slug', 'companyId', 'branchId', 'token', 'userId', 'user'].includes(event.key)
+        ) {
+          setScopeRevision((rev) => rev + 1);
+        }
+      };
+
+      window.addEventListener(STAFFLY_SCOPE_CHANGED_EVENT, handleScopeChanged);
+      window.addEventListener('storage', handleStorage);
+      return () => {
+        window.removeEventListener(STAFFLY_SCOPE_CHANGED_EVENT, handleScopeChanged);
+        window.removeEventListener('storage', handleStorage);
+      };
+    }, []);
+
+    useEffect(() => {
       if (!user) {
         stopPolling();
+        fetchGenerationRef.current += 1;
+        previousScopeKeyRef.current = '';
         initialFetchDoneRef.current = false;
         isFetchingRef.current = false;
+        lastFetchRef.current = 0;
         // Reset sound-gate & endpoint health state on logout
         previousUnreadCountRef.current = -1;
         seenNotificationIdsRef.current = new Set();
@@ -1482,11 +1624,56 @@ useEffect(() => {
         confirmedReadMutationSeqRef.current.clear();
         endpointPollHealthRef.current.clear();
         endpointHealthScopeRef.current = '';
+        setNotifications([]);
         apiService.clearEmployeeLookupCache();
         return;
       }
 
-      if (!initialFetchDoneRef.current) {
+      const prevScope = previousScopeKeyRef.current;
+      const scopeChanged = Boolean(prevScope && prevScope !== activeScopeKey);
+      if (scopeChanged) {
+        const [prevSlug, prevCompId, prevBranchId, prevUid] = prevScope.split(':');
+        const [nextSlug, nextCompId, nextBranchId, nextUid] = activeScopeKey.split(':');
+        const tenantOrUserChanged =
+          prevSlug !== nextSlug ||
+          prevCompId !== nextCompId ||
+          prevBranchId !== nextBranchId ||
+          prevUid !== nextUid;
+
+        fetchGenerationRef.current += 1;
+        if (abortControllerRef.current) {
+          abortControllerRef.current.abort();
+        }
+        if (retryTimeoutRef.current) {
+          window.clearTimeout(retryTimeoutRef.current);
+          retryTimeoutRef.current = null;
+        }
+        isFetchingRef.current = false;
+        lastFetchRef.current = 0;
+        endpointPollHealthRef.current.clear();
+
+        if (tenantOrUserChanged) {
+          previousUnreadCountRef.current = -1;
+          seenNotificationIdsRef.current = new Set();
+          inFlightReadIdsRef.current.clear();
+          confirmedReadMutationSeqRef.current.clear();
+          setNotifications([]);
+        } else {
+          // Same user/tenant but role changed: purge inaccessible Hiring notifications immediately
+          const nextCanAccessHiring = canAccessHiringNotifications(user);
+          if (!nextCanAccessHiring) {
+            setNotifications((prev) => {
+              const filtered = filterAccessibleNotifications(prev, user);
+              previousUnreadCountRef.current = filtered.filter((n) => !n.read).length;
+              return filtered;
+            });
+          }
+        }
+      }
+
+      previousScopeKeyRef.current = activeScopeKey;
+
+      if (!initialFetchDoneRef.current || scopeChanged) {
         initialFetchDoneRef.current = true;
         fetchBackendNotifications(false, true);
       }
@@ -1505,6 +1692,14 @@ useEffect(() => {
         }
       };
 
+      const handleFocus = () => {
+        fetchBackendNotifications(false);
+      };
+
+      const handleOnline = () => {
+        fetchBackendNotifications(false, true);
+      };
+
       const handleWfhUpdated = () => {
         fetchBackendNotifications(false, true);
       };
@@ -1513,19 +1708,27 @@ useEffect(() => {
       };
 
       document.addEventListener('visibilitychange', handleVisibilityChange);
+      window.addEventListener('focus', handleFocus);
+      window.addEventListener('online', handleOnline);
       window.addEventListener('staffly_wfh_updated', handleWfhUpdated);
       window.addEventListener('staffly_expenses_updated', handleExpensesUpdated);
       return () => {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
+        window.removeEventListener('focus', handleFocus);
+        window.removeEventListener('online', handleOnline);
         window.removeEventListener('staffly_wfh_updated', handleWfhUpdated);
         window.removeEventListener('staffly_expenses_updated', handleExpensesUpdated);
         stopPolling();
         if (abortControllerRef.current) abortControllerRef.current.abort();
       };
-    }, [fetchBackendNotifications, stopPolling, user]);
+    }, [activeScopeKey, fetchBackendNotifications, stopPolling, user]);
 
           const addNotification = useCallback((notification: Omit<Notification, 'id' | 'userId' | 'createdAt' | 'read'>) => {
             if (!user || !areNotificationsEnabled()) return;
+
+            if (isHiringNotificationLike(notification) && !canAccessHiringNotifications(user)) {
+              return;
+            }
 
             // Self-filter logic: never notify about actions performed by the current user
             if (notification.metadata?.senderId && String(notification.metadata.senderId) === String(user.id)) {
@@ -1596,16 +1799,25 @@ useEffect(() => {
 
         const markAsRead = useCallback(async (notificationId: string) => {
           const target = notificationsRef.current.find(n => n.id === notificationId);
-          if (!target || target.read) return;
+          if (!target || target.read || inFlightReadIdsRef.current.has(notificationId)) return;
 
+          if (!user) {
+            return;
+          }
+
+          if (isHiringNotificationLike(target) && !canAccessHiringNotifications(user)) {
+            setNotifications(prev => prev.filter(n => !isHiringNotificationLike(n)));
+            return;
+          }
+
+          if (!canMarkNotificationAsReadForUser(target, user)) {
+            return;
+          }
+
+          const callScopeKey = activeScopeKeyRef.current;
           const mutationSeq = ++readMutationCounterRef.current;
           inFlightReadIdsRef.current.add(notificationId);
           setNotifications((prev) => prev.map(n => n.id === notificationId ? { ...n, read: true } : n));
-
-          if (!user) {
-            inFlightReadIdsRef.current.delete(notificationId);
-            return;
-          }
 
           if (target.id.startsWith('wfh-request-')) {
             const readSet = getStoredReadWfhRequestIds(String(user.id));
@@ -1633,9 +1845,15 @@ useEffect(() => {
 
         try {
           await apiService.markNotificationAsRead(target.type, target.backendId);
+          if (activeScopeKeyRef.current !== callScopeKey) {
+            return;
+          }
           confirmedReadMutationSeqRef.current.set(notificationId, mutationSeq);
         } catch (error) {
           console.error('Failed to mark notification as read', error);
+          if (activeScopeKeyRef.current !== callScopeKey) {
+            return;
+          }
           confirmedReadMutationSeqRef.current.delete(notificationId);
           setNotifications(prev => prev.map(n => n.id === notificationId ? { ...n, read: false } : n));
           toast({
@@ -1653,22 +1871,31 @@ useEffect(() => {
           const clientOnlyIds: string[] = [];
           const wfhRequestIdsToPersist: string[] = [];
           const expenseNotifIdsToPersist: string[] = [];
+          let hasUnauthorizedHiring = false;
 
               notificationsRef.current.forEach(n => {
                 if (!n.read) {
+                  if (isHiringNotificationLike(n) && !canMarkNotificationAsReadForUser(n, user)) {
+                    hasUnauthorizedHiring = true;
+                    return;
+                  }
                   if (n.id.startsWith('wfh-request-')) {
                     wfhRequestIdsToPersist.push(n.id);
                     clientOnlyIds.push(n.id);
                   } else if (n.id.startsWith('expense-req-') || n.id.startsWith('expense-status-')) {
                     expenseNotifIdsToPersist.push(n.id);
                     clientOnlyIds.push(n.id);
-                  } else if (n.backendId && n.type) {
+                  } else if (n.backendId && n.type && !inFlightReadIdsRef.current.has(n.id)) {
                     toMark.push({ clientId: n.id, type: n.type, id: n.backendId });
-                  } else {
+                  } else if (!n.backendId) {
                     clientOnlyIds.push(n.id);
                   }
             }
           });
+
+          if (hasUnauthorizedHiring) {
+            setNotifications(prev => prev.filter(n => !isHiringNotificationLike(n) || canAccessHiringNotifications(user)));
+          }
 
           const allTargetIds = [
             ...clientOnlyIds,
@@ -1676,9 +1903,14 @@ useEffect(() => {
           ];
           if (allTargetIds.length === 0) return;
 
+          const callScopeKey = activeScopeKeyRef.current;
           const mutationSeq = ++readMutationCounterRef.current;
           allTargetIds.forEach((id) => inFlightReadIdsRef.current.add(id));
-          setNotifications(prev => prev.map(n => !n.read ? { ...n, read: true } : n));
+          setNotifications(prev =>
+            prev.map(n =>
+              !n.read && canMarkNotificationAsReadForUser(n, user) ? { ...n, read: true } : n,
+            ),
+          );
 
           if (!user) {
             allTargetIds.forEach((id) => inFlightReadIdsRef.current.delete(id));
@@ -1708,6 +1940,11 @@ useEffect(() => {
               const settled = await Promise.allSettled(
                 toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)),
               );
+
+              if (activeScopeKeyRef.current !== callScopeKey) {
+                toMark.forEach((item) => inFlightReadIdsRef.current.delete(item.clientId));
+                return;
+              }
 
               const failedIds: string[] = [];
               settled.forEach((result, idx) => {
@@ -1739,12 +1976,14 @@ useEffect(() => {
           inFlightReadIdsRef.current.delete(item.clientId);
           confirmedReadMutationSeqRef.current.delete(item.clientId);
         });
-        setNotifications(prev => prev.map(n => (revertSet.has(n.id) ? { ...n, read: false } : n)));
-        toast({
-          title: 'Unable to mark all as read',
-          description: 'Please try again.',
-          variant: 'destructive',
-        });
+        if (activeScopeKeyRef.current === callScopeKey) {
+          setNotifications(prev => prev.map(n => (revertSet.has(n.id) ? { ...n, read: false } : n)));
+          toast({
+            title: 'Unable to mark all as read',
+            description: 'Please try again.',
+            variant: 'destructive',
+          });
+        }
       }
     }, [user]);
 
@@ -1763,7 +2002,7 @@ useEffect(() => {
               if (dismissed.length > 1000) dismissed.shift();
               localStorage.setItem(dismissedKey, JSON.stringify(dismissed));
             }
-            if (target.backendId) {
+            if (target.backendId && canMarkNotificationAsReadForUser(target, user)) {
               try {
                 await apiService.markNotificationAsRead(target.type, target.backendId);
               } catch (e) {
@@ -1778,11 +2017,15 @@ useEffect(() => {
     if (user) localStorage.removeItem(`notifications_${user.id}`);
   }, [user]);
 
-  const unreadCount = notifications.filter(n => !n.read).length;
+  const accessibleNotifications = useMemo(
+    () => filterAccessibleNotifications(notifications, user),
+    [notifications, user],
+  );
+  const unreadCount = accessibleNotifications.filter(n => !n.read).length;
   const refreshNotifications = useCallback(() => fetchBackendNotifications(true), [fetchBackendNotifications]);
 
 const contextValue = useMemo(() => ({
-  notifications,
+  notifications: accessibleNotifications,
   unreadCount,
   isLoading,
   error,
@@ -1793,7 +2036,7 @@ const contextValue = useMemo(() => ({
   clearAll,
   refreshNotifications,
   unlockAudioContext: unlockAudio,
-}), [notifications, unreadCount, isLoading, error, addNotification, markAsRead, markAllAsRead, clearNotification, clearAll, refreshNotifications]);
+}), [accessibleNotifications, unreadCount, isLoading, error, addNotification, markAsRead, markAllAsRead, clearNotification, clearAll, refreshNotifications]);
 
 return (
   <NotificationContext.Provider value={contextValue}>

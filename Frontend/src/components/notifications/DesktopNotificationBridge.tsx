@@ -10,6 +10,10 @@ import {
 } from '@/utils/desktopNotifications';
 
 import { getActiveCompanySlug } from '@/utils/navigation';
+import {
+  canAccessHiringNotifications,
+  isHiringRouteTarget,
+} from '@/utils/hiringNotifications';
 
 /**
  * Registers the Service Worker when authenticated and routes desktop notification
@@ -34,6 +38,12 @@ export const DesktopNotificationBridge: React.FC = () => {
         return;
       }
       if (!detail) return;
+      const targetsHiring =
+        String(detail.type || '').toLowerCase() === 'hiring' ||
+        isHiringRouteTarget(detail.url);
+      if (targetsHiring && !canAccessHiringNotifications(user)) {
+        return;
+      }
       if (detail.notificationId) {
         markAsRead(detail.notificationId).catch(() => {
           // Non-critical read-sync failure
@@ -73,7 +83,7 @@ export const DesktopNotificationBridge: React.FC = () => {
         navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
       }
     };
-  }, [markAsRead, navigate, user?.id]);
+  }, [markAsRead, navigate, user]);
 
   return null;
 };

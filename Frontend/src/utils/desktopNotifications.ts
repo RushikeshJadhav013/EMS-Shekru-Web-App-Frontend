@@ -32,6 +32,7 @@ export interface NotificationNavigateDetail {
   url?: string;
   state?: NotificationNavigationTarget['state'];
   notificationId?: string;
+  type?: string;
   userId?: string;
   companySlug?: string;
 }
@@ -288,6 +289,7 @@ export async function showNativeDesktopNotification(
               url: targetUrl,
               state: payload.state,
               notificationId: payload.notificationId,
+              type: payload.type,
               userId: payload.userId,
               companySlug: payload.companySlug,
             },

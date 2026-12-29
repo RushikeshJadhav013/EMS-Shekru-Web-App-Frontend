@@ -1,3 +1,5 @@
+import { isAuthorizedHiringNotificationRole } from './hiringNotifications';
+
 /**
  * Navigation utility functions for role-based and company-scoped routing.
  * Ensures consistent routing across Admin, HR, Manager, Team Lead, and Employee.
@@ -284,7 +286,11 @@ export const getNotificationNavigationTarget = (
   }
 
   if (notification.type === 'hiring') {
-    return { url: `${roleBase}/hiring` };
+    return {
+      url: isAuthorizedHiringNotificationRole(role)
+        ? `${roleBase}/hiring`
+        : roleBase,
+    };
   }
 
   if (notification.type === 'shift') {

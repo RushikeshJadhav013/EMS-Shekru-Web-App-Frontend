@@ -11,6 +11,11 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications, Notification } from '@/contexts/NotificationContext';
 import { getNotificationNavigationTarget } from '@/utils/navigation';
 import {
+  canAccessHiringNotifications,
+  filterAccessibleNotifications,
+  isHiringNotificationLike,
+} from '@/utils/hiringNotifications';
+import {
   Inbox as InboxIcon,
   Archive,
   Trash2,
@@ -41,8 +46,8 @@ export default function Inbox() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState('all');
 
-  // apply user search/tabs
-  const displayNotifications = notifications
+  // apply user role visibility & search/tabs
+  const displayNotifications = filterAccessibleNotifications(notifications, user)
     .filter(n => {
       const matchesSearch = n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         n.message.toLowerCase().includes(searchQuery.toLowerCase());
@@ -66,6 +71,9 @@ export default function Inbox() {
   };
 
   const handleAction = (notification: Notification) => {
+    if (isHiringNotificationLike(notification) && !canAccessHiringNotifications(user)) {
+      return;
+    }
     const { url, state } = getNotificationNavigationTarget(notification, user?.role);
     navigate(url, state ? { state } : undefined);
   };
