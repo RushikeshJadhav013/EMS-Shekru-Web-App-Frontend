@@ -40,7 +40,13 @@ import { apiService, LeaveAllocationConfig, LeaveRequestResponse } from "@/lib/a
 import {
   formatCalendarYMD,
   getInclusiveCalendarDays,
+  getISTYearMonthDay,
 } from "@/utils/istCalendar";
+import { useISTTodayYMD } from "@/hooks/useServerTime";
+import {
+  filterLeaveTransactionsByYear,
+  getAvailableLeaveBalanceYears,
+} from "@/utils/leaveBalance";
 import {
   AlertCircle,
   Building2,
@@ -357,6 +363,26 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
   const [dataWarning, setDataWarning] = useState<string | null>(null);
 
   // Filters & Search
+  const syncedTodayYMD = useISTTodayYMD();
+  const currentISTYear = useMemo(
+    () => Number(syncedTodayYMD.slice(0, 4)) || getISTYearMonthDay().year,
+    [syncedTodayYMD],
+  );
+  const yearOptions = useMemo(
+    () => getAvailableLeaveBalanceYears(currentISTYear, 5),
+    [currentISTYear],
+  );
+  const [selectedYearFilter, setSelectedYearFilter] = useState<string>(() =>
+    String(getISTYearMonthDay().year),
+  );
+  const hasUserSelectedYearRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!hasUserSelectedYearRef.current) {
+      setSelectedYearFilter(String(currentISTYear));
+    }
+  }, [currentISTYear]);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [departmentFilter, setDepartmentFilter] = useState("all");
   const [leaveTypeFilter, setLeaveTypeFilter] = useState("all");
@@ -602,12 +628,16 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
     });
   }, [leaveRecords, employeeSpecificLeaves, parsedConfig.other]);
 
-  // Compute full employee balance rows following Staffly's leave calculation rules
+  // Compute full employee balance rows scoped to the selected calendar year
   const employeeBalanceRows = useMemo<EmployeeBalanceRow[]>(() => {
     return employees.map((emp) => {
-      const transactions = transactionsByUser.get(emp.userId) || [];
+      const allTransactions = transactionsByUser.get(emp.userId) || [];
+      const transactions = filterLeaveTransactionsByYear(
+        allTransactions,
+        selectedYearFilter,
+      );
 
-      // Only APPROVED leaves are deducted; rejected/cancelled/pending are NEVER counted as used.
+      // Only APPROVED leaves within the scoped year are deducted; rejected/cancelled/pending are NEVER counted as used.
       const usedByType = new Map<string, number>();
       transactions.forEach((tx) => {
         if (tx.status !== "approved") return;
@@ -679,7 +709,7 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
         transactions,
       };
     });
-  }, [employees, parsedConfig, transactionsByUser]);
+  }, [employees, parsedConfig, transactionsByUser, selectedYearFilter]);
 
   // Department options merged from directory + employee records
   const departmentOptions = useMemo(() => {
@@ -780,7 +810,7 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
   // Reset pagination whenever filters change
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, departmentFilter, leaveTypeFilter, statusFilter, itemsPerPage]);
+  }, [searchQuery, departmentFilter, leaveTypeFilter, statusFilter, selectedYearFilter, itemsPerPage]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / itemsPerPage));
   const paginatedRows = useMemo(() => {
@@ -1012,7 +1042,35 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
               />
             </div>
 
-            <div className="lg:col-span-3">
+            <div className="lg:col-span-2">
+              <Select
+                value={selectedYearFilter}
+                onValueChange={(val) => {
+                  hasUserSelectedYearRef.current = val !== String(currentISTYear);
+                  setSelectedYearFilter(val);
+                }}
+              >
+                <SelectTrigger
+                  aria-label="Filter Leave Balance Calendar Year"
+                  className="h-10 border-2 border-gray-300 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-950"
+                >
+                  <div className="flex items-center gap-2 truncate">
+                    <CalendarDays className="h-4 w-4 text-muted-foreground shrink-0" />
+                    <SelectValue placeholder="Calendar Year" />
+                  </div>
+                </SelectTrigger>
+                <SelectContent>
+                  {yearOptions.map((yr) => (
+                    <SelectItem key={yr} value={String(yr)}>
+                      {yr}{yr === currentISTYear ? " (Current)" : ""}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="all">All Years</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="lg:col-span-2">
               <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
                 <SelectTrigger className="h-10 border-2 border-gray-300 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-950">
                   <div className="flex items-center gap-2 truncate">
@@ -1031,7 +1089,7 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
               </Select>
             </div>
 
-            <div className="lg:col-span-3">
+            <div className="lg:col-span-2">
               <Select value={leaveTypeFilter} onValueChange={setLeaveTypeFilter}>
                 <SelectTrigger className="h-10 border-2 border-gray-300 dark:border-gray-700 rounded-xl bg-white dark:bg-gray-950">
                   <div className="flex items-center gap-2 truncate">

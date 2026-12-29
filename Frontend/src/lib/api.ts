@@ -16,6 +16,7 @@ import {
   validateTaskReportBlobResponse,
   type TaskReportExportParams,
 } from "@/utils/taskReportExport";
+import { validateCalendarYear } from "@/utils/leaveBalance";
 
 export type {
   TaskReportExportFormat,
@@ -218,15 +219,22 @@ interface LeaveUpdateData {
   leave_session?: string | null;
 }
 
-interface LeaveBalanceItem {
+export interface LeaveBalanceItem {
   leave_type: string;
   allocated: number;
   used: number;
   remaining: number;
+  year?: number;
 }
 
-interface LeaveBalanceResponse {
+export interface LeaveBalanceResponse {
   balances: LeaveBalanceItem[];
+  year?: number;
+}
+
+export interface GetLeaveBalanceOptions {
+  year?: number | null;
+  signal?: AbortSignal;
 }
 
 export interface LeaveAllocationConfig {
@@ -1528,8 +1536,46 @@ class ApiService {
     return this.request(`/leave/${queryString}`);
   }
 
-  async getLeaveBalance(): Promise<LeaveBalanceResponse> {
-    return this.request("/leave/balance");
+  async getLeaveBalance(
+    yearOrOptions?: number | null | GetLeaveBalanceOptions,
+    maybeOptions?: { signal?: AbortSignal } | AbortSignal,
+  ): Promise<LeaveBalanceResponse> {
+    let rawYear: unknown;
+    let signal: AbortSignal | undefined;
+
+    if (
+      yearOrOptions !== null &&
+      typeof yearOrOptions === "object" &&
+      !("aborted" in yearOrOptions)
+    ) {
+      rawYear = yearOrOptions.year;
+      signal = yearOrOptions.signal;
+    } else {
+      rawYear = yearOrOptions;
+    }
+
+    if (maybeOptions) {
+      if (typeof AbortSignal !== "undefined" && maybeOptions instanceof AbortSignal) {
+        signal = maybeOptions;
+      } else if (typeof maybeOptions === "object" && "aborted" in maybeOptions) {
+        signal = maybeOptions as AbortSignal;
+      } else if (typeof maybeOptions === "object" && "signal" in maybeOptions) {
+        signal = (maybeOptions as { signal?: AbortSignal }).signal;
+      }
+    }
+
+    const validation = validateCalendarYear(rawYear);
+    if (!validation.valid) {
+      throw new Error(validation.error || "Invalid calendar year");
+    }
+
+    const query = new URLSearchParams();
+    if (validation.provided && validation.year !== undefined) {
+      query.set("year", String(validation.year));
+    }
+    const queryString = query.toString();
+    const endpoint = queryString ? `/leave/balance?${queryString}` : "/leave/balance";
+    return this.request(endpoint, signal ? { signal } : {});
   }
 
   // Leave Allocation Configuration (Admin only)

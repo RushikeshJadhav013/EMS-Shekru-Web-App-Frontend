@@ -16,6 +16,12 @@ import {
   validateLeaveRequest,
   getLeaveTimingNotice,
 } from "@/utils/leaveUtils";
+import {
+  ensureYearInOptions,
+  extractYearFromLeaveDate,
+  formatLeaveDaysDisplay,
+  getAffectedLeaveBalanceYears,
+} from "@/utils/leaveBalance";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -740,7 +746,30 @@ export default function LeaveManagement() {
     }
   };
 
-  const { leaveBalance, loadLeaveBalance } = useLeaveBalance();
+  const {
+    leaveBalance,
+    currentISTYear,
+    availableYears,
+    getBalanceEntryForYear,
+    loadLeaveBalance,
+    fetchLeaveBalanceForYear,
+    refreshLeaveBalance,
+    invalidateLeaveBalanceYears,
+  } = useLeaveBalance();
+
+  const [selectedBalanceYear, setSelectedBalanceYear] = useState<number>(currentISTYear);
+  const hasPinnedBalanceYearRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!hasPinnedBalanceYearRef.current) {
+      setSelectedBalanceYear(currentISTYear);
+    }
+  }, [currentISTYear]);
+
+  const balanceYearOptions = useMemo(
+    () => ensureYearInOptions(availableYears, selectedBalanceYear),
+    [availableYears, selectedBalanceYear],
+  );
 
   // Leave Allocation Configuration (Admin only)
   const [leaveAllocationConfig, setLeaveAllocationConfig] = useState({
@@ -891,6 +920,17 @@ export default function LeaveManagement() {
   const canViewLeaveBalanceHistory = ["admin", "hr"].includes(
     (user?.role || "").trim().toLowerCase(),
   );
+
+  useEffect(() => {
+    if (!user || !canApply) return;
+    const controller = new AbortController();
+    void fetchLeaveBalanceForYear(selectedBalanceYear, { signal: controller.signal });
+    return () => controller.abort();
+  }, [user, canApply, selectedBalanceYear, fetchLeaveBalanceForYear]);
+
+  const selectedBalanceEntry = getBalanceEntryForYear(selectedBalanceYear);
+  const isViewingHistoricalBalance = selectedBalanceYear !== currentISTYear;
+  const displayedBalance = selectedBalanceEntry.balance;
 
   // determine default tab based on available tabs for the current user
   const getDefaultTab = useCallback(() => {
@@ -1191,7 +1231,7 @@ export default function LeaveManagement() {
       });
 
       // Reload leave balance to reflect new configuration
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
     } catch (error) {
       console.error("Error saving leave allocation config:", error);
       toast({
@@ -1370,11 +1410,22 @@ export default function LeaveManagement() {
             : null
         : null;
 
+    // Apply/validate strictly against operational balance (never historical view selection)
+    const applyTargetYear = extractYearFromLeaveDate(formData.startDate) ?? currentISTYear;
+    const targetYearEntry =
+      applyTargetYear > currentISTYear
+        ? getBalanceEntryForYear(applyTargetYear)
+        : null;
+    const operationalApplyBalance =
+      targetYearEntry && targetYearEntry.lastFetchedAt && targetYearEntry.hasData
+        ? targetYearEntry.balance
+        : leaveBalance;
+
     const validation = validateLeaveRequest(
       formData.type,
       formData.startDate,
       formData.endDate,
-      leaveBalance,
+      operationalApplyBalance,
       formData.reason,
       {
         officeStartTime: resolveLoginStartTimeForDate(formData.startDate),
@@ -1452,10 +1503,22 @@ export default function LeaveManagement() {
         requestDate: getSyncedNowDate(),
       };
 
-      // Refresh leave history from API to get the latest data
+      // Refresh leave history and affected calendar year balances from API
+      const affectedYears = getAffectedLeaveBalanceYears(
+        formData.startDate,
+        formData.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       try {
         await loadLeaveRequests(leaveHistoryPeriod);
-        await loadLeaveBalance();
+        await refreshLeaveBalance(currentISTYear);
+        if (
+          selectedBalanceYear !== currentISTYear &&
+          affectedYears.includes(selectedBalanceYear)
+        ) {
+          await refreshLeaveBalance(selectedBalanceYear);
+        }
       } catch (refreshError) {
         console.error("Error refreshing leave requests:", refreshError);
         // Fallback: add to local state if refresh fails
@@ -1552,13 +1615,23 @@ export default function LeaveManagement() {
       // This ensures both approved and rejected requests appear in Recent Decisions
       setApprovalHistory((prev) => [updatedRequest, ...prev]);
 
-      // Refresh records to ensure consistency
+      // Refresh records and affected balance years to ensure consistency
+      const affectedYears = getAffectedLeaveBalanceYears(
+        request.startDate,
+        request.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       try {
         await Promise.all([
           loadLeaveRequests(leaveHistoryPeriod),
           fetchApprovals(),
           fetchApprovalHistory(),
-          loadLeaveBalance(),
+          refreshLeaveBalance(currentISTYear),
+          ...(selectedBalanceYear !== currentISTYear &&
+          affectedYears.includes(selectedBalanceYear)
+            ? [refreshLeaveBalance(selectedBalanceYear)]
+            : []),
         ]);
       } catch (refreshError) {
         console.error("Error refreshing leave requests:", refreshError);
@@ -1741,8 +1814,29 @@ export default function LeaveManagement() {
         duration_days: durationDays,
         leave_session: editingLeave.leave_session,
       });
+      const affectedYears = Array.from(
+        new Set([
+          ...getAffectedLeaveBalanceYears(
+            editingLeave.startDate,
+            editingLeave.endDate,
+            currentISTYear,
+          ),
+          ...getAffectedLeaveBalanceYears(
+            editFormData.startDate,
+            editFormData.endDate,
+            currentISTYear,
+          ),
+        ]),
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       await loadLeaveRequests(leaveHistoryPeriod);
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
+      if (
+        selectedBalanceYear !== currentISTYear &&
+        affectedYears.includes(selectedBalanceYear)
+      ) {
+        await refreshLeaveBalance(selectedBalanceYear);
+      }
       toast({
         title: "Leave Updated",
         description: "Your leave request has been updated successfully.",
@@ -1801,9 +1895,21 @@ export default function LeaveManagement() {
     try {
       await apiService.deleteLeaveRequest(leaveToDelete.id);
 
-      // Refresh the leave requests and balance
+      // Refresh the leave requests and affected year balance
+      const affectedYears = getAffectedLeaveBalanceYears(
+        leaveToDelete.startDate,
+        leaveToDelete.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       await loadLeaveRequests(leaveHistoryPeriod);
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
+      if (
+        selectedBalanceYear !== currentISTYear &&
+        affectedYears.includes(selectedBalanceYear)
+      ) {
+        await refreshLeaveBalance(selectedBalanceYear);
+      }
 
       // Show success message
       toast({
@@ -2140,18 +2246,19 @@ export default function LeaveManagement() {
     leaveHistoryCustomEndDate,
   ]);
 
-  // Calculate true totals across all leave types since annual might only represent the annual bucket
-  const totalAllocated = leaveBalance.annual.allocated || 0;
-  const totalUsed = leaveBalance.annual.used || 0;
-  const totalRemaining = Math.max(0, totalAllocated - totalUsed);
+  // Calculate totals strictly from the currently displayed balance year (never cross-contaminating years)
+  const totalAllocated = displayedBalance.annual.allocated || 0;
+  const totalRemaining = displayedBalance.annual.remaining ?? 0;
 
-  // Calculate total unpaid days applied (including pending) from history to ensure visibility
+  // Scope unpaid applied count to the selected display calendar year
   const totalUnpaidApplied = useMemo(() => {
     return leaveRequests
-      .filter((req) =>
-        (req.type === "unpaid" || String(req.type).toLowerCase().includes("loss of pay")) &&
-        (req.status === "approved" || req.status === "pending") &&
-        String(req.employeeId) === String(user?.id)
+      .filter(
+        (req) =>
+          (req.type === "unpaid" || String(req.type).toLowerCase().includes("loss of pay")) &&
+          (req.status === "approved" || req.status === "pending") &&
+          String(req.employeeId) === String(user?.id) &&
+          extractYearFromLeaveDate(req.startDate) === selectedBalanceYear,
       )
       .reduce((acc, req) => {
         const spanDays = calculateInclusiveLeaveDays(req.startDate, req.endDate);
@@ -2161,7 +2268,7 @@ export default function LeaveManagement() {
           (session === "before_lunch" || session === "after_lunch" || req.duration_days === 0.5);
         return acc + (isHalfDay ? 0.5 : spanDays);
       }, 0);
-  }, [leaveRequests, user?.id]);
+  }, [leaveRequests, user?.id, selectedBalanceYear]);
 
   // Calculate total columns for tabs based on user permissions
   const colsClass = useMemo(() => {
@@ -2266,33 +2373,120 @@ export default function LeaveManagement() {
 
         {canApply && (
           <TabsContent value="request" className="space-y-4">
+            {/* Balance Calendar Year Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-sm">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span className="text-sm font-black text-black dark:text-white">
+                  Leave Balance — {selectedBalanceYear}
+                </span>
+                <span
+                  className={cn(
+                    "px-2.5 py-0.5 rounded-full text-xs font-bold border",
+                    isViewingHistoricalBalance
+                      ? "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200"
+                      : "bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200",
+                  )}
+                >
+                  {isViewingHistoricalBalance ? "Historical Year (View Only)" : "Current IST Year"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="leave-balance-year-select" className="text-xs font-bold text-black dark:text-white whitespace-nowrap">
+                  Calendar Year:
+                </Label>
+                <Select
+                  value={String(selectedBalanceYear)}
+                  onValueChange={(value) => {
+                    const nextYear = Number(value);
+                    if (Number.isInteger(nextYear)) {
+                      hasPinnedBalanceYearRef.current = nextYear !== currentISTYear;
+                      setSelectedBalanceYear(nextYear);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    id="leave-balance-year-select"
+                    className="h-9 w-[115px] bg-white dark:bg-slate-800 border-2 border-[#000000] text-xs font-bold text-black dark:text-white rounded-xl"
+                  >
+                    <SelectValue placeholder="Year" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {balanceYearOptions.map((yr) => (
+                      <SelectItem key={yr} value={String(yr)}>
+                        {yr}{yr === currentISTYear ? " (Current)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {selectedBalanceEntry.error && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{selectedBalanceEntry.error}</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => refreshLeaveBalance(selectedBalanceYear)}
+                  className="h-7 px-3 text-xs font-bold border-rose-400 text-rose-800 hover:bg-rose-100"
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            {isViewingHistoricalBalance &&
+              !selectedBalanceEntry.isLoading &&
+              !selectedBalanceEntry.error &&
+              selectedBalanceEntry.isEmpty && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>
+                    No leave balance records found for calendar year {selectedBalanceYear}. Leave application forms continue using your {currentISTYear} balance.
+                  </span>
+                </div>
+              )}
+
             {/* Leave Balance Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {[
                 {
                   label: "Total Leaves",
-                  value: `${totalRemaining}/${totalAllocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(totalRemaining)}/${formatLeaveDaysDisplay(totalAllocated)}`,
                   icon: CalendarDays,
                   iconColor: "text-blue-600",
                   iconBg: "bg-blue-50",
                 },
                 {
                   label: "Sick Leave",
-                  value: `${leaveBalance.sick.remaining}/${leaveBalance.sick.allocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(displayedBalance.sick.remaining)}/${formatLeaveDaysDisplay(displayedBalance.sick.allocated)}`,
                   icon: AlertCircle,
                   iconColor: "text-rose-600",
                   iconBg: "bg-rose-50",
                 },
                 {
                   label: "Casual Leave",
-                  value: `${leaveBalance.casual.remaining}/${leaveBalance.casual.allocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(displayedBalance.casual.remaining)}/${formatLeaveDaysDisplay(displayedBalance.casual.allocated)}`,
                   icon: Clock,
                   iconColor: "text-emerald-600",
                   iconBg: "bg-emerald-50",
                 },
                 {
                   label: "Unpaid Leave",
-                  value: Math.max(leaveBalance.unpaid.used, totalUnpaidApplied),
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : formatLeaveDaysDisplay(Math.max(displayedBalance.unpaid.used, totalUnpaidApplied)),
                   icon: FileText,
                   iconColor: "text-slate-600",
                   iconBg: "bg-slate-100",
@@ -2401,7 +2595,7 @@ export default function LeaveManagement() {
                           Casual Leave{" "}
                           {leaveBalance.casual.remaining <= 0
                             ? "(No balance)"
-                            : `(${leaveBalance.casual.remaining} days)`}
+                            : `(${formatLeaveDaysDisplay(leaveBalance.casual.remaining)} days)`}
                         </SelectItem>
                         <SelectItem value="maternity">
                           Maternity Leave
