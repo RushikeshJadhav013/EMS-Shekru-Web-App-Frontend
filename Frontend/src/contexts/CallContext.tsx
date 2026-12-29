@@ -30,6 +30,7 @@ import {
   resolveCallHistoryDisplayInfo,
   type CachedEmployeeProfile,
 } from '@/services/calling/participantResolution';
+import { floatingCallPositionStore } from '@/services/calling/floatingCallPosition';
 import {
   DEFAULT_CALL_PRESENTATION_MODE,
   isCallPresentationMinimizable,
@@ -1410,6 +1411,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         callId: activeCallRef.current?.backendCallId ?? activeCallRef.current?.callId,
         side: 'system',
         event: 'CALL_PRESENTATION_RESET',
+      });
+    }
+    if (floatingCallPositionStore.clearAll()) {
+      logCallDiagnostic({
+        callId: activeCallRef.current?.backendCallId ?? activeCallRef.current?.callId,
+        side: 'system',
+        event: 'FLOATING_POSITION_RESET',
       });
     }
     resetTimer();

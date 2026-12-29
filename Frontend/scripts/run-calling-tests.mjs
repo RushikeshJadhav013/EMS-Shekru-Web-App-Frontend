@@ -95,6 +95,11 @@ const CALLING_SUITES = [
     label: 'Phase 8B.1 Persistent Call & Minimize (18 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8B1.test.ts',
   },
+  {
+    name: 'phase8b2',
+    label: 'Phase 8B.2 Draggable Floating Preview (19 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8B2.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));
