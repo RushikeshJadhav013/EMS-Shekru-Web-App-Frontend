@@ -233,7 +233,16 @@ export function canMarkNotificationAsReadForUser(
   if (!notification || !normalizeScopeToken(user?.id)) {
     return false;
   }
+  const hasExplicitBackendPrefix =
+    typeof notification.id === 'string' &&
+    notification.id.trim().toLowerCase().startsWith('backend-');
+  const hasBackendIdField =
+    notification.backendId !== undefined && notification.backendId !== null;
+
   if (!isHiringNotificationLike(notification)) {
+    if (hasExplicitBackendPrefix || hasBackendIdField) {
+      return isValidPositiveNotificationId(notification.backendId);
+    }
     return true;
   }
   if (!canAccessHiringNotifications(user, options)) {

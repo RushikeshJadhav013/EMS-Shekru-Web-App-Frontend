@@ -190,6 +190,7 @@ export interface NotificationRouteSource {
     leaveId?: string;
     taskId?: string;
     wfhId?: string;
+    attendanceId?: string;
     chatId?: string;
     senderId?: string;
     expenseId?: string;

@@ -49,6 +49,7 @@ export interface Notification {
     requesterName?: string;
     shiftAssignmentId?: string;
     wfhId?: string;
+    attendanceId?: string;
     meetingId?: string;
     chatId?: string;
     msgId?: string;
@@ -181,14 +182,22 @@ type BackendChatNotification = {
 };
 
 type BackendAttendanceNotification = {
-  notification_id: number;
-  user_id: number;
-  attendance_id: number;
-  notification_type: string;
-  title: string;
-  message: string;
-  is_read: boolean;
-  created_at: string;
+  notification_id?: number;
+  id?: number | string;
+  user_id?: number | string | null;
+  recipient_id?: number | string | null;
+  target_user_id?: number | string | null;
+  receiver_id?: number | string | null;
+  attendance_id?: number | string | null;
+  attendanceId?: number | string | null;
+  notification_type?: unknown;
+  title?: unknown;
+  message?: unknown;
+  is_read?: boolean;
+  read?: boolean;
+  created_at?: unknown;
+  createdAt?: unknown;
+  timestamp?: unknown;
 };
 
 type BackendHiringNotification = {
@@ -404,6 +413,21 @@ const isClientPersistedNotificationId = (id: string): boolean =>
   id.startsWith('wfh-request-') ||
   id.startsWith('expense-req-') ||
   id.startsWith('expense-status-');
+
+const sanitizeNotificationText = (value: unknown, fallback: string): string => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    if (!trimmed || lower === 'null' || lower === 'undefined' || lower === '[object object]') {
+      return fallback;
+    }
+    return trimmed;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
+  }
+  return fallback;
+};
 
 const resolveNotificationTimestamp = (...candidates: Array<unknown>): string => {
   for (const candidate of candidates) {
@@ -831,22 +855,54 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }, []);
 
         const mapBackendAttendanceNotification = useCallback((notification: BackendAttendanceNotification, userRole?: string, currentUserId?: string): Notification | null => {
-          const notificationUserId = String(notification.user_id);
-          if (currentUserId && notificationUserId !== currentUserId) return null;
+          if (!notification || typeof notification !== 'object') return null;
 
+          const rawId = notification.notification_id ?? notification.id;
+          if (!isValidPositiveNotificationId(rawId)) return null;
+          const backendId = Number(rawId);
+
+          const explicitRecipientRaw =
+            notification.recipient_id ?? notification.target_user_id ?? notification.receiver_id;
+          const explicitRecipientId =
+            explicitRecipientRaw !== undefined && explicitRecipientRaw !== null
+              ? String(explicitRecipientRaw).trim()
+              : '';
+          if (explicitRecipientId && currentUserId && explicitRecipientId !== currentUserId) {
+            return null;
+          }
+
+          const rawUserId = notification.user_id;
+          const notificationUserId =
+            rawUserId !== undefined && rawUserId !== null ? String(rawUserId).trim() : '';
+          const normRole = normalizeWfhRole(userRole);
+          const isApprover =
+            normRole === 'admin' ||
+            normRole === 'hr' ||
+            normRole === 'manager' ||
+            normRole === 'team_lead';
+
+          if (!isApprover && currentUserId && notificationUserId && notificationUserId !== currentUserId) {
+            return null;
+          }
+
+          const rawAttId = notification.attendance_id ?? notification.attendanceId;
+          const attendanceId =
+            rawAttId !== undefined && rawAttId !== null && String(rawAttId).trim() !== ''
+              ? String(rawAttId).trim()
+              : undefined;
           const actionUrl = userRole ? `${getRoleBasePath(userRole)}/attendance` : '/attendance';
 
           return {
-            id: `backend-attendance-${notification.notification_id}`,
-            backendId: notification.notification_id,
-            userId: notificationUserId,
-            title: notification.title,
-            message: notification.message,
+            id: `backend-attendance-${backendId}`,
+            backendId,
+            userId: explicitRecipientId || notificationUserId || (currentUserId || ''),
+            title: sanitizeNotificationText(notification.title, 'Attendance Update'),
+            message: sanitizeNotificationText(notification.message, ''),
             type: 'attendance',
-            read: notification.is_read,
-            createdAt: resolveNotificationTimestamp(notification.created_at, (notification as any).createdAt, (notification as any).timestamp),
+            read: Boolean(notification.is_read ?? notification.read ?? false),
+            createdAt: resolveNotificationTimestamp(notification.created_at, notification.createdAt, notification.timestamp),
             actionUrl,
-            metadata: {},
+            metadata: attendanceId ? { attendanceId } : {},
           };
         }, []);
 
@@ -971,8 +1027,10 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         }, []);
 
         const fetchBackendNotifications = useCallback(async (isManualRefresh = false, bypassThrottle = false) => {
-          if (!user) return;
+          if (!user || !String(user.id ?? '').trim()) return;
           if (!areNotificationsEnabled()) return;
+          const resolvedCompanySlug = apiService.getValidCompanySlug();
+          if (!resolvedCompanySlug || !getAuthHeader()) return;
 
           if (isFetchingRef.current) return;
           const now = Date.now();
@@ -1697,6 +1755,11 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       };
 
       const handleOnline = () => {
+        endpointPollHealthRef.current.forEach((health, key) => {
+          if (health.blockedStatus !== 403 && health.blockedStatus !== 404) {
+            endpointPollHealthRef.current.delete(key);
+          }
+        });
         fetchBackendNotifications(false, true);
       };
 
@@ -1937,9 +2000,15 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
           if (toMark.length === 0) return;
 
             try {
-              const settled = await Promise.allSettled(
-                toMark.map(item => apiService.markNotificationAsRead(item.type, item.id)),
-              );
+              const MARK_ALL_BATCH_SIZE = 4;
+              const settled: PromiseSettledResult<unknown>[] = [];
+              for (let i = 0; i < toMark.length; i += MARK_ALL_BATCH_SIZE) {
+                const batch = toMark.slice(i, i + MARK_ALL_BATCH_SIZE);
+                const batchSettled = await Promise.allSettled(
+                  batch.map(item => apiService.markNotificationAsRead(item.type, item.id)),
+                );
+                settled.push(...batchSettled);
+              }
 
               if (activeScopeKeyRef.current !== callScopeKey) {
                 toMark.forEach((item) => inFlightReadIdsRef.current.delete(item.clientId));

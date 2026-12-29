@@ -32,7 +32,12 @@ import {
   Loader2,
   ChevronRight,
   Home,
-  Video
+  Video,
+  UserCheck,
+  Briefcase,
+  Wallet,
+  IndianRupee,
+  UserPlus,
 } from 'lucide-react';
 import { formatBackendDateIST, parseBackendTimestampMs } from '@/utils/timezone';
 
@@ -84,7 +89,13 @@ export default function Inbox() {
       case 'task': return <FileText className="h-4 w-4" />;
       case 'shift': return <Clock className="h-4 w-4" />;
       case 'wfh': return <Home className="h-4 w-4 text-teal-500" />;
+      case 'attendance': return <UserCheck className="h-4 w-4 text-green-600" />;
       case 'meeting': return <Video className="h-4 w-4 text-indigo-500" />;
+      case 'chat': return <MessageSquare className="h-4 w-4 text-emerald-500" />;
+      case 'project': return <Briefcase className="h-4 w-4 text-cyan-600" />;
+      case 'expenses': return <Wallet className="h-4 w-4 text-amber-600" />;
+      case 'salary': return <IndianRupee className="h-4 w-4 text-yellow-600" />;
+      case 'hiring': return <UserPlus className="h-4 w-4 text-pink-500" />;
       case 'warning': return <AlertCircle className="h-4 w-4 text-red-500" />;
       default: return <Bell className="h-4 w-4" />;
     }
@@ -96,7 +107,13 @@ export default function Inbox() {
       case 'task': return 'bg-blue-100 text-blue-800';
       case 'shift': return 'bg-orange-100 text-orange-800';
       case 'wfh': return 'bg-teal-100 text-teal-800';
+      case 'attendance': return 'bg-green-100 text-green-800';
       case 'meeting': return 'bg-indigo-100 text-indigo-800';
+      case 'chat': return 'bg-emerald-100 text-emerald-800';
+      case 'project': return 'bg-cyan-100 text-cyan-800';
+      case 'expenses': return 'bg-amber-100 text-amber-800';
+      case 'salary': return 'bg-yellow-100 text-yellow-800';
+      case 'hiring': return 'bg-pink-100 text-pink-800';
       case 'warning': return 'bg-red-100 text-red-800';
       default: return 'bg-slate-100 text-slate-800';
     }
@@ -247,7 +264,7 @@ export default function Inbox() {
                     </div>
                   </div>
 
-                  {(selectedNotification.actionUrl || selectedNotification.type === 'wfh' || selectedNotification.type === 'chat' || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
+                  {(selectedNotification.actionUrl || selectedNotification.type === 'attendance' || selectedNotification.type === 'wfh' || selectedNotification.type === 'chat' || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
                     <div className="flex justify-end pt-4">
                       <Button
                         onClick={() => handleAction(selectedNotification)}
@@ -256,9 +273,10 @@ export default function Inbox() {
                         {selectedNotification.type === 'task' ? 'Go to Task' :
                           selectedNotification.type === 'leave' ? 'View Leave' :
                             selectedNotification.type === 'wfh' ? 'View WFH' :
-                              selectedNotification.type === 'chat' ? 'Open Chat' :
-                                selectedNotification.type === 'meeting' ? 'View Meeting' :
-                                  'View Details'}
+                              selectedNotification.type === 'attendance' ? 'View Attendance' :
+                                selectedNotification.type === 'chat' ? 'Open Chat' :
+                                  selectedNotification.type === 'meeting' ? 'View Meeting' :
+                                    'View Details'}
                         <ChevronRight className="h-4 w-4" />
                       </Button>
                     </div>
