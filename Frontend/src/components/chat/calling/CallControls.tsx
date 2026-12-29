@@ -276,6 +276,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
               <Button
                 type="button"
                 disabled={isEndingCall}
+                aria-busy={isEndingCall}
                 onClick={() => {
                   if (isEndingCall) return;
                   if (showEndForEveryone) {
@@ -289,7 +290,11 @@ export const CallControls: React.FC<CallControlsProps> = ({
               >
                 <PhoneOff className="h-5 w-5" />
                 <span className="hidden sm:inline text-xs">
-                  {showEndForEveryone ? 'End for Everyone' : 'End Call'}
+                  {isEndingCall
+                    ? 'Ending call...'
+                    : showEndForEveryone
+                      ? 'End for Everyone'
+                      : 'End Call'}
                 </span>
               </Button>
             </TooltipTrigger>

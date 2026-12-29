@@ -102,6 +102,138 @@ export function evaluateOutgoingCallStartGuard(
   return { allowed: true, hasBlockingActiveCall: false };
 }
 
+export interface EndCallErrorClassification {
+  action: 'preserve_active' | 'finalize_already_ended';
+  category:
+    | 'forbidden'
+    | 'unauthorized'
+    | 'already_ended'
+    | 'not_found'
+    | 'conflict'
+    | 'timeout'
+    | 'network_error'
+    | 'server_error'
+    | 'unknown';
+  httpStatus?: number;
+  userMessage: string;
+}
+
+/**
+ * Classifies `PUT /{company_slug}/calls/{call_id}/end` failures deterministically.
+ * - Never converts a failed End-for-Everyone into a silent local Leave.
+ * - Only treats 404/409 as `finalize_already_ended` when error metadata explicitly
+ *   confirms the call is already ended/terminated.
+ */
+export function classifyEndCallApiError(err: unknown): EndCallErrorClassification {
+  const rawObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const status =
+    rawObj && 'status' in rawObj && Number.isFinite(Number(rawObj.status))
+      ? Number(rawObj.status)
+      : undefined;
+  const rawMsg = [
+    rawObj?.message,
+    rawObj?.detail,
+    rawObj?.code,
+    rawObj?.name,
+  ]
+    .filter((v) => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+
+  const hasNegatedTerminationPhrase =
+    /(has\s+not\s+ended|not\s+ended|unable\s+to\s+end|termination\s+failed|cannot\s+end|could\s+not\s+end)/.test(
+      rawMsg,
+    );
+
+  const explicitlyAlreadyEnded =
+    !hasNegatedTerminationPhrase &&
+    /(already\s+ended|already\s+terminated|already\s+closed|call\s+not\s+active|no\s+longer\s+active|call_ended|call_already_ended)/.test(
+      rawMsg,
+    );
+
+  if (status === 403) {
+    return {
+      action: 'preserve_active',
+      category: 'forbidden',
+      httpStatus: 403,
+      userMessage: 'You do not have permission to end this call for everyone.',
+    };
+  }
+  if (status === 401) {
+    return {
+      action: 'preserve_active',
+      category: 'unauthorized',
+      httpStatus: 401,
+      userMessage: 'Your session has expired. Please sign in again.',
+    };
+  }
+  if (
+    (status === 404 || status === 409 || status === 410) &&
+    explicitlyAlreadyEnded
+  ) {
+    return {
+      action: 'finalize_already_ended',
+      category: 'already_ended',
+      httpStatus: status,
+      userMessage: 'This call has already ended.',
+    };
+  }
+  if (status === 410) {
+    return {
+      action: 'preserve_active',
+      category: 'conflict',
+      httpStatus: 410,
+      userMessage: 'Unable to confirm call termination. Please try again.',
+    };
+  }
+  if (status === 404) {
+    return {
+      action: 'preserve_active',
+      category: 'not_found',
+      httpStatus: 404,
+      userMessage: 'Unable to confirm call termination. Please try again.',
+    };
+  }
+  if (status === 409) {
+    return {
+      action: 'preserve_active',
+      category: 'conflict',
+      httpStatus: 409,
+      userMessage: 'Unable to confirm call termination. Please try again.',
+    };
+  }
+  if (rawMsg.includes('timeout') || rawMsg.includes('aborted') || rawObj?.name === 'AbortError') {
+    return {
+      action: 'preserve_active',
+      category: 'timeout',
+      httpStatus: status,
+      userMessage: 'Unable to confirm call termination. Please check your connection.',
+    };
+  }
+  if (status !== undefined && status >= 500) {
+    return {
+      action: 'preserve_active',
+      category: 'server_error',
+      httpStatus: status,
+      userMessage: 'Unable to end the call for everyone. Please try again.',
+    };
+  }
+  if (rawMsg.includes('failed to fetch') || rawMsg.includes('network')) {
+    return {
+      action: 'preserve_active',
+      category: 'network_error',
+      httpStatus: status,
+      userMessage: 'Unable to confirm call termination. Please check your connection.',
+    };
+  }
+  return {
+    action: 'preserve_active',
+    category: 'unknown',
+    httpStatus: status,
+    userMessage: 'Unable to end the call for everyone. Please try again.',
+  };
+}
+
 /**
  * Returns true if a session has already been accepted, established LiveKit connection,
  * or reached active/reconnecting media state and MUST NEVER be terminated as missed/rejected/timed out.

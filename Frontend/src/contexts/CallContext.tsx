@@ -37,6 +37,7 @@ import {
   buildRestoredRefreshSession,
   canAttemptCallRecovery,
   canStartIncomingCallAction,
+  classifyEndCallApiError,
   evaluateOutgoingCallStartGuard,
   isAcceptedOrConnectedSession,
   pickPreservedConnectedAt,
@@ -324,6 +325,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   } | null>(null);
   const recoveryInFlightRef = useRef(false);
   const endInFlightRef = useRef(false);
+  const endOperationIdRef = useRef(0);
   const screenShareCoordinatorRef = useRef<ScreenShareLockCoordinator | null>(null);
   if (!screenShareCoordinatorRef.current) {
     screenShareCoordinatorRef.current = new ScreenShareLockCoordinator();
@@ -3320,6 +3322,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (payload.event === 'call:ended') {
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'system',
+          event: 'END_EVENT_RECEIVED',
+          detail: {
+            matchesActive: activeCallRef.current?.backendCallId === payload.callId,
+            matchesIncoming: incomingCallRef.current?.backendCallId === payload.callId,
+            backendStatus: payload.status,
+          },
+        });
+        if (
+          activeCallRef.current &&
+          activeCallRef.current.backendCallId !== payload.callId &&
+          incomingCallRef.current?.backendCallId !== payload.callId
+        ) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'END_EVENT_IGNORED_STALE',
+            detail: { reason: 'does_not_match_current_call' },
+          });
+        }
         terminatedCallIdsRef.current.add(payload.callId);
         callTabLock.postCrossTabMessage('CALL_ENDED', {
           callId: String(payload.callId),
@@ -4493,6 +4517,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (endInFlightRef.current) return;
     endInFlightRef.current = true;
+    const endOpId = ++endOperationIdRef.current;
     setIsEndingCall(true);
     intentionalTerminationRef.current = true;
     sessionInstanceRef.current += 1;
@@ -4577,12 +4602,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     if (endInFlightRef.current) return;
     endInFlightRef.current = true;
+    const endOpId = ++endOperationIdRef.current;
     setIsEndingCall(true);
-    intentionalTerminationRef.current = true;
-    sessionInstanceRef.current += 1;
-    attemptAbortControllerRef.current?.abort();
-    attemptAbortControllerRef.current = null;
-
     const callIdNum = currentCall.backendCallId ?? Number(currentCall.callId);
     const currentUserId = userRef.current?.id ? String(userRef.current.id) : currentAuthUserId;
     const isAllowedToEnd = canEndCallForEveryone(currentCall, currentUserId);
@@ -4592,6 +4613,172 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       backendCallId: currentCall.backendCallId,
       generation: activeOwnershipGenerationRef.current,
     });
+    const isGroupCreatorAuthoritativeEnd =
+      currentCall.callMode === 'group' &&
+      isAllowedToEnd &&
+      currentCall.status !== 'error' &&
+      ownsCall &&
+      Number.isFinite(callIdNum) &&
+      callIdNum > 0;
+
+    if (isGroupCreatorAuthoritativeEnd) {
+      const capturedOwnershipGen = activeOwnershipGenerationRef.current;
+      const capturedSessionGen = sessionInstanceRef.current;
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+        event: 'END_FOR_EVERYONE_CLICKED',
+        prevState: currentCall.status,
+        detail: { callMode: 'group', ownsCall: true },
+      });
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+        event: 'END_PERMISSION_ALLOWED',
+        detail: { callMode: 'group' },
+      });
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+        event: 'END_REQUEST_STARTED',
+        detail: { callMode: 'group' },
+      });
+
+      let shouldFinalizeLocally = false;
+      try {
+        await callApiService.endCall(callIdNum);
+        logCallDiagnostic({
+          callId: callIdNum,
+          side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+          event: 'END_REQUEST_SUCCEEDED',
+          detail: { callMode: 'group' },
+        });
+        shouldFinalizeLocally = true;
+      } catch (err: unknown) {
+        // If remote call:ended already tore down this exact call while HTTP was in flight, treat as idempotent.
+        if (
+          activeCallRef.current?.backendCallId !== callIdNum ||
+          terminatedCallIdsRef.current.has(callIdNum)
+        ) {
+          logCallDiagnostic({
+            callId: callIdNum,
+            side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+            event: 'END_ALREADY_TERMINATED',
+            detail: { reason: 'terminated_while_end_in_flight' },
+          });
+          return;
+        }
+        const classified = classifyEndCallApiError(err);
+        if (classified.action === 'finalize_already_ended') {
+          logCallDiagnostic({
+            callId: callIdNum,
+            side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+            event: 'END_ALREADY_TERMINATED',
+            detail: { httpStatus: classified.httpStatus, category: classified.category },
+          });
+          shouldFinalizeLocally = true;
+        } else {
+          logCallDiagnostic({
+            callId: callIdNum,
+            side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+            event: classified.category === 'timeout' ? 'END_REQUEST_TIMEOUT' : 'END_REQUEST_FAILED',
+            detail: { httpStatus: classified.httpStatus, category: classified.category },
+          });
+          showDedupedToast(
+            classified.category === 'forbidden' ? 'end-forbidden' : `end-failed-${callIdNum}`,
+            {
+              title:
+                classified.category === 'forbidden'
+                  ? 'Cannot End Group Call'
+                  : 'End Call Failed',
+              description: classified.userMessage,
+              variant: 'destructive',
+            },
+          );
+          return;
+        }
+      } finally {
+        if (!shouldFinalizeLocally && endOperationIdRef.current === endOpId) {
+          endInFlightRef.current = false;
+          setIsEndingCall(false);
+        }
+      }
+
+      // Guard against stale completion if a newer call started or socket call:ended already cleaned up.
+      if (
+        sessionInstanceRef.current !== capturedSessionGen ||
+        activeCallRef.current?.backendCallId !== callIdNum
+      ) {
+        if (endOperationIdRef.current === endOpId) {
+          endInFlightRef.current = false;
+          setIsEndingCall(false);
+        }
+        return;
+      }
+
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+        event: 'END_CLEANUP_STARTED',
+        detail: { reason: 'api_confirmed_end' },
+      });
+      intentionalTerminationRef.current = true;
+      sessionInstanceRef.current += 1;
+      attemptAbortControllerRef.current?.abort();
+      attemptAbortControllerRef.current = null;
+      acceptedCallIdsRef.current.delete(callIdNum);
+      terminatedCallIdsRef.current.add(callIdNum);
+      activeCallRef.current = null;
+      setActiveCall(null);
+      callTabLock.clearRefreshRecoveryCandidate();
+      callTabLock.postCrossTabMessage('CALL_ENDED', {
+        callId: currentCall.callId,
+        backendCallId: callIdNum,
+        reason: 'creator_end_confirmed',
+      });
+
+      try {
+        if (screenShareCoordinatorRef.current?.isLocallyOwningLock(callIdNum)) {
+          await stopScreenShareInternalRef.current({
+            nextState: 'idle',
+            lockGeneration: activeScreenLockGenRef.current,
+            sendStopApi: true,
+          });
+        }
+        await resetCallResources();
+        await refreshCallHistory();
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          callId: currentCall.callId,
+          backendCallId: callIdNum,
+          reason: 'end',
+        });
+      } finally {
+        await callTabLock.releaseOwnership({
+          backendCallId: callIdNum,
+          generation: capturedOwnershipGen,
+          reason: 'manual_end_confirmed',
+        });
+        if (activeOwnershipGenerationRef.current === capturedOwnershipGen) {
+          activeOwnershipGenerationRef.current = undefined;
+        }
+        if (endOperationIdRef.current === endOpId) {
+          endInFlightRef.current = false;
+          setIsEndingCall(false);
+        }
+        logCallDiagnostic({
+          callId: callIdNum,
+          side: currentCall.direction === 'incoming' ? 'receiver' : 'caller',
+          event: 'END_CLEANUP_COMPLETED',
+          detail: { reason: 'api_confirmed_end' },
+        });
+      }
+      return;
+    }
+
+    intentionalTerminationRef.current = true;
+    sessionInstanceRef.current += 1;
+    attemptAbortControllerRef.current?.abort();
+    attemptAbortControllerRef.current = null;
 
     logCallDiagnostic({
       callId: currentCall.backendCallId ?? currentCall.callId,
