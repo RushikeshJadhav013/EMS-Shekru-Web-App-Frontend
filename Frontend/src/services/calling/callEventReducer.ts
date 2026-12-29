@@ -617,6 +617,20 @@ export function applyScreenShareStoppedEvent(
       activeCall.remoteScreenShare,
   );
 
+  const activeRemotePresenterId = activeCall.remoteScreenPresenterId
+    ? String(activeCall.remoteScreenPresenterId)
+    : undefined;
+  const isMismatchedRemotePresenterStop =
+    Boolean(eventPresenterId) &&
+    Boolean(activeRemotePresenterId) &&
+    activeRemotePresenterId !== 'remote' &&
+    eventPresenterId !== activeRemotePresenterId;
+
+  // Never let a delayed stop event for Presenter A (or a local stop echo) clear Presenter B's active lock.
+  if (isMismatchedRemotePresenterStop && !isLocalStopTriggeredRemotely) {
+    return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
   // If no presenter state needs clearing and local is not being remotely stopped, treat as duplicate/noop
   if (!hasRemoteLock && !isLocalStopTriggeredRemotely) {
     return { activeCall, changed: false, shouldStopLocalPresenter: false };
@@ -630,9 +644,15 @@ export function applyScreenShareStoppedEvent(
     activeCall: {
       ...activeCall,
       participants: updatedParticipants,
-      remoteScreenPresenterId: null,
-      remoteScreenPresenterName: null,
-      remoteScreenShare: null,
+      remoteScreenPresenterId: isMismatchedRemotePresenterStop
+        ? activeCall.remoteScreenPresenterId
+        : null,
+      remoteScreenPresenterName: isMismatchedRemotePresenterStop
+        ? activeCall.remoteScreenPresenterName
+        : null,
+      remoteScreenShare: isMismatchedRemotePresenterStop
+        ? activeCall.remoteScreenShare
+        : null,
     },
     changed: true,
     shouldStopLocalPresenter: isLocalStopTriggeredRemotely,

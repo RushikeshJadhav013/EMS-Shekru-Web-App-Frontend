@@ -75,6 +75,11 @@ const CALLING_SUITES = [
     label: 'Phase 7E Call History Status Accuracy (24 tests)',
     entry: 'src/services/calling/__tests__/callingPhase7E.test.ts',
   },
+  {
+    name: 'phase7d',
+    label: 'Phase 7D Screen Share Lock Recovery (17 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase7D.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

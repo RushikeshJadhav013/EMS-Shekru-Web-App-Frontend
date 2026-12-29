@@ -3225,6 +3225,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           currentUserId,
           resolvedName,
         );
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'system',
+          event: 'SCREEN_SHARE_SOCKET_STARTED',
+          detail: {
+            changed: transition.changed,
+            isLocal: presenterIdStr === currentUserId,
+          },
+        });
         if (transition.changed && transition.activeCall) {
           activeCallRef.current = transition.activeCall;
           setActiveCall(transition.activeCall);
@@ -3255,6 +3264,25 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           currentUserId,
           isLocallyPresenting,
         );
+        const eventPresenterStr =
+          payload.presenterUserId !== undefined ? String(payload.presenterUserId) : undefined;
+        const stalePresenterMismatch =
+          Boolean(eventPresenterStr) &&
+          Boolean(current.remoteScreenPresenterId) &&
+          current.remoteScreenPresenterId !== 'remote' &&
+          eventPresenterStr !== current.remoteScreenPresenterId;
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'system',
+          event: stalePresenterMismatch
+            ? 'SCREEN_SHARE_STALE_EVENT_IGNORED'
+            : 'SCREEN_SHARE_SOCKET_STOPPED',
+          detail: {
+            changed: transition.changed,
+            shouldStopLocalPresenter: transition.shouldStopLocalPresenter,
+            stalePresenterMismatch,
+          },
+        });
 
         if (transition.changed && transition.activeCall) {
           activeCallRef.current = transition.activeCall;
@@ -5168,12 +5196,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return true;
     }
 
-    const isRemoteOccupied = Boolean(
-      activeCallRef.current?.remoteScreenPresenterId ||
-        activeCallRef.current?.remoteScreenShare ||
+    const hasLiveRemoteScreenTrack = Boolean(
+      activeCallRef.current?.remoteScreenShare ||
         livekitService.getActiveRemoteScreenShare(),
     );
-    if (isRemoteOccupied) {
+    if (hasLiveRemoteScreenTrack) {
       setScreenShareState('failed');
       setScreenShareInfo(null);
       setScreenShareError(SCREEN_SHARE_OCCUPIED_MESSAGE);
@@ -5182,6 +5209,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         description: SCREEN_SHARE_OCCUPIED_MESSAGE,
       });
       return false;
+    }
+    if (activeCallRef.current?.remoteScreenPresenterId) {
+      logCallDiagnostic({
+        callId: callIdNum,
+        side: 'system',
+        event: 'SCREEN_SHARE_RECONCILIATION',
+        detail: { reason: 'no_live_track_arbitrate_with_backend' },
+      });
     }
 
     setScreenShareState('requesting');
@@ -5201,8 +5236,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isCallLive,
       isLocallySharing: roomSnapshot.isScreenSharing,
       isRemoteOccupied: Boolean(
-        activeCallRef.current?.remoteScreenPresenterId ||
-          activeCallRef.current?.remoteScreenShare ||
+        activeCallRef.current?.remoteScreenShare ||
           livekitService.getActiveRemoteScreenShare(),
       ),
       isStale: () =>
