@@ -17,6 +17,24 @@ import {
   type TaskReportExportParams,
 } from "@/utils/taskReportExport";
 import { validateCalendarYear } from "@/utils/leaveBalance";
+import {
+  buildMeetingWritePayload,
+  normalizeMeetingListResponse,
+  normalizeSingleMeetingResponse,
+  type CompanyMeetingCreatePayload,
+  type CompanyMeetingUpdatePayload,
+  type MeetingResponseRecord,
+  type ProjectMeetingCreatePayload,
+  type ProjectMeetingUpdatePayload,
+} from "@/utils/meetingReminders";
+
+export type {
+  CompanyMeetingCreatePayload,
+  CompanyMeetingUpdatePayload,
+  MeetingResponseRecord,
+  ProjectMeetingCreatePayload,
+  ProjectMeetingUpdatePayload,
+} from "@/utils/meetingReminders";
 
 export type {
   TaskReportExportFormat,
@@ -4241,7 +4259,7 @@ class ApiService {
     team_id?: number;
     project_id?: number;
     as_creator?: "all" | "true" | "false";
-  }): Promise<any> {
+  }): Promise<MeetingResponseRecord[] | Record<string, unknown>> {
     const query = new URLSearchParams();
     if (params?.type) query.append("type", params.type);
     if (params?.team_id) query.append("team_id", params.team_id.toString());
@@ -4250,65 +4268,76 @@ class ApiService {
     if (params?.as_creator) query.append("as_creator", params.as_creator);
     const queryString = query.toString() ? `?${query.toString()}` : "";
 
-    return this.request(`/meetings/${queryString}`);
+    const res = await this.request(`/meetings/${queryString}`);
+    return normalizeMeetingListResponse(res);
   }
 
-  async getMeeting(meetingId: number): Promise<any> {
-    return this.request(`/meetings/${meetingId}`);
+  async getMeeting(meetingId: number): Promise<MeetingResponseRecord> {
+    const res = await this.request(`/meetings/${meetingId}`);
+    return normalizeSingleMeetingResponse(res);
   }
 
-  async createMeeting(meetingData: {
-    title: string;
-    description?: string;
-    start_time: string;
-    end_time: string;
-    meeting_url: string;
-    type?: string;
-    team_id?: number;
-    project_id?: number;
-    participant_ids?: number[];
-  }): Promise<any> {
-    return this.request("/meetings/", {
+  async createMeeting(
+    meetingData: CompanyMeetingCreatePayload,
+  ): Promise<MeetingResponseRecord> {
+    const payload = buildMeetingWritePayload(
+      meetingData as unknown as Record<string, unknown>,
+    );
+    const res = await this.request("/meetings/", {
       method: "POST",
-      body: JSON.stringify(meetingData),
+      body: JSON.stringify(payload),
     });
+    return normalizeSingleMeetingResponse(res);
   }
 
   async createProjectMeeting(
     projectId: number,
-    meetingData: any,
-  ): Promise<any> {
-    return this.request(`/projects/${projectId}/meetings/`, {
-      method: "POST",
-      body: JSON.stringify({ project_id: projectId, ...meetingData }),
+    meetingData: ProjectMeetingCreatePayload,
+  ): Promise<MeetingResponseRecord> {
+    const payload = buildMeetingWritePayload({
+      project_id: projectId,
+      ...(meetingData as unknown as Record<string, unknown>),
     });
+    const res = await this.request(`/projects/${projectId}/meetings/`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return normalizeSingleMeetingResponse(res);
   }
 
-  async getProjectMeetings(projectId: number): Promise<any[]> {
-    return this.request(`/projects/${projectId}/meetings/`);
+  async getProjectMeetings(projectId: number): Promise<MeetingResponseRecord[]> {
+    const res = await this.request(`/projects/${projectId}/meetings/`);
+    return normalizeMeetingListResponse(res);
   }
 
-  async getProjectInvitedMeetings(projectId: number): Promise<any[]> {
-    return this.request(`/projects/${projectId}/meetings/invited`);
+  async getProjectInvitedMeetings(projectId: number): Promise<MeetingResponseRecord[]> {
+    const res = await this.request(`/projects/${projectId}/meetings/invited`);
+    return normalizeMeetingListResponse(res);
   }
 
-  async getProjectMeeting(projectId: number, meetingId: number): Promise<any> {
-    return this.request(`/projects/${projectId}/meetings/${meetingId}`);
+  async getProjectMeeting(
+    projectId: number,
+    meetingId: number,
+  ): Promise<MeetingResponseRecord> {
+    const res = await this.request(`/projects/${projectId}/meetings/${meetingId}`);
+    return normalizeSingleMeetingResponse(res);
   }
 
   async updateProjectMeeting(
     projectId: number,
     meetingId: number,
-    meetingData: any,
-  ): Promise<any> {
-    return this.request(`/projects/${projectId}/meetings/${meetingId}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        project_id: projectId,
-        meeting_id: meetingId,
-        ...meetingData,
-      }),
+    meetingData: ProjectMeetingUpdatePayload,
+  ): Promise<MeetingResponseRecord> {
+    const payload = buildMeetingWritePayload({
+      project_id: projectId,
+      meeting_id: meetingId,
+      ...(meetingData as unknown as Record<string, unknown>),
     });
+    const res = await this.request(`/projects/${projectId}/meetings/${meetingId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    return normalizeSingleMeetingResponse(res);
   }
 
   async getProjectMeetingParticipants(
@@ -4332,25 +4361,17 @@ class ApiService {
 
   async updateMeeting(
     meetingId: number,
-    meetingData: {
-      title: string;
-      description?: string;
-      start_time: string;
-      end_time: string;
-      meeting_url: string;
-      type?: string;
-      team_id?: number;
-      project_id?: number;
-      participant_ids?: number[];
-    },
-  ): Promise<any> {
-    return this.request(`/meetings/${meetingId}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        meeting_id: meetingId,
-        ...meetingData,
-      }),
+    meetingData: CompanyMeetingUpdatePayload,
+  ): Promise<MeetingResponseRecord> {
+    const payload = buildMeetingWritePayload({
+      meeting_id: meetingId,
+      ...(meetingData as unknown as Record<string, unknown>),
     });
+    const res = await this.request(`/meetings/${meetingId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    return normalizeSingleMeetingResponse(res);
   }
 
   async deleteMeeting(meetingId: number): Promise<any> {

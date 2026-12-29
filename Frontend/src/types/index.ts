@@ -358,3 +358,50 @@ export interface SalaryCreateData {
   workingDays: number;
   paymentMode: string;
 }
+
+// Meeting & Reminder Types
+export interface MeetingParticipant {
+  id?: number;
+  user_id?: number;
+  user_name?: string;
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+export interface MeetingReminderFields {
+  reminder_minutes?: number | null;
+  reminder_sent_at?: string | null;
+  reminderMinutes?: number | null;
+  reminderSentAt?: string | null;
+}
+
+export interface Meeting extends MeetingReminderFields {
+  id: number;
+  meeting_id?: number;
+  title: string;
+  description: string;
+  start_time: string;
+  end_time: string;
+  meeting_url: string;
+  created_by_name?: string;
+  created_by_id?: number;
+  participants?: MeetingParticipant[];
+  type?: "company" | "team" | "project" | "one-to-one" | string;
+  team_name?: string;
+  project_name?: string;
+  team_id?: number;
+  project_id?: number;
+}
+
+export interface ProjectMeeting extends MeetingReminderFields {
+  meeting_id: number;
+  id?: number;
+  project_id?: number;
+  title: string;
+  description?: string;
+  start_time: string;
+  end_time: string;
+  meeting_url: string;
+  participants?: MeetingParticipant[];
+}

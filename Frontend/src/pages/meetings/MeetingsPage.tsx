@@ -59,6 +59,10 @@ import {
     toISTDateTimeLocalValue,
 } from "@/utils/istCalendar";
 import { getSyncedNowMs } from "@/services/serverTime";
+import {
+    normalizeMeetingReminderMinutes,
+    normalizeMeetingReminderSentAt,
+} from "@/utils/meetingReminders";
 
 interface Meeting {
     id: number;
@@ -80,6 +84,10 @@ interface Meeting {
     project_name?: string;
     team_id?: number;
     project_id?: number;
+    reminder_minutes?: number | null;
+    reminder_sent_at?: string | null;
+    reminderMinutes?: number | null;
+    reminderSentAt?: string | null;
 }
 
 type MeetingFormErrors = {
@@ -346,6 +354,19 @@ const MeetingsPage: React.FC = () => {
             finalType = 'company';
         }
 
+        const normalizedReminderMinutes =
+            m.reminder_minutes !== undefined
+                ? normalizeMeetingReminderMinutes(m.reminder_minutes)
+                : m.reminderMinutes !== undefined
+                    ? normalizeMeetingReminderMinutes(m.reminderMinutes)
+                    : undefined;
+        const normalizedReminderSentAt =
+            m.reminder_sent_at !== undefined
+                ? normalizeMeetingReminderSentAt(m.reminder_sent_at)
+                : m.reminderSentAt !== undefined
+                    ? normalizeMeetingReminderSentAt(m.reminderSentAt)
+                    : undefined;
+
         return {
             ...m,
             id,
@@ -354,6 +375,18 @@ const MeetingsPage: React.FC = () => {
             team_name: teamName,
             project_id: projectId,
             project_name: projectName,
+            ...(normalizedReminderMinutes !== undefined
+                ? {
+                    reminder_minutes: normalizedReminderMinutes,
+                    reminderMinutes: normalizedReminderMinutes,
+                }
+                : {}),
+            ...(normalizedReminderSentAt !== undefined
+                ? {
+                    reminder_sent_at: normalizedReminderSentAt,
+                    reminderSentAt: normalizedReminderSentAt,
+                }
+                : {}),
         };
     };
 
@@ -790,6 +823,13 @@ const handleCreateMeeting = async () => {
         }
 
         if (selectedMeeting) {
+            // Preserve an existing backend-configured reminder while edit modal has no reminder dropdown yet
+            const existingReminder = normalizeMeetingReminderMinutes(
+                selectedMeeting.reminder_minutes ?? selectedMeeting.reminderMinutes,
+            );
+            if (existingReminder !== null) {
+                payload.reminder_minutes = existingReminder;
+            }
             if (formData.type === "project" && formData.project_id) {
                 await apiService.updateProjectMeeting(formData.project_id, selectedMeeting.id, payload);
             } else {

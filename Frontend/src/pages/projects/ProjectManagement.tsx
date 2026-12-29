@@ -73,6 +73,7 @@ import {
   resolveEffectiveTaskStatus,
   resolveTaskOverdue,
 } from "@/utils/taskOverdue";
+import { normalizeMeetingListResponse } from "@/utils/meetingReminders";
 
 const TASK_STATUSES = [
   "Pending",
@@ -441,6 +442,10 @@ interface ProjectMeeting {
   start_time: string;
   end_time: string;
   meeting_url: string;
+  reminder_minutes?: number | null;
+  reminder_sent_at?: string | null;
+  reminderMinutes?: number | null;
+  reminderSentAt?: string | null;
 }
 
 interface Project {
@@ -1904,7 +1909,9 @@ export default function ProjectManagement() {
       // Normalise Meetings — getProjectMeetings returns any[] directly
       const meetingsRaw =
         meetingsRes.status === "fulfilled" ? meetingsRes.value : null;
-      const meetings: any[] = Array.isArray(meetingsRaw) ? meetingsRaw : [];
+      const meetings: ProjectMeeting[] = Array.isArray(meetingsRaw)
+        ? (normalizeMeetingListResponse(meetingsRaw) as ProjectMeeting[])
+        : [];
 
       const localProject = projects.find((p) => p.project_id === projectId);
 
