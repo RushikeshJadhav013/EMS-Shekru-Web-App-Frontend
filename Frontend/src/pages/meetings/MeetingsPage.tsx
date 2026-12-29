@@ -60,9 +60,11 @@ import {
 } from "@/utils/istCalendar";
 import { getSyncedNowMs } from "@/services/serverTime";
 import {
+    buildMeetingEditReminderPatch,
     normalizeMeetingReminderMinutes,
     normalizeMeetingReminderSentAt,
 } from "@/utils/meetingReminders";
+import { MeetingReminderSelector } from "@/components/meetings/MeetingReminderSelector";
 
 interface Meeting {
     id: number;
@@ -275,7 +277,10 @@ const MeetingsPage: React.FC = () => {
         type: "one-to-one" as "company" | "team" | "project" | "one-to-one",
         team_id: undefined as number | undefined,
         project_id: undefined as number | undefined,
+        reminder_minutes: null as number | null,
     });
+    const [originalReminderMinutes, setOriginalReminderMinutes] = useState<number | null | undefined>(undefined);
+    const [reminderTouched, setReminderTouched] = useState(false);
 
     const normalizeMeeting = (m: any): Meeting => {
         if (!m) return {} as Meeting;
@@ -836,6 +841,17 @@ const handleCreateMeeting = async () => {
             if (formData.type === "project" && formData.project_id) {
                 await apiService.updateProjectMeeting(formData.project_id, selectedMeeting.id, payload);
             } else {
+                if (originalReminderMinutes !== undefined) {
+                    Object.assign(
+                        payload,
+                        buildMeetingEditReminderPatch({
+                            initialReminderMinutes: originalReminderMinutes,
+                            nextReminderMinutes: formData.reminder_minutes,
+                        }),
+                    );
+                } else if (reminderTouched) {
+                    payload.reminder_minutes = formData.reminder_minutes;
+                }
                 await apiService.updateMeeting(selectedMeeting.id, payload);
             }
             toast({ title: "Meeting Updated", description: "The meeting has been successfully updated." });
@@ -852,6 +868,7 @@ const handleCreateMeeting = async () => {
                     setIsSubmitting(false);
                     return;
                 }
+                payload.reminder_minutes = formData.reminder_minutes;
                 await apiService.createMeeting(payload);
             }
             toast({ title: "Meeting Scheduled", description: "The meeting has been successfully created." });
@@ -897,14 +914,26 @@ const resetForm = () => {
         type: "one-to-one",
         team_id: undefined,
         project_id: undefined,
+        reminder_minutes: null,
     });
+    setOriginalReminderMinutes(undefined);
+    setReminderTouched(false);
     setSelectedMeeting(null);
     setParticipantSearchQuery("");
     setFormErrors({});
 };
 
 const openEditDialog = (meeting: Meeting) => {
+    const hasReminderField =
+        (Object.prototype.hasOwnProperty.call(meeting, "reminder_minutes") && meeting.reminder_minutes !== undefined) ||
+        (Object.prototype.hasOwnProperty.call(meeting, "reminderMinutes") && meeting.reminderMinutes !== undefined);
+    const normalizedOriginalReminder = hasReminderField
+        ? normalizeMeetingReminderMinutes(meeting.reminder_minutes ?? meeting.reminderMinutes)
+        : undefined;
+
     setSelectedMeeting(meeting);
+    setOriginalReminderMinutes(normalizedOriginalReminder);
+    setReminderTouched(false);
     setFormErrors({});
     setFormData({
         title: meeting.title,
@@ -922,6 +951,7 @@ const openEditDialog = (meeting: Meeting) => {
         type: (meeting.type || "one-to-one") as any,
         team_id: meeting.team_id,
         project_id: meeting.project_id,
+        reminder_minutes: normalizedOriginalReminder ?? null,
     });
     setIsCreateDialogOpen(true);
 };
@@ -1234,6 +1264,29 @@ const toggleParticipant = (userId: number) => {
                                         )}
                                     </div>
                                 </div>
+
+                                {formData.type !== 'project' && (
+                                    <MeetingReminderSelector
+                                        value={formData.reminder_minutes}
+                                        onChange={(nextMinutes) => {
+                                            setReminderTouched(true);
+                                            setFormData((prev) => ({ ...prev, reminder_minutes: nextMinutes }));
+                                        }}
+                                        startTime={formData.start_time}
+                                        reminderSentAt={
+                                            selectedMeeting &&
+                                            originalReminderMinutes !== undefined &&
+                                            formData.reminder_minutes === originalReminderMinutes &&
+                                            formData.start_time ===
+                                                (selectedMeeting.start_time
+                                                    ? toISTDateTimeLocalValue(selectedMeeting.start_time, { assumeNaiveIST: true })
+                                                    : "")
+                                                ? (selectedMeeting.reminder_sent_at ?? selectedMeeting.reminderSentAt ?? null)
+                                                : null
+                                        }
+                                        disabled={isSubmitting}
+                                    />
+                                )}
 
                                 {formData.type === 'team' && !isTeamLead && (
                                     <div className="grid gap-1.5 min-w-0">
