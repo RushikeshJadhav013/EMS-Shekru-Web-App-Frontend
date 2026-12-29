@@ -30,6 +30,19 @@ import {
   resolveCallHistoryDisplayInfo,
   type CachedEmployeeProfile,
 } from '@/services/calling/participantResolution';
+import {
+  CallPiPOperationGuard,
+  classifyPiPError,
+  copyStylesToPiPDocument,
+  detectCallPiPCapability,
+  getDocumentPiPDimensions,
+  isNativeVideoPiPReady,
+  resolvePostPiPCloseMode,
+  safelyCloseDocumentPiPWindow,
+  safelyExitOwnedNativePiP,
+  type CallPiPCapability,
+  type WindowWithDocumentPiP,
+} from '@/services/calling/callPictureInPictureController';
 import { floatingCallPositionStore } from '@/services/calling/floatingCallPosition';
 import {
   DEFAULT_CALL_PRESENTATION_MODE,
@@ -139,6 +152,9 @@ interface CallContextValue {
   isMuted: boolean;
   isSpeakerMuted: boolean;
   callPresentationMode: CallPresentationMode;
+  isPiPOpening: boolean;
+  pipCapability: CallPiPCapability;
+  documentPiPWindow: Window | null;
   isCameraOn: boolean;
   mediaErrorMessage: string | null;
   audioInputs: MediaDeviceOption[];
@@ -187,6 +203,11 @@ interface CallContextValue {
   toggleSpeakerMute: () => void;
   minimizeCall: (options?: { expectedCallId?: string; expectedSessionGen?: number }) => void;
   restoreCall: (options?: { expectedCallId?: string; expectedSessionGen?: number }) => void;
+  openPictureInPicture: () => Promise<boolean>;
+  closePictureInPicture: (options?: { restoreToExpanded?: boolean }) => void;
+  restoreCallFromPictureInPicture: () => void;
+  togglePictureInPicture: () => Promise<void>;
+  registerNativePiPVideoElement: (el: HTMLVideoElement | null) => void;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
 }
@@ -307,6 +328,15 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     DEFAULT_CALL_PRESENTATION_MODE,
   );
   const callPresentationModeRef = useRef<CallPresentationMode>(DEFAULT_CALL_PRESENTATION_MODE);
+  const previousModeBeforePiPRef = useRef<'expanded' | 'minimized'>('expanded');
+  const [isPiPOpening, setIsPiPOpening] = useState<boolean>(false);
+  const [documentPiPWindow, setDocumentPiPWindow] = useState<Window | null>(null);
+  const documentPiPWindowRef = useRef<Window | null>(null);
+  const documentPiPPageHideListenerRef = useRef<(() => void) | null>(null);
+  const nativePiPVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const nativePiPLeaveListenerRef = useRef<(() => void) | null>(null);
+  const returnFromPiPRef = useRef<((restoreToExpanded: boolean, source: 'user' | 'browser') => void) | null>(null);
+  const pipOpGuardRef = useRef<CallPiPOperationGuard>(new CallPiPOperationGuard());
   const [isAcceptingCall, setIsAcceptingCall] = useState<boolean>(false);
   const [isRejectingCall, setIsRejectingCall] = useState<boolean>(false);
   const [isRetryingJoin, setIsRetryingJoin] = useState<boolean>(false);
@@ -1404,13 +1434,35 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isSpeakerMutedRef.current = false;
     setIsSpeakerMuted(false);
     const wasMinimized = callPresentationModeRef.current !== DEFAULT_CALL_PRESENTATION_MODE;
+    pipOpGuardRef.current.cancelPending();
+    if (documentPiPWindowRef.current) {
+      const winToClose = documentPiPWindowRef.current;
+      const listener = documentPiPPageHideListenerRef.current;
+      if (listener) {
+        try {
+          winToClose.removeEventListener('pagehide', listener);
+        } catch {
+          // Ignore stale listener cleanup error
+        }
+        documentPiPPageHideListenerRef.current = null;
+      }
+      documentPiPWindowRef.current = null;
+      setDocumentPiPWindow(null);
+      safelyCloseDocumentPiPWindow(winToClose);
+    }
+    if (nativePiPVideoElRef.current) {
+      void safelyExitOwnedNativePiP(nativePiPVideoElRef.current);
+    }
+    pipOpGuardRef.current.clearOwnership();
+    setIsPiPOpening(false);
+    previousModeBeforePiPRef.current = 'expanded';
     callPresentationModeRef.current = DEFAULT_CALL_PRESENTATION_MODE;
     setCallPresentationMode(DEFAULT_CALL_PRESENTATION_MODE);
     if (wasMinimized) {
       logCallDiagnostic({
         callId: activeCallRef.current?.backendCallId ?? activeCallRef.current?.callId,
         side: 'system',
-        event: 'CALL_PRESENTATION_RESET',
+        event: 'PIP_CLEANUP_COMPLETED',
       });
     }
     if (floatingCallPositionStore.clearAll()) {
@@ -5242,6 +5294,28 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       callPresentationModeRef.current !== DEFAULT_CALL_PRESENTATION_MODE &&
       !isCallPresentationMinimizable(activeCall)
     ) {
+      pipOpGuardRef.current.cancelPending();
+      if (documentPiPWindowRef.current) {
+        const winToClose = documentPiPWindowRef.current;
+        const listener = documentPiPPageHideListenerRef.current;
+        if (listener) {
+          try {
+            winToClose.removeEventListener('pagehide', listener);
+          } catch {
+            // Ignore
+          }
+          documentPiPPageHideListenerRef.current = null;
+        }
+        documentPiPWindowRef.current = null;
+        setDocumentPiPWindow(null);
+        safelyCloseDocumentPiPWindow(winToClose);
+      }
+      if (nativePiPVideoElRef.current) {
+        void safelyExitOwnedNativePiP(nativePiPVideoElRef.current);
+      }
+      pipOpGuardRef.current.clearOwnership();
+      setIsPiPOpening(false);
+      previousModeBeforePiPRef.current = 'expanded';
       callPresentationModeRef.current = DEFAULT_CALL_PRESENTATION_MODE;
       setCallPresentationMode(DEFAULT_CALL_PRESENTATION_MODE);
       logCallDiagnostic({
@@ -5251,6 +5325,312 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }
   }, [activeCall]);
+
+  const registerNativePiPVideoElement = useCallback((el: HTMLVideoElement | null) => {
+    const prevEl = nativePiPVideoElRef.current;
+    const prevListener = nativePiPLeaveListenerRef.current;
+    if (prevEl && prevListener) {
+      try {
+        prevEl.removeEventListener('leavepictureinpicture', prevListener);
+      } catch {
+        // Ignore stale listener cleanup errors
+      }
+    }
+    nativePiPLeaveListenerRef.current = null;
+    nativePiPVideoElRef.current = el;
+
+    if (el) {
+      const handleLeaveNativePiP = () => {
+        if (
+          nativePiPVideoElRef.current === el &&
+          callPresentationModeRef.current === 'video_pip' &&
+          pipOpGuardRef.current.isOwnedBy(
+            activeCallRef.current?.callId,
+            sessionInstanceRef.current,
+          )
+        ) {
+          returnFromPiPRef.current?.(false, 'browser');
+        }
+      };
+      el.addEventListener('leavepictureinpicture', handleLeaveNativePiP);
+      nativePiPLeaveListenerRef.current = handleLeaveNativePiP;
+    }
+  }, []);
+
+  const hasEligiblePiPVideo = useMemo(() => {
+    if (!activeCall) return false;
+    if (activeCall.remoteScreenShare?.stream) return true;
+    return activeCall.participants.some(
+      (p) =>
+        !p.isLocal &&
+        p.isCameraOn &&
+        Boolean((p.videoStream !== undefined ? p.videoStream : p.stream)?.getVideoTracks().some((t) => t.readyState === 'live')),
+    );
+  }, [activeCall]);
+
+  const pipCapability = useMemo<CallPiPCapability>(
+    () => detectCallPiPCapability({ hasEligibleVideo: hasEligiblePiPVideo }),
+    [hasEligiblePiPVideo],
+  );
+
+  const detachDocumentPiPWindow = useCallback((closeWindow: boolean) => {
+    const win = documentPiPWindowRef.current;
+    const listener = documentPiPPageHideListenerRef.current;
+    if (win && listener) {
+      try {
+        win.removeEventListener('pagehide', listener);
+      } catch {
+        // Ignore stale listener removal errors
+      }
+    }
+    documentPiPPageHideListenerRef.current = null;
+    documentPiPWindowRef.current = null;
+    setDocumentPiPWindow(null);
+    if (closeWindow && win) {
+      safelyCloseDocumentPiPWindow(win);
+    }
+  }, []);
+
+  const returnFromPiP = useCallback(
+    (restoreToExpanded: boolean, source: 'user' | 'browser') => {
+      const currentCall = activeCallRef.current;
+      detachDocumentPiPWindow(source === 'user');
+      if (source === 'user' && nativePiPVideoElRef.current) {
+        void safelyExitOwnedNativePiP(nativePiPVideoElRef.current);
+      }
+      pipOpGuardRef.current.clearOwnership();
+      setIsPiPOpening(false);
+
+      if (!isCallPresentationMinimizable(currentCall)) {
+        callPresentationModeRef.current = DEFAULT_CALL_PRESENTATION_MODE;
+        setCallPresentationMode(DEFAULT_CALL_PRESENTATION_MODE);
+        return;
+      }
+
+      const nextMode = resolvePostPiPCloseMode(
+        previousModeBeforePiPRef.current,
+        restoreToExpanded,
+      );
+      callPresentationModeRef.current = nextMode;
+      setCallPresentationMode(nextMode);
+      logCallDiagnostic({
+        callId: currentCall?.backendCallId ?? currentCall?.callId,
+        side: 'system',
+        event: source === 'user' ? 'PIP_RETURN_TO_APP' : 'PIP_WINDOW_CLOSED',
+        detail: { nextMode },
+      });
+    },
+    [detachDocumentPiPWindow],
+  );
+
+  useEffect(() => {
+    returnFromPiPRef.current = returnFromPiP;
+  }, [returnFromPiP]);
+
+  const closePictureInPicture = useCallback(
+    (options?: { restoreToExpanded?: boolean }) => {
+      pipOpGuardRef.current.cancelPending();
+      returnFromPiP(Boolean(options?.restoreToExpanded), 'user');
+    },
+    [returnFromPiP],
+  );
+
+  const restoreCallFromPictureInPicture = useCallback(() => {
+    closePictureInPicture({ restoreToExpanded: true });
+  }, [closePictureInPicture]);
+
+  const openPictureInPicture = useCallback(async (): Promise<boolean> => {
+    const currentCall = activeCallRef.current;
+    if (!currentCall || !isCallPresentationMinimizable(currentCall)) {
+      return false;
+    }
+
+    const sessionGen = sessionInstanceRef.current;
+    const token = pipOpGuardRef.current.begin(currentCall.callId, sessionGen);
+    if (!token) {
+      return false;
+    }
+
+    const cap = detectCallPiPCapability({ hasEligibleVideo: hasEligiblePiPVideo });
+    logCallDiagnostic({
+      callId: currentCall.backendCallId ?? currentCall.callId,
+      side: 'system',
+      event: 'PIP_OPEN_REQUESTED',
+      detail: { preferredStrategy: cap.preferredStrategy },
+    });
+
+    if (cap.preferredStrategy === 'floating_fallback') {
+      pipOpGuardRef.current.finishPending(token);
+      logCallDiagnostic({
+        callId: currentCall.backendCallId ?? currentCall.callId,
+        side: 'system',
+        event: 'PIP_FALLBACK_SELECTED',
+        detail: { reason: 'unsupported' },
+      });
+      if (callPresentationModeRef.current === 'expanded') {
+        minimizeCall({ expectedCallId: currentCall.callId, expectedSessionGen: sessionGen });
+      }
+      showDedupedToast('pip-unavailable', {
+        title: 'Picture-in-Picture Unavailable',
+        description: 'Using the in-app floating call window instead.',
+      });
+      return false;
+    }
+
+    const prevMode: 'expanded' | 'minimized' =
+      callPresentationModeRef.current === 'minimized' ? 'minimized' : 'expanded';
+    previousModeBeforePiPRef.current = prevMode;
+    setIsPiPOpening(true);
+
+    // 1. Document Picture-in-Picture (call requestWindow synchronously to preserve user activation!)
+    if (cap.preferredStrategy === 'document_pip') {
+      const winWithPiP = window as WindowWithDocumentPiP;
+      const docPiP = winWithPiP.documentPictureInPicture;
+      if (!docPiP) {
+        pipOpGuardRef.current.finishPending(token);
+        setIsPiPOpening(false);
+        return false;
+      }
+
+      const hasVideoSurface =
+        currentCall.callType === 'video' || Boolean(currentCall.remoteScreenShare?.stream);
+      const dims = getDocumentPiPDimensions(hasVideoSurface);
+
+      let pipWin: Window;
+      try {
+        pipWin = await docPiP.requestWindow({
+          width: dims.width,
+          height: dims.height,
+        });
+      } catch (err) {
+        pipOpGuardRef.current.finishPending(token);
+        setIsPiPOpening(false);
+        const mapped = classifyPiPError(err);
+        logCallDiagnostic({
+          callId: currentCall.backendCallId ?? currentCall.callId,
+          side: 'system',
+          event: mapped.code === 'denied' ? 'PIP_REQUEST_DENIED' : 'PIP_OPEN_FAILED',
+          detail: { code: mapped.code },
+        });
+        showDedupedToast('pip-error', {
+          title: 'Pop-Out Window',
+          description: mapped.message,
+        });
+        return false;
+      }
+
+      // Guard against stale async resolution (call ended, changed, or cancelled while opening)
+      if (
+        !pipOpGuardRef.current.isTokenCurrent(
+          token,
+          activeCallRef.current?.callId,
+          sessionInstanceRef.current,
+        )
+      ) {
+        safelyCloseDocumentPiPWindow(pipWin);
+        logCallDiagnostic({
+          callId: token.callId,
+          side: 'system',
+          event: 'PIP_STALE_OPERATION_IGNORED',
+        });
+        return false;
+      }
+
+      copyStylesToPiPDocument(document, pipWin.document);
+      const handlePageHide = () => {
+        if (
+          documentPiPWindowRef.current === pipWin &&
+          pipOpGuardRef.current.isOwnedBy(activeCallRef.current?.callId, sessionInstanceRef.current)
+        ) {
+          returnFromPiP(false, 'browser');
+        }
+      };
+      pipWin.addEventListener('pagehide', handlePageHide, { once: true });
+
+      documentPiPPageHideListenerRef.current = handlePageHide;
+      documentPiPWindowRef.current = pipWin;
+      pipOpGuardRef.current.markOpened(token);
+      setDocumentPiPWindow(pipWin);
+      setIsPiPOpening(false);
+      callPresentationModeRef.current = 'document_pip';
+      setCallPresentationMode('document_pip');
+      logCallDiagnostic({
+        callId: currentCall.backendCallId ?? currentCall.callId,
+        side: 'system',
+        event: 'DOCUMENT_PIP_OPENED',
+      });
+      return true;
+    }
+
+    // 2. Native Video Picture-in-Picture fallback (call requestPictureInPicture synchronously!)
+    const videoEl = nativePiPVideoElRef.current;
+    if (!isNativeVideoPiPReady(videoEl) || !videoEl) {
+      pipOpGuardRef.current.finishPending(token);
+      setIsPiPOpening(false);
+      showDedupedToast('pip-video-unavailable', {
+        title: 'Picture-in-Picture',
+        description: 'Video is currently unavailable.',
+      });
+      return false;
+    }
+
+    try {
+      await videoEl.requestPictureInPicture();
+    } catch (err) {
+      pipOpGuardRef.current.finishPending(token);
+      setIsPiPOpening(false);
+      const mapped = classifyPiPError(err);
+      logCallDiagnostic({
+        callId: currentCall.backendCallId ?? currentCall.callId,
+        side: 'system',
+        event: mapped.code === 'denied' ? 'PIP_REQUEST_DENIED' : 'PIP_OPEN_FAILED',
+        detail: { code: mapped.code },
+      });
+      showDedupedToast('pip-error', {
+        title: 'Picture-in-Picture',
+        description: mapped.message,
+      });
+      return false;
+    }
+
+    if (
+      !pipOpGuardRef.current.isTokenCurrent(
+        token,
+        activeCallRef.current?.callId,
+        sessionInstanceRef.current,
+      )
+    ) {
+      void safelyExitOwnedNativePiP(videoEl);
+      logCallDiagnostic({
+        callId: token.callId,
+        side: 'system',
+        event: 'PIP_STALE_OPERATION_IGNORED',
+      });
+      return false;
+    }
+
+    pipOpGuardRef.current.markOpened(token);
+    setIsPiPOpening(false);
+    callPresentationModeRef.current = 'video_pip';
+    setCallPresentationMode('video_pip');
+    logCallDiagnostic({
+      callId: currentCall.backendCallId ?? currentCall.callId,
+      side: 'system',
+      event: 'VIDEO_PIP_OPENED',
+    });
+    return true;
+  }, [hasEligiblePiPVideo, minimizeCall, returnFromPiP, showDedupedToast]);
+
+  const togglePictureInPicture = useCallback(async () => {
+    if (
+      callPresentationModeRef.current === 'document_pip' ||
+      callPresentationModeRef.current === 'video_pip'
+    ) {
+      closePictureInPicture({ restoreToExpanded: true });
+      return;
+    }
+    await openPictureInPicture();
+  }, [closePictureInPicture, openPictureInPicture]);
 
   const handleToggleCamera = useCallback(async () => {
     const enablingCamera = !livekitService.getDesiredCameraEnabled();
@@ -5625,6 +6005,9 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMuted: roomSnapshot.isMuted,
       isSpeakerMuted,
       callPresentationMode,
+      isPiPOpening,
+      pipCapability,
+      documentPiPWindow,
       isCameraOn: roomSnapshot.isCameraOn,
       mediaErrorMessage,
       audioInputs,
@@ -5657,6 +6040,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       toggleSpeakerMute: handleToggleSpeakerMute,
       minimizeCall,
       restoreCall,
+      openPictureInPicture,
+      closePictureInPicture,
+      restoreCallFromPictureInPicture,
+      togglePictureInPicture,
+      registerNativePiPVideoElement,
       toggleCamera: handleToggleCamera,
       switchCamera: handleSwitchCamera,
     }),
@@ -5681,6 +6069,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleToggleSpeakerMute,
       minimizeCall,
       restoreCall,
+      openPictureInPicture,
+      closePictureInPicture,
+      restoreCallFromPictureInPicture,
+      togglePictureInPicture,
+      registerNativePiPVideoElement,
+      isPiPOpening,
+      pipCapability,
+      documentPiPWindow,
       historyError,
       incomingCall,
       isAudioOutputSupported,

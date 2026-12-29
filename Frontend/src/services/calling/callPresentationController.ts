@@ -5,9 +5,8 @@ import { isPlaceholderDisplayName } from './participantResolution';
  * Presentation mode for the active call UI.
  * Kept strictly separate from call lifecycle, LiveKit room connection,
  * recovery eligibility, and backend state.
- * Extensible for future browser/document Picture-in-Picture modes.
  */
-export type CallPresentationMode = 'expanded' | 'minimized';
+export type CallPresentationMode = 'expanded' | 'minimized' | 'document_pip' | 'video_pip';
 
 export const DEFAULT_CALL_PRESENTATION_MODE: CallPresentationMode = 'expanded';
 
@@ -24,7 +23,7 @@ const NON_MINIMIZABLE_STATUSES = new Set<CallSession['status']>([
 
 /**
  * Determines whether the given call session is in an active live stage
- * that supports minimizing to the floating active-call panel.
+ * that supports minimizing or popping out to Picture-in-Picture.
  */
 export function isCallPresentationMinimizable(
   call: Pick<CallSession, 'status'> | null | undefined,
@@ -50,8 +49,11 @@ export interface CallPresentationTransitionResult {
     | 'minimized'
     | 'restored'
     | 'reset'
+    | 'document_pip'
+    | 'video_pip'
     | 'already_minimized'
     | 'already_expanded'
+    | 'already_pip'
     | 'stale_call_id'
     | 'stale_session_gen'
     | 'not_minimizable';
@@ -60,11 +62,11 @@ export interface CallPresentationTransitionResult {
 /**
  * Pure presentation mode transition reducer with idempotency and
  * stale-callback protection so an obsolete async callback can never
- * minimize or restore a newer call session.
+ * minimize, pop out, or restore a newer call session.
  */
 export function transitionCallPresentationMode(
   current: CallPresentationMode,
-  action: 'minimize' | 'restore' | 'reset',
+  action: 'minimize' | 'restore' | 'reset' | 'enter_document_pip' | 'enter_video_pip',
   context: CallPresentationTransitionContext,
 ): CallPresentationTransitionResult {
   if (action === 'reset') {
@@ -98,6 +100,33 @@ export function transitionCallPresentationMode(
       changed: false,
       ignoredStale: true,
       reason: 'stale_call_id',
+    };
+  }
+
+  if (action === 'enter_document_pip' || action === 'enter_video_pip') {
+    const targetMode: CallPresentationMode =
+      action === 'enter_document_pip' ? 'document_pip' : 'video_pip';
+    if (!isCallPresentationMinimizable(activeCall)) {
+      return {
+        nextMode: DEFAULT_CALL_PRESENTATION_MODE,
+        changed: current !== DEFAULT_CALL_PRESENTATION_MODE,
+        ignoredStale: false,
+        reason: 'not_minimizable',
+      };
+    }
+    if (current === targetMode) {
+      return {
+        nextMode: targetMode,
+        changed: false,
+        ignoredStale: false,
+        reason: 'already_pip',
+      };
+    }
+    return {
+      nextMode: targetMode,
+      changed: true,
+      ignoredStale: false,
+      reason: targetMode,
     };
   }
 

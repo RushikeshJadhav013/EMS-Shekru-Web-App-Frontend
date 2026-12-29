@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, ArrowLeft, Minimize2, Radio, Video } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Minimize2, PictureInPicture2, Radio, Video } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -45,6 +45,9 @@ interface VideoCallScreenProps {
   onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onMinimize?: () => void;
+  onPopOut?: () => void;
+  isPiPOpening?: boolean;
+  canPopOut?: boolean;
   onEndCall: () => void;
 }
 
@@ -70,6 +73,9 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   onSelectAudioInput,
   onSelectAudioOutput,
   onMinimize,
+  onPopOut,
+  isPiPOpening = false,
+  canPopOut = false,
   onEndCall,
 }) => {
   const localParticipant = call.participants.find((p) => p.isLocal) || call.participants[0];
@@ -146,6 +152,28 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
                 ? 'Room Connected'
                 : 'Connecting'}
           </Badge>
+          {onPopOut && canPopOut && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  disabled={isPiPOpening}
+                  onClick={onPopOut}
+                  aria-label="Pop out call"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800"
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">
+                  {isPiPOpening ? 'Opening Picture-in-Picture...' : 'Pop out call'}
+                </p>
+              </TooltipContent>
+            </Tooltip>
+          )}
           {onMinimize && (
             <Tooltip>
               <TooltipTrigger asChild>

@@ -8,6 +8,7 @@ import {
   MonitorUp,
   Phone,
   PhoneOff,
+  PictureInPicture2,
   Users,
   Video,
   VideoOff,
@@ -48,6 +49,9 @@ interface FloatingCallWindowProps {
   isEndingCall?: boolean;
   canEndForEveryone?: boolean;
   onRestore: () => void;
+  onPopOut?: () => void;
+  isPiPOpening?: boolean;
+  canPopOut?: boolean;
   onToggleMute: () => void;
   onToggleSpeakerMute: () => void;
   onToggleCamera?: () => void;
@@ -82,6 +86,9 @@ export const FloatingCallWindow: React.FC<FloatingCallWindowProps> = ({
   isEndingCall = false,
   canEndForEveryone = false,
   onRestore,
+  onPopOut,
+  isPiPOpening = false,
+  canPopOut = false,
   onToggleMute,
   onToggleSpeakerMute,
   onToggleCamera,
@@ -526,7 +533,30 @@ export const FloatingCallWindow: React.FC<FloatingCallWindowProps> = ({
           )}
         </div>
 
-        {/* Restore Button (excluded from drag) */}
+        {/* Pop Out & Restore Buttons (excluded from drag) */}
+        {onPopOut && canPopOut && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                data-no-drag="true"
+                disabled={isPiPOpening}
+                onClick={onPopOut}
+                aria-label="Pop out call"
+                className="h-8 w-8 rounded-full text-slate-200 hover:text-white hover:bg-slate-800 shrink-0"
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="z-[70]">
+              <p className="text-xs font-medium">
+                {isPiPOpening ? 'Opening Picture-in-Picture...' : 'Pop out call'}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+        )}
         <Tooltip>
           <TooltipTrigger asChild>
             <Button

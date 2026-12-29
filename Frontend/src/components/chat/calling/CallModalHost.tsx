@@ -1,15 +1,21 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useCall } from '@/contexts/CallContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { canEndCallForEveryone } from '@/utils/callPermissions';
 import { isCallPresentationMinimizable } from '@/services/calling/callPresentationController';
+import {
+  buildMutedVideoOnlyStream,
+  extractPrimaryVideoTrack,
+  resolveFloatingPreviewSelection,
+} from '@/services/calling/floatingCallPreview';
 import { IncomingCallModal } from './IncomingCallModal';
 import { OutgoingCallModal } from './OutgoingCallModal';
 import { AudioCallScreen } from './AudioCallScreen';
 import { VideoCallScreen } from './VideoCallScreen';
 import { GroupCallScreen } from './GroupCallScreen';
 import { FloatingCallWindow } from './FloatingCallWindow';
+import { DocumentCallPiP } from './DocumentCallPiP';
 
 export const CallModalHost: React.FC = () => {
   const { user } = useAuth();
@@ -20,6 +26,9 @@ export const CallModalHost: React.FC = () => {
     isMuted,
     isSpeakerMuted,
     callPresentationMode,
+    isPiPOpening,
+    pipCapability,
+    documentPiPWindow,
     isCameraOn,
     mediaErrorMessage,
     audioInputs,
@@ -45,25 +54,81 @@ export const CallModalHost: React.FC = () => {
     toggleSpeakerMute,
     minimizeCall,
     restoreCall,
+    openPictureInPicture,
+    restoreCallFromPictureInPicture,
+    registerNativePiPVideoElement,
     toggleCamera,
     switchCamera,
   } = useCall();
 
   const mediaOwnerRef = useRef<HTMLDivElement | null>(null);
+  const nativePiPVideoRef = useRef<HTMLVideoElement | null>(null);
   const canMinimizeActiveCall = isCallPresentationMinimizable(activeCall);
   const isMinimized = canMinimizeActiveCall && callPresentationMode === 'minimized';
+  const isDocumentPiP =
+    canMinimizeActiveCall &&
+    callPresentationMode === 'document_pip' &&
+    Boolean(documentPiPWindow && !documentPiPWindow.closed);
+  const isVideoPiP = canMinimizeActiveCall && callPresentationMode === 'video_pip';
+  const isHiddenInApp = isMinimized || isDocumentPiP || isVideoPiP;
+  const canPopOut =
+    canMinimizeActiveCall && pipCapability.preferredStrategy !== 'floating_fallback';
+
+  // Keep a single stable permanently-muted video-only element for Native Video PiP fallback
+  const nativePiPSelection = useMemo(() => {
+    if (!activeCall || !canMinimizeActiveCall) return null;
+    return resolveFloatingPreviewSelection(activeCall, {
+      isLocalScreenSharing: screenShare.isScreenSharing,
+    });
+  }, [activeCall, canMinimizeActiveCall, screenShare.isScreenSharing]);
+
+  const nativePiPTrackId = extractPrimaryVideoTrack(nativePiPSelection?.sourceStream)?.id ?? null;
+  const nativePiPVideoOnlyStream = useMemo(() => {
+    if (!nativePiPSelection?.sourceStream || nativePiPSelection.mode === 'fallback') {
+      return null;
+    }
+    return buildMutedVideoOnlyStream(nativePiPSelection.sourceStream);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativePiPSelection?.sourceStream, nativePiPSelection?.mode, nativePiPTrackId]);
+
+  // Register the single stable native PiP video element once on mount so active-speaker
+  // track replacements never detach the leavepictureinpicture listener mid-session.
+  useEffect(() => {
+    const el = nativePiPVideoRef.current;
+    registerNativePiPVideoElement(el);
+    return () => {
+      registerNativePiPVideoElement(null);
+    };
+  }, [registerNativePiPVideoElement]);
+
+  useEffect(() => {
+    const el = nativePiPVideoRef.current;
+    if (!el) return;
+    el.defaultMuted = true;
+    el.muted = true;
+    if (nativePiPVideoOnlyStream) {
+      if (el.srcObject !== nativePiPVideoOnlyStream) {
+        el.srcObject = nativePiPVideoOnlyStream;
+      }
+      void el.play?.()?.catch?.(() => {
+        // Autoplay failure is handled safely when user initiates native PiP
+      });
+    } else if (el.srcObject) {
+      el.srcObject = null;
+    }
+  }, [nativePiPVideoOnlyStream]);
 
   useEffect(() => {
     const el = mediaOwnerRef.current;
     if (!el) return;
-    if (isMinimized) {
+    if (isHiddenInApp) {
       el.setAttribute('inert', '');
       el.setAttribute('aria-hidden', 'true');
     } else {
       el.removeAttribute('inert');
       el.removeAttribute('aria-hidden');
     }
-  }, [isMinimized]);
+  }, [isHiddenInApp]);
 
   const isTerminalActiveCall = Boolean(
     activeCall && ['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
@@ -122,6 +187,10 @@ export const CallModalHost: React.FC = () => {
     restoreCall({ expectedCallId: activeCall.callId });
   };
 
+  const handlePopOut = () => {
+    void openPictureInPicture();
+  };
+
   let activeScreen: React.ReactNode;
 
   if (activeCall.callMode === 'group' && activeCall.callType === 'video') {
@@ -156,6 +225,9 @@ export const CallModalHost: React.FC = () => {
         }}
         onEndCall={canEndGroupForEveryone ? endCall : undefined}
         onMinimize={handleMinimize}
+        onPopOut={handlePopOut}
+        isPiPOpening={isPiPOpening}
+        canPopOut={canPopOut}
         canEndForEveryone={canEndGroupForEveryone}
       />
     );
@@ -187,6 +259,9 @@ export const CallModalHost: React.FC = () => {
         onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onMinimize={handleMinimize}
+        onPopOut={handlePopOut}
+        isPiPOpening={isPiPOpening}
+        canPopOut={canPopOut}
         onEndCall={onEndCallOrClose(endCall)}
       />
     );
@@ -210,29 +285,43 @@ export const CallModalHost: React.FC = () => {
         onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}
         onEndCall={activeCall.callMode === 'group' && !canEndGroupForEveryone ? undefined : endCall}
         onMinimize={handleMinimize}
+        onPopOut={handlePopOut}
+        isPiPOpening={isPiPOpening}
+        canPopOut={canPopOut}
         canEndForEveryone={canEndGroupForEveryone}
       />
     );
   }
 
   // Keep the active call screen mounted once so remote mic audio, screen-share
-  // audio, and LiveKit track attachments survive minimize/restore with zero
-  // duplicate audio sinks. When minimized, move the owner off-screen with
-  // zero size, inert, aria-hidden, and pointer-events-none so the underlying
+  // audio, and LiveKit track attachments survive minimize/PiP/restore with zero
+  // duplicate audio sinks. When minimized or popped out, move the owner off-screen
+  // with zero size, inert, aria-hidden, and pointer-events-none so the underlying
   // app remains fully interactive with no modal backdrop or focus trap.
   const hostContent = (
     <>
       <div
         ref={mediaOwnerRef}
-        data-call-presentation={isMinimized ? 'minimized' : 'expanded'}
+        data-call-presentation={callPresentationMode}
         className={
-          isMinimized
+          isHiddenInApp
             ? 'fixed -left-[9999px] top-0 w-0 h-0 opacity-0 pointer-events-none overflow-hidden'
             : undefined
         }
       >
         {activeScreen}
       </div>
+
+      {/* Permanently muted video-only host element for Native Video PiP fallback */}
+      <video
+        ref={nativePiPVideoRef}
+        autoPlay
+        playsInline
+        muted
+        aria-hidden="true"
+        tabIndex={-1}
+        className="fixed -left-[9999px] top-0 w-px h-px opacity-0 pointer-events-none"
+      />
 
       {isMinimized && (
         <FloatingCallWindow
@@ -245,6 +334,49 @@ export const CallModalHost: React.FC = () => {
           isEndingCall={isEndingCall}
           canEndForEveryone={canEndGroupForEveryone}
           onRestore={handleRestore}
+          onPopOut={handlePopOut}
+          isPiPOpening={isPiPOpening}
+          canPopOut={canPopOut}
+          onToggleMute={() => {
+            void toggleMute();
+          }}
+          onToggleSpeakerMute={toggleSpeakerMute}
+          onToggleCamera={
+            activeCall.callType === 'video'
+              ? () => {
+                  void toggleCamera();
+                }
+              : undefined
+          }
+          onLeaveCall={
+            activeCall.callMode === 'group'
+              ? () => {
+                  void leaveCall();
+                }
+              : undefined
+          }
+          onEndCall={
+            activeCall.callMode === 'group' && !canEndGroupForEveryone
+              ? undefined
+              : () => {
+                  void endCall();
+                }
+          }
+        />
+      )}
+
+      {isDocumentPiP && documentPiPWindow && (
+        <DocumentCallPiP
+          pipWindow={documentPiPWindow}
+          call={activeCall}
+          formattedDuration={formattedDuration}
+          isMuted={isMuted}
+          isSpeakerMuted={isSpeakerMuted}
+          isCameraOn={isCameraOn}
+          isLocalScreenSharing={screenShare.isScreenSharing}
+          isEndingCall={isEndingCall}
+          canEndForEveryone={canEndGroupForEveryone}
+          onReturnToApp={restoreCallFromPictureInPicture}
           onToggleMute={() => {
             void toggleMute();
           }}

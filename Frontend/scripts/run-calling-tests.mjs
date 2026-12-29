@@ -100,6 +100,16 @@ const CALLING_SUITES = [
     label: 'Phase 8B.2 Draggable Floating Preview (19 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8B2.test.ts',
   },
+  {
+    name: 'phase8b3',
+    label: 'Phase 8B.3 Browser & Document PiP (15 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8B3.test.ts',
+  },
+  {
+    name: 'phase8b4',
+    label: 'Phase 8B.4 Integration Verification (6 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8B4.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

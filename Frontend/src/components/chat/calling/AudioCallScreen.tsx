@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ArrowLeft, Minimize2, Phone, Users, AlertTriangle, Radio } from 'lucide-react';
+import { ArrowLeft, Minimize2, Phone, PictureInPicture2, Users, AlertTriangle, Radio } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,9 @@ interface AudioCallScreenProps {
   onLeaveCall?: () => void;
   onEndCall?: () => void;
   onMinimize?: () => void;
+  onPopOut?: () => void;
+  isPiPOpening?: boolean;
+  canPopOut?: boolean;
   canEndForEveryone?: boolean;
 }
 
@@ -50,6 +53,9 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   onLeaveCall,
   onEndCall,
   onMinimize,
+  onPopOut,
+  isPiPOpening = false,
+  canPopOut = false,
   canEndForEveryone,
 }) => {
   const remoteParticipants = call.participants.filter((p) => !p.isLocal);
@@ -150,7 +156,29 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
           {call.callMode === 'group' ? 'Group Audio Call' : 'Voice Call'} • {statusText}
         </Badge>
 
-        <div className="w-10 shrink-0 flex items-center justify-end">
+        <div className="w-20 shrink-0 flex items-center justify-end gap-1">
+          {onPopOut && canPopOut && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  disabled={isPiPOpening}
+                  onClick={onPopOut}
+                  aria-label="Pop out call"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800/80"
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">
+                  {isPiPOpening ? 'Opening Picture-in-Picture...' : 'Pop out call'}
+                </p>
+              </TooltipContent>
+            </Tooltip>
+          )}
           {onMinimize && (
             <Tooltip>
               <TooltipTrigger asChild>

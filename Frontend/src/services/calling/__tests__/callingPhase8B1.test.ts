@@ -6,6 +6,7 @@ import {
   isCallPresentationMinimizable,
   resolveFloatingCallDisplayInfo,
   transitionCallPresentationMode,
+  type CallPresentationMode,
 } from '@/services/calling/callPresentationController';
 import {
   applySpeakerMuteToMediaElement,
@@ -141,7 +142,7 @@ async function main() {
 
   await run('rapid minimize/restore sequence converges deterministically', () => {
     const call = makeCall();
-    let mode: 'expanded' | 'minimized' = 'expanded';
+    let mode: CallPresentationMode = 'expanded';
     const actions: Array<'minimize' | 'restore'> = [
       'minimize', 'minimize', 'restore', 'minimize', 'restore', 'restore', 'minimize',
     ];
@@ -310,7 +311,7 @@ async function main() {
   await run('CallModalHost keeps single media owner mounted with inert off-screen container when minimized', () => {
     const hostPath = path.resolve(process.cwd(), 'src/components/chat/calling/CallModalHost.tsx');
     const src = fs.readFileSync(hostPath, 'utf8');
-    assert.ok(src.includes('data-call-presentation={isMinimized ? \'minimized\' : \'expanded\'}'));
+    assert.ok(src.includes('data-call-presentation={callPresentationMode}'));
     assert.ok(src.includes('pointer-events-none'));
     assert.ok(src.includes("el.setAttribute('inert', '')"));
     assert.ok(src.includes("el.setAttribute('aria-hidden', 'true')"));
