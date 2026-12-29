@@ -1268,6 +1268,7 @@ const toggleParticipant = (userId: number) => {
                                 {formData.type !== 'project' && (
                                     <MeetingReminderSelector
                                         value={formData.reminder_minutes}
+                                        originalValue={originalReminderMinutes ?? null}
                                         onChange={(nextMinutes) => {
                                             setReminderTouched(true);
                                             setFormData((prev) => ({ ...prev, reminder_minutes: nextMinutes }));

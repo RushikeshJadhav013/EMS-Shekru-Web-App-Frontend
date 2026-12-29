@@ -8,156 +8,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatInstantInIST, parseISTInstant } from "@/utils/istCalendar";
-import { getSyncedNowMs } from "@/services/serverTime";
+import { normalizeMeetingReminderMinutes } from "@/utils/meetingReminders";
 import {
-  calculateScheduledReminderInstant,
-  isActiveMeetingReminderMinutes,
-  normalizeMeetingReminderMinutes,
-  normalizeMeetingReminderSentAt,
-} from "@/utils/meetingReminders";
-
-export const NO_REMINDER_SENTINEL = "none";
-
-export interface MeetingReminderPresetOption {
-  value: string;
-  label: string;
-  minutes: number | null;
-}
-
-export const MEETING_REMINDER_PRESETS: readonly MeetingReminderPresetOption[] = [
-  { value: NO_REMINDER_SENTINEL, label: "No Reminder", minutes: null },
-  { value: "15", label: "15 minutes before", minutes: 15 },
-  { value: "30", label: "30 minutes before", minutes: 30 },
-  { value: "60", label: "1 hour before", minutes: 60 },
-];
-
-export const PAST_REMINDER_WARNING_TEXT =
-  "The selected reminder time has already passed. The reminder may arrive late.";
-
-export function formatReminderDurationLabel(minutes: number): string {
-  if (minutes === 1) return "1 minute before";
-  if (minutes < 60) return `${minutes} minutes before`;
-  if (minutes % 1440 === 0) {
-    const days = minutes / 1440;
-    return days === 1 ? "1 day before" : `${days} days before`;
-  }
-  if (minutes % 60 === 0) {
-    const hours = minutes / 60;
-    return hours === 1 ? "1 hour before" : `${hours} hours before`;
-  }
-  return `${minutes} minutes before`;
-}
-
-export function getMeetingReminderSelectValue(
-  minutes: number | null | undefined,
-): string {
-  const normalized = normalizeMeetingReminderMinutes(minutes);
-  return normalized === null ? NO_REMINDER_SENTINEL : String(normalized);
-}
-
-export function parseMeetingReminderSelectValue(
-  selectValue: string,
-): number | null {
-  if (!selectValue || selectValue === NO_REMINDER_SENTINEL) {
-    return null;
-  }
-  if (!/^\d+$/.test(selectValue.trim())) {
-    return null;
-  }
-  const parsed = Number(selectValue.trim());
-  return isActiveMeetingReminderMinutes(parsed) ? parsed : null;
-}
-
-export interface MeetingReminderPreviewState {
-  scheduledInstant: Date | null;
-  formattedPreview: string | null;
-  formattedSentAt: string | null;
-  isPast: boolean;
-  warning: string | null;
-}
-
-export function getMeetingReminderPreviewState(options: {
-  startTime?: string | Date | null;
-  reminderMinutes?: number | null;
-  reminderSentAt?: string | null;
-  nowMs?: number;
-}): MeetingReminderPreviewState {
-  const normalizedMinutes = normalizeMeetingReminderMinutes(
-    options.reminderMinutes,
-  );
-  const normalizedSentAt = normalizeMeetingReminderSentAt(
-    options.reminderSentAt,
-  );
-  const formattedSentAt = normalizedSentAt
-    ? `${formatInstantInIST(normalizedSentAt, "dd MMM yyyy, hh:mm a", "", { assumeNaiveIST: true })} IST`
-    : null;
-
-  if (normalizedMinutes === null || !options.startTime) {
-    return {
-      scheduledInstant: null,
-      formattedPreview: null,
-      formattedSentAt,
-      isPast: false,
-      warning: null,
-    };
-  }
-
-  const parsedStart = parseISTInstant(options.startTime, {
-    assumeNaiveIST: true,
-  });
-  if (!parsedStart) {
-    return {
-      scheduledInstant: null,
-      formattedPreview: null,
-      formattedSentAt,
-      isPast: false,
-      warning: null,
-    };
-  }
-
-  const scheduledInstant = calculateScheduledReminderInstant(
-    parsedStart,
-    normalizedMinutes,
-  );
-  if (!scheduledInstant) {
-    return {
-      scheduledInstant: null,
-      formattedPreview: null,
-      formattedSentAt,
-      isPast: false,
-      warning: null,
-    };
-  }
-
-  const formattedBody = formatInstantInIST(
-    scheduledInstant,
-    "dd MMM yyyy, hh:mm a",
-  );
-  const formattedPreview = formattedBody ? `${formattedBody} IST` : null;
-
-  const syncedNowMs =
-    typeof options.nowMs === "number" && Number.isFinite(options.nowMs)
-      ? options.nowMs
-      : getSyncedNowMs();
-
-  // Only warn for future meetings whose reminder hasn't already been dispatched.
-  const isMeetingInFuture = parsedStart.getTime() > syncedNowMs;
-  const isReminderPast = scheduledInstant.getTime() < syncedNowMs;
-  const isPast = !normalizedSentAt && isMeetingInFuture && isReminderPast;
-
-  return {
-    scheduledInstant,
-    formattedPreview,
-    formattedSentAt,
-    isPast,
-    warning: isPast ? PAST_REMINDER_WARNING_TEXT : null,
-  };
-}
+  getMeetingReminderOptions,
+  getMeetingReminderPreviewState,
+  getMeetingReminderSelectValue,
+  parseMeetingReminderSelectValue,
+} from "@/utils/meetingReminderUI";
 
 export interface MeetingReminderSelectorProps {
   id?: string;
   value: number | null;
+  originalValue?: number | null;
   onChange: (nextValue: number | null) => void;
   startTime?: string | Date | null;
   reminderSentAt?: string | null;
@@ -169,6 +31,7 @@ export interface MeetingReminderSelectorProps {
 export const MeetingReminderSelector: React.FC<MeetingReminderSelectorProps> = ({
   id = "meeting-reminder-minutes",
   value,
+  originalValue,
   onChange,
   startTime,
   reminderSentAt,
@@ -179,26 +42,10 @@ export const MeetingReminderSelector: React.FC<MeetingReminderSelectorProps> = (
   const normalizedValue = normalizeMeetingReminderMinutes(value);
   const selectValue = getMeetingReminderSelectValue(normalizedValue);
 
-  const options = useMemo<MeetingReminderPresetOption[]>(() => {
-    if (
-      normalizedValue !== null &&
-      !MEETING_REMINDER_PRESETS.some((opt) => opt.minutes === normalizedValue)
-    ) {
-      return [
-        ...MEETING_REMINDER_PRESETS,
-        {
-          value: String(normalizedValue),
-          label: formatReminderDurationLabel(normalizedValue),
-          minutes: normalizedValue,
-        },
-      ].sort((a, b) => {
-        if (a.minutes === null) return -1;
-        if (b.minutes === null) return 1;
-        return a.minutes - b.minutes;
-      });
-    }
-    return [...MEETING_REMINDER_PRESETS];
-  }, [normalizedValue]);
+  const options = useMemo(
+    () => getMeetingReminderOptions({ value: normalizedValue, originalValue }),
+    [normalizedValue, originalValue],
+  );
 
   const preview = useMemo(
     () =>

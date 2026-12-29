@@ -13,16 +13,17 @@ import {
 installGlobalMocks();
 
 import { apiService } from "@/lib/api";
+import { MeetingReminderSelector } from "@/components/meetings/MeetingReminderSelector";
 import {
   formatReminderDurationLabel,
+  getMeetingReminderOptions,
   getMeetingReminderPreviewState,
   getMeetingReminderSelectValue,
   MEETING_REMINDER_PRESETS,
-  MeetingReminderSelector,
   NO_REMINDER_SENTINEL,
   parseMeetingReminderSelectValue,
   PAST_REMINDER_WARNING_TEXT,
-} from "@/components/meetings/MeetingReminderSelector";
+} from "@/utils/meetingReminderUI";
 import {
   buildMeetingEditReminderPatch,
   normalizeMeetingReminderMinutes,
@@ -446,8 +447,104 @@ async function main() {
     );
   });
 
+  // ── 6. PHASE 6B.6B.1 NON-PRESET RESTORATION & DISPATCH STATUS ─────────────
+  await runCase("MRUI-07: Changing away from a non-preset reminder retains the original option so users can restore it", () => {
+    const whileChanged45To15 = getMeetingReminderOptions({
+      value: 15,
+      originalValue: 45,
+    });
+    assert.deepEqual(
+      whileChanged45To15.map((o) => [o.value, o.label]),
+      [
+        [NO_REMINDER_SENTINEL, "No Reminder"],
+        ["15", "15 minutes before"],
+        ["30", "30 minutes before"],
+        ["45", "45 minutes before"],
+        ["60", "1 hour before"],
+      ],
+    );
+
+    // Restoring 45 -> buildMeetingEditReminderPatch omits reminder_minutes cleanly
+    assert.deepEqual(
+      buildMeetingEditReminderPatch({
+        initialReminderMinutes: 45,
+        nextReminderMinutes: 45,
+      }),
+      {},
+    );
+
+    // Original 120 minutes remains available as "2 hours before" even when temporarily changed to 30
+    const whileChanged120To30 = getMeetingReminderOptions({
+      value: 30,
+      originalValue: 120,
+    });
+    assert.ok(
+      whileChanged120To30.some(
+        (opt) => opt.value === "120" && opt.label === "2 hours before",
+      ),
+    );
+  });
+
+  await runCase("MRUI-08: Dispatch status clears when rescheduled/changed and restores when original config is restored", () => {
+    const nowMs = new Date("2026-12-30T17:50:00+05:30").getTime();
+    const origStart = "2026-12-30T18:00";
+    const origReminder = 30;
+    const origSentAt = "2026-12-30T17:30:10+05:30";
+
+    const getEffectiveSentAt = (curStart: string, curReminder: number | null) =>
+      curStart === origStart && curReminder === origReminder ? origSentAt : null;
+
+    // 1. Original config displays sent status and hides late warning
+    const initial = getMeetingReminderPreviewState({
+      startTime: origStart,
+      reminderMinutes: origReminder,
+      reminderSentAt: getEffectiveSentAt(origStart, origReminder),
+      nowMs,
+    });
+    assert.equal(initial.formattedSentAt, "30 Dec 2026, 05:30 PM IST");
+    assert.equal(initial.warning, null);
+
+    // 2. Rescheduled start_time clears stale dispatched status
+    const rescheduled = getMeetingReminderPreviewState({
+      startTime: "2026-12-30T19:00",
+      reminderMinutes: origReminder,
+      reminderSentAt: getEffectiveSentAt("2026-12-30T19:00", origReminder),
+      nowMs,
+    });
+    assert.equal(rescheduled.formattedSentAt, null);
+
+    // 3. Changing reminder clears stale dispatched status
+    const changedRem = getMeetingReminderPreviewState({
+      startTime: origStart,
+      reminderMinutes: 15,
+      reminderSentAt: getEffectiveSentAt(origStart, 15),
+      nowMs,
+    });
+    assert.equal(changedRem.formattedSentAt, null);
+
+    // 4. Restoring original start_time + reminder restores dispatched status
+    const restored = getMeetingReminderPreviewState({
+      startTime: origStart,
+      reminderMinutes: origReminder,
+      reminderSentAt: getEffectiveSentAt(origStart, origReminder),
+      nowMs,
+    });
+    assert.equal(restored.formattedSentAt, "30 Dec 2026, 05:30 PM IST");
+    assert.equal(restored.warning, null);
+
+    // MeetingsPage wires originalValue into MeetingReminderSelector
+    const meetingsPageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/pages/meetings/MeetingsPage.tsx"),
+      "utf8",
+    );
+    assert.ok(
+      meetingsPageSrc.includes("originalValue={originalReminderMinutes ?? null}"),
+      "MeetingsPage must pass originalValue to MeetingReminderSelector so non-preset reminders remain restorable",
+    );
+  });
+
   console.log(
-    `\nCompany Meeting Reminder UI Phase 6B.6B Suite: ${passed} passed, ${failures.length} failed`,
+    `\nCompany Meeting Reminder UI Phase 6B.6B.1 Suite: ${passed} passed, ${failures.length} failed`,
   );
   if (failures.length > 0) {
     process.exitCode = 1;
