@@ -4,6 +4,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { callRingtoneService } from '@/services/calling/callRingtoneService';
+import { logCallDiagnostic } from '@/services/calling/callDiagnostics';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import type { CallSession } from '@/types/calling';
 
@@ -27,6 +28,28 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
   useEffect(() => {
     return callRingtoneService.subscribeAutoplayBlocked(setAutoplayBlocked);
   }, []);
+
+  const callIdForDiag = call?.backendCallId ?? call?.callId;
+  const callTypeForDiag = call?.callType;
+  const callModeForDiag = call?.callMode;
+
+  useEffect(() => {
+    if (!callIdForDiag) return;
+    logCallDiagnostic({
+      callId: callIdForDiag,
+      side: 'receiver',
+      event: 'INCOMING_MODAL_MOUNTED',
+      detail: { callType: callTypeForDiag, callMode: callModeForDiag },
+    });
+    return () => {
+      logCallDiagnostic({
+        callId: callIdForDiag,
+        side: 'receiver',
+        event: 'INCOMING_MODAL_UNMOUNTED',
+        detail: { callType: callTypeForDiag, callMode: callModeForDiag },
+      });
+    };
+  }, [callIdForDiag, callTypeForDiag, callModeForDiag]);
 
   if (!call) return null;
 

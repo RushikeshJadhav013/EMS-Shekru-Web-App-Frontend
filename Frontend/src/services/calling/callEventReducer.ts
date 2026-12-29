@@ -460,26 +460,35 @@ export function evaluateIncomingCallDisposition(params: {
   localActiveCall: CallSession | null;
   localIncomingCall: CallSession | null;
 }): IncomingCallDisposition {
+  if (params.initiatedBy === params.currentUserId) {
+    return { kind: 'ignore', reason: 'self_initiated' };
+  }
+  if (!params.isTokenValid) {
+    return { kind: 'ignore', reason: 'invalid_auth_token' };
+  }
   if (
-    params.initiatedBy === params.currentUserId ||
-    !params.isTokenValid ||
     ['ended', 'missed', 'rejected', 'cancelled', 'canceled'].includes(
       (params.incomingStatus || '').toLowerCase(),
-    ) ||
-    params.isTerminated
+    )
   ) {
-    return { kind: 'ignore', reason: 'self_or_terminal_or_unauthorized_incoming' };
+    return { kind: 'ignore', reason: 'terminal_incoming_status' };
+  }
+  if (params.isTerminated) {
+    return { kind: 'ignore', reason: 'already_terminated_locally' };
   }
 
-  if (params.isHandledElsewhere || params.hasRemoteOwnerForThisCall) {
-    return { kind: 'ignore', reason: 'already_owned_in_other_tab' };
+  if (params.isHandledElsewhere) {
+    return { kind: 'ignore', reason: 'handled_in_other_tab' };
+  }
+  if (params.hasRemoteOwnerForThisCall) {
+    return { kind: 'ignore', reason: 'owned_in_other_tab' };
   }
 
   if (
     params.localIncomingCall?.backendCallId === params.payloadCallId ||
     params.localActiveCall?.backendCallId === params.payloadCallId
   ) {
-    return { kind: 'ignore', reason: 'already_present_incoming_or_active' };
+    return { kind: 'ignore', reason: 'duplicate_incoming_or_active' };
   }
 
   const hasLocalLiveActive = Boolean(

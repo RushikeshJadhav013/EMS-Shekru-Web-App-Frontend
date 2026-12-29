@@ -46,6 +46,7 @@ import {
   shouldSaveRefreshRecoveryCandidate,
 } from '@/services/calling/callLifecycleController';
 import {
+  clearCallDiagnostics,
   logCallDiagnostic,
   markCallCorrelationTimestamp,
 } from '@/services/calling/callDiagnostics';
@@ -2132,6 +2133,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHistoryError(null);
 
       if (clearActiveForCrossCompany) {
+        clearCallDiagnostics();
         const prevActive = activeCallRef.current;
         const prevIncoming = incomingCallRef.current;
         const ownsPrevCall = prevActive
@@ -2520,6 +2522,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const performLocalCrossTabLogoutCleanup = (trigger: string) => {
       if (isLoggingOutRef.current) return;
       isLoggingOutRef.current = true;
+      clearCallDiagnostics();
       intentionalTerminationRef.current = true;
       sessionInstanceRef.current += 1;
       attemptAbortControllerRef.current?.abort();
@@ -2815,6 +2818,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (payload.event === 'call:incoming') {
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'receiver',
+          event: 'INCOMING_EVENT_RECEIVED',
+          detail: {
+            callType: payload.callType,
+            status: payload.status,
+            hasRemoteOwner: Boolean(callTabLock.getKnownRemoteOwner()),
+            hasLocalActive: Boolean(activeCallRef.current),
+            hasLocalIncoming: Boolean(incomingCallRef.current),
+          },
+        });
         const normalizedInitiator =
           extractNumericUserIdFromIdentity(String(payload.initiatedBy)) ||
           String(payload.initiatedBy);
@@ -2840,8 +2855,11 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           logCallDiagnostic({
             callId: payload.callId,
             side: 'receiver',
-            event: 'Duplicate event ignored',
-            detail: { reason: disposition.reason },
+            event:
+              disposition.reason === 'duplicate_incoming_or_active'
+                ? 'INCOMING_EVENT_DUPLICATE'
+                : 'INCOMING_EVENT_SUPPRESSED',
+            detail: { reason: disposition.reason, disposition: disposition.kind },
           });
           return;
         }
@@ -2898,8 +2916,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           activeCallRef.current &&
           ['error', 'ended', 'rejected', 'missed'].includes(activeCallRef.current.status)
         ) {
+          activeCallRef.current = null;
           setActiveCall(null);
         }
+
+        logCallDiagnostic({
+          callId: payload.callId,
+          side: 'receiver',
+          event: 'INCOMING_EVENT_ACCEPTED_FOR_DISPLAY',
+          detail: { callType: payload.callType, disposition: disposition.kind },
+        });
 
         const callMode =
           matchedChat?.type === 'group' ||
@@ -4653,6 +4679,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return registerPreLogoutCallCleanup(async () => {
       if (isLoggingOutRef.current) return;
       isLoggingOutRef.current = true;
+      clearCallDiagnostics();
       intentionalTerminationRef.current = true;
       sessionInstanceRef.current += 1;
       attemptAbortControllerRef.current?.abort();

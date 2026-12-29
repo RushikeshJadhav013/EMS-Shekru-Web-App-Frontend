@@ -26,6 +26,11 @@ interface CorrelationMarks {
 const MAX_BUFFER_SIZE = 120;
 const correlationMarksMap = new Map<string, CorrelationMarks>();
 const recentDiagnosticsBuffer: CallDiagnosticEntry[] = [];
+const EPHEMERAL_TAB_REF = `tab_${Math.random().toString(36).slice(2, 10)}`;
+
+export function getEphemeralTabRef(): string {
+  return EPHEMERAL_TAB_REF;
+}
 
 /**
  * Opt-in only: enabled automatically in Vite development builds or when explicitly
@@ -40,7 +45,11 @@ export function isCallDiagnosticsEnabled(): boolean {
     return false;
   }
   try {
-    if (window.localStorage?.getItem('staffly_call_debug') === '1') {
+    const pref = window.localStorage?.getItem('staffly_call_debug');
+    if (pref === '0') {
+      return false;
+    }
+    if (pref === '1') {
       return true;
     }
     if (window.location?.search?.includes('callDebug=1')) {
@@ -81,7 +90,7 @@ export function sanitizeCorrelationId(rawCallId?: string | number | null): strin
 }
 
 const SENSITIVE_DETAIL_KEY_RE =
-  /(token|authorization|auth|jwt|cookie|secret|password|pin|phone|mobile|email|content|message|body|header|url|credential|rawRecord)/i;
+  /(token|authorization|auth|jwt|cookie|secret|password|pin|phone|mobile|email|content|message|body|header|url|credential|rawRecord|name|avatar|photo|employee|participantId|userId|callerId|receiverId|chatId)/i;
 
 function sanitizeDiagnosticValue(
   key: string,
@@ -125,46 +134,53 @@ export function logCallDiagnostic(params: {
   detail?: Record<string, string | number | boolean | undefined>;
   nowMs?: number;
 }): void {
-  if (!isCallDiagnosticsEnabled()) return;
+  try {
+    if (!isCallDiagnosticsEnabled()) return;
 
-  const nowMs = params.nowMs ?? Date.now();
-  const correlationId = sanitizeCorrelationId(params.callId);
-  const marks = correlationMarksMap.get(correlationId) || {};
-  const sanitizedDetail = sanitizeDiagnosticDetail(params.detail);
+    const nowMs = params.nowMs ?? Date.now();
+    const correlationId = sanitizeCorrelationId(params.callId);
+    const marks = correlationMarksMap.get(correlationId) || {};
+    const sanitizedDetail = sanitizeDiagnosticDetail({
+      tabRef: EPHEMERAL_TAB_REF,
+      ...params.detail,
+    });
 
-  const entry: CallDiagnosticEntry = {
-    timestamp: new Date(nowMs).toISOString(),
-    istTimestamp: toISTDateTimeISO(new Date(nowMs)) || new Date(nowMs).toISOString(),
-    correlationId,
-    side: params.side || 'system',
-    elapsedSinceStartMs:
-      marks.initiatedAtMs !== undefined ? Math.max(0, nowMs - marks.initiatedAtMs) : 0,
-    elapsedSinceAcceptMs:
-      marks.acceptedAtMs !== undefined ? Math.max(0, nowMs - marks.acceptedAtMs) : 0,
-    elapsedSinceConnectMs:
-      marks.connectedAtMs !== undefined ? Math.max(0, nowMs - marks.connectedAtMs) : 0,
-    event: params.event,
-    prevState: params.prevState,
-    nextState: params.nextState,
-    visibilityState:
-      typeof document !== 'undefined' ? document.visibilityState : 'unknown',
-    detail: sanitizedDetail,
-  };
+    const entry: CallDiagnosticEntry = {
+      timestamp: new Date(nowMs).toISOString(),
+      istTimestamp: toISTDateTimeISO(new Date(nowMs)) || new Date(nowMs).toISOString(),
+      correlationId,
+      side: params.side || 'system',
+      elapsedSinceStartMs:
+        marks.initiatedAtMs !== undefined ? Math.max(0, nowMs - marks.initiatedAtMs) : 0,
+      elapsedSinceAcceptMs:
+        marks.acceptedAtMs !== undefined ? Math.max(0, nowMs - marks.acceptedAtMs) : 0,
+      elapsedSinceConnectMs:
+        marks.connectedAtMs !== undefined ? Math.max(0, nowMs - marks.connectedAtMs) : 0,
+      event: params.event,
+      prevState: params.prevState,
+      nextState: params.nextState,
+      visibilityState:
+        typeof document !== 'undefined' ? document.visibilityState : 'unknown',
+      detail: sanitizedDetail,
+    };
 
-  recentDiagnosticsBuffer.push(entry);
-  if (recentDiagnosticsBuffer.length > MAX_BUFFER_SIZE) {
-    recentDiagnosticsBuffer.shift();
+    recentDiagnosticsBuffer.push(entry);
+    if (recentDiagnosticsBuffer.length > MAX_BUFFER_SIZE) {
+      recentDiagnosticsBuffer.shift();
+    }
+
+    const statePart =
+      entry.prevState || entry.nextState
+        ? ` [${entry.prevState || '-'} -> ${entry.nextState || '-'}]`
+        : '';
+
+    console.debug(
+      `[Calling] ${entry.event} (${entry.correlationId}, ${entry.side}, tab=${EPHEMERAL_TAB_REF}, ist=${entry.istTimestamp}, vis=${entry.visibilityState}, +${entry.elapsedSinceStartMs}ms start / +${entry.elapsedSinceAcceptMs}ms accept / +${entry.elapsedSinceConnectMs}ms livekit)${statePart}`,
+      sanitizedDetail || '',
+    );
+  } catch {
+    // Diagnostic failures must never interrupt live calling flows.
   }
-
-  const statePart =
-    entry.prevState || entry.nextState
-      ? ` [${entry.prevState || '-'} -> ${entry.nextState || '-'}]`
-      : '';
-
-  console.debug(
-    `[Calling] ${entry.event} (${entry.correlationId}, ${entry.side}, ist=${entry.istTimestamp}, vis=${entry.visibilityState}, +${entry.elapsedSinceStartMs}ms start / +${entry.elapsedSinceAcceptMs}ms accept / +${entry.elapsedSinceConnectMs}ms livekit)${statePart}`,
-    sanitizedDetail || '',
-  );
 }
 
 export function getRecentCallDiagnostics(): CallDiagnosticEntry[] {

@@ -42,7 +42,11 @@ export const CallModalHost: React.FC = () => {
     switchCamera,
   } = useCall();
 
-  if (incomingCall && !activeCall) {
+  const isTerminalActiveCall = Boolean(
+    activeCall && ['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
+  );
+
+  if (incomingCall && (!activeCall || isTerminalActiveCall)) {
     const incomingNode = (
       <IncomingCallModal
         call={incomingCall}
