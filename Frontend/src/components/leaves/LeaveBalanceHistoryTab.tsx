@@ -46,6 +46,8 @@ import { useISTTodayYMD } from "@/hooks/useServerTime";
 import {
   filterLeaveTransactionsByYear,
   getAvailableLeaveBalanceYears,
+  getLeaveDaysWithinCalendarYear,
+  roundLeaveDays,
 } from "@/utils/leaveBalance";
 import {
   AlertCircle,
@@ -629,7 +631,11 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
   }, [leaveRecords, employeeSpecificLeaves, parsedConfig.other]);
 
   // Compute full employee balance rows scoped to the selected calendar year
+  const isHistoricalOrAllYearsView = selectedYearFilter !== String(currentISTYear);
   const employeeBalanceRows = useMemo<EmployeeBalanceRow[]>(() => {
+    const selectedYearNum =
+      selectedYearFilter === "all" ? null : Number(selectedYearFilter);
+
     return employees.map((emp) => {
       const allTransactions = transactionsByUser.get(emp.userId) || [];
       const transactions = filterLeaveTransactionsByYear(
@@ -637,11 +643,19 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
         selectedYearFilter,
       );
 
-      // Only APPROVED leaves within the scoped year are deducted; rejected/cancelled/pending are NEVER counted as used.
+      // Only APPROVED leaves overlapping the scoped year are deducted; rejected/cancelled/pending are NEVER counted as used.
       const usedByType = new Map<string, number>();
       transactions.forEach((tx) => {
         if (tx.status !== "approved") return;
-        usedByType.set(tx.leaveTypeKey, (usedByType.get(tx.leaveTypeKey) || 0) + tx.days);
+        const effectiveDays =
+          selectedYearNum !== null && Number.isInteger(selectedYearNum)
+            ? getLeaveDaysWithinCalendarYear(tx.fromDate, tx.toDate, tx.days, selectedYearNum)
+            : tx.days;
+        if (effectiveDays <= 0) return;
+        usedByType.set(
+          tx.leaveTypeKey,
+          roundLeaveDays((usedByType.get(tx.leaveTypeKey) || 0) + effectiveDays),
+        );
       });
 
       const paidAnnualAllocated = parsedConfig.annualPool;
@@ -651,11 +665,11 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
       let totalPaidDeducted = 0;
       usedByType.forEach((days, key) => {
         if (key === "unpaid") return; // Unpaid/LOP does not deduct from paid leave balance
-        totalPaidDeducted += days;
+        totalPaidDeducted = roundLeaveDays(totalPaidDeducted + days);
       });
 
       const unpaidUsed = usedByType.get("unpaid") || 0;
-      const totalRemaining = Math.max(0, totalAllocated - totalPaidDeducted);
+      const totalRemaining = Math.max(0, roundLeaveDays(totalAllocated - totalPaidDeducted));
 
       // Build per-leave-type breakdown covering both configured & employee-specific types
       const employeeTypeKeys = new Set<string>(["casual", "sick"]);
@@ -972,7 +986,11 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
         />
         <SummaryCard
           title="Total Allocated Leaves"
-          value={formatLeaveCount(summaryMetrics.totalAllocatedLeaves)}
+          value={
+            isHistoricalOrAllYearsView
+              ? "N/A"
+              : formatLeaveCount(summaryMetrics.totalAllocatedLeaves)
+          }
           icon={CalendarDays}
           iconColor="text-blue-600"
           iconBg="bg-blue-50"
@@ -986,7 +1004,11 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
         />
         <SummaryCard
           title="Total Remaining Leaves"
-          value={formatLeaveCount(summaryMetrics.totalRemainingLeaves)}
+          value={
+            isHistoricalOrAllYearsView
+              ? "N/A"
+              : formatLeaveCount(summaryMetrics.totalRemainingLeaves)
+          }
           icon={CalendarCheck}
           iconColor="text-emerald-600"
           iconBg="bg-emerald-50"
@@ -1027,6 +1049,17 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
             <div className="mt-4 flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{dataWarning}</span>
+            </div>
+          )}
+
+          {isHistoricalOrAllYearsView && (
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200">
+              <Info className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                Historical employee allocation snapshots are unavailable for{" "}
+                {selectedYearFilter === "all" ? "all years" : `calendar year ${selectedYearFilter}`}.
+                Displayed totals reflect year-scoped approved leave usage and transaction history only; historical allocated and remaining balances are shown as N/A.
+              </span>
             </div>
           )}
 
@@ -1206,13 +1239,15 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
                         {row.designation}
                       </TableCell>
                       <TableCell className="w-[11%] px-2 py-3 text-center font-bold text-blue-700 dark:text-blue-400 whitespace-nowrap">
-                        {leaveTypeFilter === "unpaid" ? "-" : formatLeaveCount(displayAllocated)}
+                        {isHistoricalOrAllYearsView || leaveTypeFilter === "unpaid"
+                          ? "N/A"
+                          : formatLeaveCount(displayAllocated)}
                       </TableCell>
                       <TableCell className="w-[9%] px-2 py-3 text-center font-bold text-amber-700 dark:text-amber-400 whitespace-nowrap">
                         {formatLeaveCount(displayUsed)}
                       </TableCell>
                       <TableCell className="w-[10%] px-2 py-3 text-center whitespace-nowrap">
-                        {leaveTypeFilter === "unpaid" ? (
+                        {isHistoricalOrAllYearsView || leaveTypeFilter === "unpaid" ? (
                           <span className="text-xs font-semibold text-muted-foreground">
                             N/A
                           </span>
@@ -1285,13 +1320,19 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
 
                   <div className="flex items-center gap-2 text-xs font-bold flex-wrap shrink-0">
                     <div className="px-2.5 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 whitespace-nowrap">
-                      Allocated: {formatLeaveCount(activeSelectedEmployee.totalAllocated)}
+                      Allocated:{" "}
+                      {isHistoricalOrAllYearsView
+                        ? "N/A"
+                        : formatLeaveCount(activeSelectedEmployee.totalAllocated)}
                     </div>
                     <div className="px-2.5 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 whitespace-nowrap">
                       Used: {formatLeaveCount(activeSelectedEmployee.totalUsed)}
                     </div>
                     <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 whitespace-nowrap">
-                      Remaining: {formatLeaveCount(activeSelectedEmployee.totalRemaining)}
+                      Remaining:{" "}
+                      {isHistoricalOrAllYearsView
+                        ? "N/A"
+                        : formatLeaveCount(activeSelectedEmployee.totalRemaining)}
                     </div>
                   </div>
                 </div>
@@ -1345,15 +1386,17 @@ export const LeaveBalanceHistoryTab: React.FC<LeaveBalanceHistoryTabProps> = ({
                             <TableCell className="w-[22%] px-3 py-3 text-center font-semibold text-blue-700 dark:text-blue-400">
                               {item.isUnpaid
                                 ? "0 (Non-deductible)"
-                                : item.hasExplicitAllocation && item.allocated !== null
-                                  ? formatLeaveCount(item.allocated)
-                                  : "N/A"}
+                                : isHistoricalOrAllYearsView
+                                  ? "N/A"
+                                  : item.hasExplicitAllocation && item.allocated !== null
+                                    ? formatLeaveCount(item.allocated)
+                                    : "N/A"}
                             </TableCell>
                             <TableCell className="w-[22%] px-3 py-3 text-center font-semibold text-amber-700 dark:text-amber-400">
                               {formatLeaveCount(item.used)}
                             </TableCell>
                             <TableCell className="w-[22%] px-3 py-3 text-center font-bold text-emerald-700 dark:text-emerald-400">
-                              {item.isUnpaid
+                              {item.isUnpaid || isHistoricalOrAllYearsView
                                 ? "N/A"
                                 : item.remaining !== null
                                   ? formatLeaveCount(item.remaining)

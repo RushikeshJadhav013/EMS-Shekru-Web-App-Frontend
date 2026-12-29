@@ -21,6 +21,7 @@ import {
   extractYearFromLeaveDate,
   formatLeaveDaysDisplay,
   getAffectedLeaveBalanceYears,
+  getLeaveDaysWithinCalendarYear,
 } from "@/utils/leaveBalance";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -2250,15 +2251,14 @@ export default function LeaveManagement() {
   const totalAllocated = displayedBalance.annual.allocated || 0;
   const totalRemaining = displayedBalance.annual.remaining ?? 0;
 
-  // Scope unpaid applied count to the selected display calendar year
+  // Scope unpaid applied count to overlapping days within the selected display calendar year
   const totalUnpaidApplied = useMemo(() => {
     return leaveRequests
       .filter(
         (req) =>
           (req.type === "unpaid" || String(req.type).toLowerCase().includes("loss of pay")) &&
           (req.status === "approved" || req.status === "pending") &&
-          String(req.employeeId) === String(user?.id) &&
-          extractYearFromLeaveDate(req.startDate) === selectedBalanceYear,
+          String(req.employeeId) === String(user?.id),
       )
       .reduce((acc, req) => {
         const spanDays = calculateInclusiveLeaveDays(req.startDate, req.endDate);
@@ -2266,7 +2266,8 @@ export default function LeaveManagement() {
         const isHalfDay =
           spanDays === 1 &&
           (session === "before_lunch" || session === "after_lunch" || req.duration_days === 0.5);
-        return acc + (isHalfDay ? 0.5 : spanDays);
+        const rawDays = isHalfDay ? 0.5 : spanDays;
+        return acc + getLeaveDaysWithinCalendarYear(req.startDate, req.endDate, rawDays, selectedBalanceYear);
       }, 0);
   }, [leaveRequests, user?.id, selectedBalanceYear]);
 
@@ -2442,12 +2443,14 @@ export default function LeaveManagement() {
 
             {isViewingHistoricalBalance &&
               !selectedBalanceEntry.isLoading &&
-              !selectedBalanceEntry.error &&
-              selectedBalanceEntry.isEmpty && (
-                <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
+              !selectedBalanceEntry.error && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                   <span>
-                    No leave balance records found for calendar year {selectedBalanceYear}. Leave application forms continue using your {currentISTYear} balance.
+                    {selectedBalanceEntry.isEmpty
+                      ? `No leave balance records were returned for calendar year ${selectedBalanceYear}. `
+                      : ""}
+                    Leave usage reflects calendar year {selectedBalanceYear}. Allocated and remaining balances are calculated using the current leave allocation policy. Apply Leave continues using your {currentISTYear} balance.
                   </span>
                 </div>
               )}

@@ -1,5 +1,6 @@
 import {
   formatLocalPickerDateToYMD,
+  getInclusiveCalendarDays,
   getISTYearMonthDay,
   parseCalendarYMDParts,
 } from '@/utils/istCalendar';
@@ -41,8 +42,8 @@ export interface NormalizedLeaveBalanceResult {
   validPayload: boolean;
 }
 
-export const MIN_LEAVE_CALENDAR_YEAR = 1900;
-export const MAX_LEAVE_CALENDAR_YEAR = 9999;
+export const MIN_LEAVE_CALENDAR_YEAR = 2000;
+export const MAX_LEAVE_CALENDAR_YEAR = 2100;
 
 export function createEmptyLeaveBalance(): LeaveBalance {
   return {
@@ -84,7 +85,7 @@ export function validateCalendarYear(year: unknown): CalendarYearValidationResul
     return {
       provided: true,
       valid: false,
-      error: 'Invalid calendar year. Please provide a valid 4-digit integer year.',
+      error: `Invalid calendar year. Please provide a whole number between ${MIN_LEAVE_CALENDAR_YEAR} and ${MAX_LEAVE_CALENDAR_YEAR}.`,
     };
   }
 
@@ -237,12 +238,19 @@ export function normalizeBackendLeaveBalanceResponse(
   items.forEach((rawItem) => {
     if (!rawItem || typeof rawItem !== 'object') return;
     const item = rawItem as Record<string, unknown>;
-    const rawType = typeof item.leave_type === 'string' ? item.leave_type : String(item.leave_type ?? '');
-    const cleaned = rawType.toLowerCase().trim();
-    if (!cleaned) return;
-
+    const cleaned = String(item.leave_type ?? item.type ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .trim();
     let key: 'annual' | 'sick' | 'casual' | 'unpaid' | null = null;
-    if (cleaned.includes('sick')) key = 'sick';
+    if (!cleaned) {
+      if (parseFiniteLeaveNumber(item.allocated) !== null) {
+        key = 'annual';
+      } else {
+        return;
+      }
+    } else if (cleaned.includes('sick')) key = 'sick';
     else if (cleaned.includes('casual')) key = 'casual';
     else if (cleaned.includes('annual') || cleaned.includes('privilege')) key = 'annual';
     else if (
@@ -303,35 +311,40 @@ export function normalizeBackendLeaveBalanceResponse(
       config.total_annual_leave ?? config.totalAnnualLeave,
     );
 
-    if (configSickAlloc !== null && (!hasExplicitItem.sick || backendAllocated.sick === null || configSickAlloc !== backendAllocated.sick)) {
+    if (configSickAlloc !== null && (!hasExplicitItem.sick || backendAllocated.sick === null)) {
       defaults.sick.allocated = configSickAlloc;
       defaults.sick.remaining = roundLeaveDays(configSickAlloc - defaults.sick.used);
     }
 
-    if (configCasualAlloc !== null && (!hasExplicitItem.casual || backendAllocated.casual === null || configCasualAlloc !== backendAllocated.casual)) {
+    if (configCasualAlloc !== null && (!hasExplicitItem.casual || backendAllocated.casual === null)) {
       defaults.casual.allocated = configCasualAlloc;
       defaults.casual.remaining = roundLeaveDays(configCasualAlloc - defaults.casual.used);
     }
 
-    if (configTotalAlloc !== null) {
+    if (configTotalAlloc !== null && (!hasExplicitItem.annual || backendAllocated.annual === null)) {
       defaults.annual.allocated = configTotalAlloc;
     }
   }
 
-  // Reconcile Total Annual summary safely:
-  // 1) For historical years with an explicit backend `annual` row, keep it authoritative.
-  // 2) For current year with config total_annual_leave, keep authoritative pool math (with decimal & negative safety).
-  // 3) Otherwise, derive sum from returned paid buckets without double-counting an already returned `annual` row.
-  const annualOverriddenByConfig =
-    isCurrentOperationalYear &&
-    configTotalAlloc !== null &&
-    (!hasExplicitItem.annual || backendAllocated.annual === null || configTotalAlloc !== backendAllocated.annual);
-
-  if (hasExplicitItem.annual && !annualOverriddenByConfig) {
-    // Preserve explicit backend annual row directly (including decimal & negative values).
+  // Reconcile Total Annual summary without overriding authoritative backend values:
+  // - If backend provided an explicit `annual` row, preserve its allocated/used/remaining directly.
+  // - Otherwise derive combined paid summary from returned/configured buckets cleanly.
+  if (hasExplicitItem.annual) {
     if (backendRemaining.annual !== null) {
       defaults.annual.remaining = backendRemaining.annual;
     }
+  } else if (backendAllocated.sick !== null || backendAllocated.casual !== null) {
+    const combinedAlloc = roundLeaveDays(defaults.sick.allocated + defaults.casual.allocated);
+    const combinedUsed = roundLeaveDays(defaults.sick.used + defaults.casual.used);
+    const combinedRem = roundLeaveDays(defaults.sick.remaining + defaults.casual.remaining);
+    defaults.annual = {
+      allocated: combinedAlloc,
+      used: combinedUsed,
+      remaining:
+        backendRemaining.sick !== null || backendRemaining.casual !== null
+          ? combinedRem
+          : roundLeaveDays(combinedAlloc - combinedUsed),
+    };
   } else if (isCurrentOperationalYear && configTotalAlloc !== null) {
     const combinedUsed = roundLeaveDays(defaults.sick.used + defaults.casual.used);
     defaults.annual = {
@@ -339,7 +352,7 @@ export function normalizeBackendLeaveBalanceResponse(
       used: combinedUsed,
       remaining: roundLeaveDays(configTotalAlloc - combinedUsed),
     };
-  } else if (!hasExplicitItem.annual && (hasExplicitItem.sick || hasExplicitItem.casual)) {
+  } else if (hasExplicitItem.sick || hasExplicitItem.casual) {
     const combinedAlloc = roundLeaveDays(defaults.sick.allocated + defaults.casual.allocated);
     const combinedUsed = roundLeaveDays(defaults.sick.used + defaults.casual.used);
     defaults.annual = {
@@ -432,11 +445,76 @@ export function filterLeaveTransactionsByYear<
   if (!check.valid || check.year === undefined) {
     return transactions;
   }
+  const yr = check.year;
   return transactions.filter((tx) => {
     const startYr = extractYearFromLeaveDate(tx.fromDate);
-    const endYr = extractYearFromLeaveDate(tx.toDate);
-    return startYr === check.year || endYr === check.year;
+    const endYr = extractYearFromLeaveDate(tx.toDate) ?? startYr;
+    if (startYr === null || endYr === null) return false;
+    return startYr <= yr && endYr >= yr;
   });
+}
+
+/**
+ * Computes the leave deduction days overlapping a specific calendar year (`targetYear`).
+ * Splits cross-year leaves by overlapping calendar dates (e.g., `2026-12-29`..`2027-01-03`
+ * contributes `3` days in `2026` and `3` days in `2027`) while preserving single-day `0.5` values.
+ */
+export function getLeaveDaysWithinCalendarYear(
+  fromDate: Date | string | null | undefined,
+  toDate: Date | string | null | undefined,
+  totalDays: number,
+  targetYear: number,
+): number {
+  const check = validateCalendarYear(targetYear);
+  if (!check.valid || check.year === undefined) {
+    return roundLeaveDays(totalDays);
+  }
+  const yr = check.year;
+  const toYmd = (v?: Date | string | null): string | null => {
+    if (!v) return null;
+    if (v instanceof Date) {
+      return Number.isNaN(v.getTime()) ? null : formatLocalPickerDateToYMD(v);
+    }
+    if (typeof v === 'string') {
+      const candidate = v.trim().slice(0, 10);
+      return parseCalendarYMDParts(candidate) ? candidate : null;
+    }
+    return null;
+  };
+
+  const startYmd = toYmd(fromDate);
+  const endYmd = toYmd(toDate) ?? startYmd;
+  if (!startYmd || !endYmd) {
+    return 0;
+  }
+
+  const startParts = parseCalendarYMDParts(startYmd);
+  const endParts = parseCalendarYMDParts(endYmd);
+  if (!startParts || !endParts) {
+    return 0;
+  }
+
+  if (yr < startParts.year || yr > endParts.year) {
+    return 0;
+  }
+
+  if (startParts.year === endParts.year) {
+    return roundLeaveDays(totalDays);
+  }
+
+  // Single-day half-day cannot span two different years; guard defensively without inventing split rules
+  if (totalDays === 0.5) {
+    return startParts.year === yr ? 0.5 : 0;
+  }
+
+  const yearStart = `${String(yr).padStart(4, '0')}-01-01`;
+  const yearEnd = `${String(yr).padStart(4, '0')}-12-31`;
+  const overlapStart = startYmd > yearStart ? startYmd : yearStart;
+  const overlapEnd = endYmd < yearEnd ? endYmd : yearEnd;
+  if (overlapEnd < overlapStart) {
+    return 0;
+  }
+  return getInclusiveCalendarDays(overlapStart, overlapEnd);
 }
 
 export function buildLeaveBalanceScopeKey(

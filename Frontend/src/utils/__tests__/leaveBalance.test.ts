@@ -37,6 +37,7 @@ import {
   getAffectedLeaveBalanceYears,
   getAvailableLeaveBalanceYears,
   getCurrentISTCalendarYear,
+  getLeaveDaysWithinCalendarYear,
   normalizeBackendLeaveBalanceResponse,
   roundLeaveDays,
   sanitizeLeaveBalanceErrorMessage,
@@ -468,12 +469,12 @@ async function main() {
       await apiService.getLeaveBalance({ year: 2024, signal: ac.signal });
 
       assert.equal(router.calls.length, 6);
-      assert.ok(router.calls[0].url.endsWith('/shekru-labs/leave/balance?year=2026'));
-      assert.ok(router.calls[1].url.endsWith('/shekru-labs/leave/balance?year=2025'));
-      assert.ok(router.calls[2].url.endsWith('/shekru-labs/leave/balance'));
-      assert.ok(router.calls[3].url.endsWith('/shekru-labs/leave/balance'));
-      assert.ok(router.calls[4].url.endsWith('/shekru-labs/leave/balance'));
-      assert.ok(router.calls[5].url.endsWith('/shekru-labs/leave/balance?year=2024'));
+      assert.ok(router.calls[0].url.endsWith('/shekru-labs/leaves/balance?year=2026'));
+      assert.ok(router.calls[1].url.endsWith('/shekru-labs/leaves/balance?year=2025'));
+      assert.ok(router.calls[2].url.endsWith('/shekru-labs/leaves/balance'));
+      assert.ok(router.calls[3].url.endsWith('/shekru-labs/leaves/balance'));
+      assert.ok(router.calls[4].url.endsWith('/shekru-labs/leaves/balance'));
+      assert.ok(router.calls[5].url.endsWith('/shekru-labs/leaves/balance?year=2024'));
       assert.equal(router.calls[0].headers['X-Company-Id'], '10');
       assert.equal(router.calls[0].headers['X-Branch-Id'], '2');
       assert.ok(router.calls[0].headers.Authorization?.startsWith('Bearer '));
@@ -486,13 +487,17 @@ async function main() {
     seedSession({ companySlug: 'shekru-labs' });
     const router = installFetchRouter(() => jsonResponse({ balances: [] }));
     try {
-      for (const bad of [NaN, Infinity, -1, 0, 2026.5, 1899, 10000, '2026' as unknown as number]) {
+      for (const bad of [NaN, Infinity, -1, 0, 2026.5, 1899, 1999, 2101, 10000, '2026' as unknown as number]) {
         await assert.rejects(() => apiService.getLeaveBalance(bad), /Invalid calendar year/);
       }
       assert.equal(router.calls.length, 0, 'malformed year values must reject client-side before network');
       assert.equal(validateCalendarYear(undefined).provided, false);
       assert.equal(validateCalendarYear(null).provided, false);
+      assert.equal(validateCalendarYear(2000).valid, true);
+      assert.equal(validateCalendarYear(2100).valid, true);
       assert.equal(validateCalendarYear(2026).valid, true);
+      assert.equal(validateCalendarYear(1999).valid, false);
+      assert.equal(validateCalendarYear(2101).valid, false);
     } finally {
       router.restore();
     }
@@ -576,7 +581,7 @@ async function main() {
     await syncServerClockToIso('2026-06-15T10:00:00+05:30');
 
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance?year=2025')) {
+      if (url.includes('/leaves/balance?year=2025')) {
         balanceHits2025 += 1;
         return jsonResponse({
           balances: [
@@ -585,7 +590,7 @@ async function main() {
           ],
         });
       }
-      if (url.includes('/leave/balance?year=2026')) {
+      if (url.includes('/leaves/balance?year=2026')) {
         balanceHits2026 += 1;
         return jsonResponse({
           balances: [
@@ -609,7 +614,7 @@ async function main() {
       await flushMicrotasks();
       const ctx = app.getCtx();
       assert.equal(ctx.currentISTYear, 2026);
-      assert.equal(balanceHits2026, 1, 'StrictMode double-mount must deduplicate into 1 GET /leave/balance?year=2026');
+      assert.equal(balanceHits2026, 1, 'StrictMode double-mount must deduplicate into 1 GET /leaves/balance?year=2026');
       assert.equal(ctx.leaveBalance.annual.remaining, 11.5);
       assert.equal(ctx.leaveBalance.casual.remaining, 3.5);
 
@@ -638,7 +643,7 @@ async function main() {
     let callSeq = 0;
     let resolveSlowFirst: ((r: Response) => void) | null = null;
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance')) {
+      if (url.includes('/leaves/balance')) {
         callSeq += 1;
         if (callSeq === 1) {
           return new Promise<Response>((resolve) => {
@@ -690,7 +695,7 @@ async function main() {
     await syncServerClockToIso('2026-06-15T10:00:00+05:30');
 
     const router = installFetchRouter((url) => {
-      if (url.includes('/company-b/leave/balance')) {
+      if (url.includes('/company-b/leaves/balance')) {
         return jsonResponse({
           balances: [
             { leave_type: 'sick', allocated: 6, used: 1, remaining: 5 },
@@ -698,7 +703,7 @@ async function main() {
           ],
         });
       }
-      if (url.includes('/company-a/leave/balance')) {
+      if (url.includes('/company-a/leaves/balance')) {
         return jsonResponse({
           balances: [
             { leave_type: 'sick', allocated: 10, used: 4, remaining: 6 },
@@ -753,7 +758,7 @@ async function main() {
           offset: '+05:30',
         });
       }
-      if (url.includes('/leave/balance?year=2027')) {
+      if (url.includes('/leaves/balance?year=2027')) {
         return jsonResponse({
           balances: [
             { leave_type: 'sick', allocated: 12, used: 0, remaining: 12 },
@@ -761,7 +766,7 @@ async function main() {
           ],
         });
       }
-      if (url.includes('/leave/balance?year=2026')) {
+      if (url.includes('/leaves/balance?year=2026')) {
         return jsonResponse({
           balances: [
             { leave_type: 'sick', allocated: 10, used: 9, remaining: 1 },
@@ -807,13 +812,13 @@ async function main() {
 
     let fail2024 = true;
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance?year=2024')) {
+      if (url.includes('/leaves/balance?year=2024')) {
         if (fail2024) return jsonResponse({ detail: 'Year 2024 archive not found' }, 404);
         return jsonResponse({
           balances: [{ leave_type: 'casual', allocated: 5, used: 2, remaining: 3 }],
         });
       }
-      if (url.includes('/leave/balance?year=2026')) {
+      if (url.includes('/leaves/balance?year=2026')) {
         return jsonResponse({
           balances: [
             { leave_type: 'sick', allocated: 10, used: 0, remaining: 10 },
@@ -974,7 +979,7 @@ async function main() {
 
     let hits = 0;
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance')) {
+      if (url.includes('/leaves/balance')) {
         hits += 1;
         return jsonResponse({
           balances: [
@@ -1072,15 +1077,15 @@ async function main() {
 
     let resolve2025: ((r: Response) => void) | null = null;
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance?year=2025')) {
+      if (url.includes('/leaves/balance?year=2025')) {
         return new Promise<Response>((resolve) => {
           resolve2025 = resolve;
         });
       }
-      if (url.includes('/leave/balance?year=2024')) {
+      if (url.includes('/leaves/balance?year=2024')) {
         return jsonResponse({ balances: [{ leave_type: 'casual', allocated: 6, used: 2.5, remaining: 3.5 }] });
       }
-      if (url.includes('/leave/balance?year=2026')) {
+      if (url.includes('/leaves/balance?year=2026')) {
         return jsonResponse({ balances: [{ leave_type: 'casual', allocated: 8, used: 1, remaining: 7 }] });
       }
       return jsonResponse(null);
@@ -1116,10 +1121,10 @@ async function main() {
     await syncServerClockToIso('2026-12-31T23:59:00+05:30');
 
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance?year=2027')) {
+      if (url.includes('/leaves/balance?year=2027')) {
         return jsonResponse({ balances: [{ leave_type: 'casual', allocated: 10, used: 0, remaining: 10 }] });
       }
-      if (url.includes('/leave/balance?year=2026')) {
+      if (url.includes('/leaves/balance?year=2026')) {
         return jsonResponse({ balances: [{ leave_type: 'casual', allocated: 5, used: 3.5, remaining: 1.5 }] });
       }
       return jsonResponse(null);
@@ -1150,7 +1155,7 @@ async function main() {
 
     let failMode: 'network' | '500' | 'ok' = 'network';
     const router = installFetchRouter((url) => {
-      if (url.includes('/leave/balance')) {
+      if (url.includes('/leaves/balance')) {
         if (failMode === 'network') throw new TypeError('Failed to fetch');
         if (failMode === '500') return jsonResponse({ detail: 'Internal error' }, 500);
         return jsonResponse({ balances: [{ leave_type: 'casual', allocated: 5, used: 0.5, remaining: 4.5 }] });
@@ -1179,7 +1184,132 @@ async function main() {
     }
   });
 
-  console.log(`\nLeave Balance Phase 6B.5E Suite: ${passed} passed, ${failures.length} failed`);
+  // ── SECTION G: PHASE 6B.5E.1 BACKEND CONTRACT ALIGNMENT ───────────────────
+  await runCase('LB-16: Historical zero-usage balance stays valid and current allocationConfig never overrides backend allocated/remaining', () => {
+    // 1. Historical zero-usage backend response must be treated as valid populated data (never "empty")
+    const zeroUsageHistorical = normalizeBackendLeaveBalanceResponse(
+      {
+        balances: [
+          { leave_type: 'sick', allocated: 12, used: 0, remaining: 12 },
+          { leave_type: 'casual', allocated: 10, used: 0, remaining: 10 },
+          { leave_type: 'unpaid', allocated: 0, used: 0, remaining: 0 },
+        ],
+      },
+      { targetYear: 2025, currentISTYear: 2026 },
+    );
+
+    assert.equal(zeroUsageHistorical.validPayload, true);
+    assert.equal(zeroUsageHistorical.isEmpty, false);
+    assert.equal(zeroUsageHistorical.hasData, true);
+    assert.equal(zeroUsageHistorical.balance.sick.allocated, 12);
+    assert.equal(zeroUsageHistorical.balance.sick.used, 0);
+    assert.equal(zeroUsageHistorical.balance.sick.remaining, 12);
+    assert.equal(zeroUsageHistorical.balance.annual.allocated, 22);
+    assert.equal(zeroUsageHistorical.balance.annual.used, 0);
+    assert.equal(zeroUsageHistorical.balance.annual.remaining, 22);
+
+    // 2. Even on current year 2026, explicit backend allocated/remaining take precedence over allocationConfig
+    const backendWins2026 = normalizeBackendLeaveBalanceResponse(
+      {
+        balances: [
+          { leave_type: 'sick', allocated: 12, used: 2, remaining: 10 },
+          { leave_type: 'casual', allocated: 8, used: 1, remaining: 7 },
+        ],
+      },
+      {
+        targetYear: 2026,
+        currentISTYear: 2026,
+        allocationConfig: {
+          total_annual_leave: 30,
+          sick_leave_allocation: 15,
+          casual_leave_allocation: 15,
+        },
+      },
+    );
+
+    assert.equal(backendWins2026.balance.sick.allocated, 12);
+    assert.equal(backendWins2026.balance.sick.remaining, 10);
+    assert.equal(backendWins2026.balance.casual.allocated, 8);
+    assert.equal(backendWins2026.balance.casual.remaining, 7);
+    assert.equal(backendWins2026.balance.annual.allocated, 20);
+    assert.equal(backendWins2026.balance.annual.remaining, 17);
+  });
+
+  await runCase('LB-17: Cross-year leave deductions split accurately by overlapping IST calendar year days without double-counting', () => {
+    // Dec 29, 2026 .. Jan 3, 2027 (6 total days = 3 days in 2026 + 3 days in 2027)
+    assert.equal(getLeaveDaysWithinCalendarYear('2026-12-29', '2027-01-03', 6, 2026), 3);
+    assert.equal(getLeaveDaysWithinCalendarYear('2026-12-29', '2027-01-03', 6, 2027), 3);
+    assert.equal(getLeaveDaysWithinCalendarYear('2026-12-29', '2027-01-03', 6, 2025), 0);
+
+    // Affected years span both 2026 and 2027
+    assert.deepEqual(
+      getAffectedLeaveBalanceYears('2026-12-29T00:00:00+05:30', '2027-01-03T00:00:00+05:30'),
+      [2026, 2027],
+    );
+
+    // Single-day half-day leave preserves 0.5 only in its own year
+    assert.equal(getLeaveDaysWithinCalendarYear('2026-12-31', '2026-12-31', 0.5, 2026), 0.5);
+    assert.equal(getLeaveDaysWithinCalendarYear('2026-12-31', '2026-12-31', 0.5, 2027), 0);
+
+    // Year-scoped transaction filtering includes cross-year leaves in both overlapping years
+    const mixedLeaves = [
+      { id: 1, leave_type: 'casual', status: 'approved', fromDate: '2026-12-29', toDate: '2027-01-03', total_days: 6 },
+      { id: 2, leave_type: 'sick', status: 'approved', fromDate: '2026-06-10', toDate: '2026-06-10', total_days: 0.5 },
+      { id: 3, leave_type: 'unpaid', status: 'approved', fromDate: '2026-12-30', toDate: '2027-01-02', total_days: 4 },
+      { id: 4, leave_type: 'casual', status: 'pending', fromDate: '2026-12-29', toDate: '2027-01-03', total_days: 6 },
+      { id: 5, leave_type: 'casual', status: 'rejected', fromDate: '2026-12-29', toDate: '2027-01-03', total_days: 6 },
+    ];
+
+    const tx2026 = filterLeaveTransactionsByYear(mixedLeaves, 2026);
+    const tx2027 = filterLeaveTransactionsByYear(mixedLeaves, 2027);
+    assert.deepEqual(tx2026.map((t) => t.id), [1, 2, 3, 4, 5]);
+    assert.deepEqual(tx2027.map((t) => t.id), [1, 3, 4, 5]);
+
+    const approvedPaid2026 = tx2026
+      .filter((t) => t.status === 'approved' && t.leave_type !== 'unpaid')
+      .reduce((sum, t) => roundLeaveDays(sum + getLeaveDaysWithinCalendarYear(t.fromDate, t.toDate, t.total_days, 2026)), 0);
+    const approvedPaid2027 = tx2027
+      .filter((t) => t.status === 'approved' && t.leave_type !== 'unpaid')
+      .reduce((sum, t) => roundLeaveDays(sum + getLeaveDaysWithinCalendarYear(t.fromDate, t.toDate, t.total_days, 2027)), 0);
+    const unpaid2026 = tx2026
+      .filter((t) => t.status === 'approved' && t.leave_type === 'unpaid')
+      .reduce((sum, t) => roundLeaveDays(sum + getLeaveDaysWithinCalendarYear(t.fromDate, t.toDate, t.total_days, 2026)), 0);
+
+    assert.equal(approvedPaid2026, 3.5);
+    assert.equal(approvedPaid2027, 3);
+    assert.equal(unpaid2026, 2);
+  });
+
+  await runCase('LB-18: Historical transparency notice and LeaveBalanceHistoryTab historical safety (no misleading current-year allocations)', () => {
+    const leaveMgmtSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/pages/leaves/LeaveManagement.tsx'),
+      'utf8',
+    );
+    const historyTabSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/leaves/LeaveBalanceHistoryTab.tsx'),
+      'utf8',
+    );
+
+    assert.ok(
+      leaveMgmtSrc.includes('Allocated and remaining balances are calculated using the current leave allocation policy.'),
+      'LeaveManagement must surface clear historical policy notice when viewing historical years',
+    );
+    assert.ok(
+      leaveMgmtSrc.includes('getLeaveDaysWithinCalendarYear'),
+      'LeaveManagement must split cross-year unpaid leave days by calendar year',
+    );
+    assert.ok(
+      historyTabSrc.includes('isHistoricalOrAllYearsView') &&
+        /isHistoricalOrAllYearsView[\s\S]*"N\/A"/.test(historyTabSrc),
+      'LeaveBalanceHistoryTab must mark historical Allocated/Remaining as N/A rather than projecting current-year allocation onto historical years',
+    );
+    assert.ok(
+      historyTabSrc.includes('getLeaveDaysWithinCalendarYear'),
+      'LeaveBalanceHistoryTab must split cross-year leave deductions by calendar year',
+    );
+  });
+
+  console.log(`\nLeave Balance Phase 6B.5E.1 Suite: ${passed} passed, ${failures.length} failed`);
   if (failures.length > 0) {
     process.exitCode = 1;
   }

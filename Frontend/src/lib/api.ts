@@ -1592,7 +1592,7 @@ class ApiService {
       query.set("year", String(validation.year));
     }
     const queryString = query.toString();
-    const endpoint = queryString ? `/leave/balance?${queryString}` : "/leave/balance";
+    const endpoint = queryString ? `/leaves/balance?${queryString}` : "/leaves/balance";
     return this.request(endpoint, signal ? { signal } : {});
   }
 
