@@ -37,6 +37,71 @@ const DEFAULT_SCHEDULER: TimerScheduler = {
   clearTimeout: (handle) => window.clearTimeout(handle),
 };
 
+export interface OutgoingCallStartGuardInput {
+  activeCall: CallSession | null | undefined;
+  incomingCall: CallSession | null | undefined;
+  startInFlight: boolean;
+  acceptInFlight: boolean;
+  recoveryInFlight: boolean;
+  endInFlight: boolean;
+  isLoggingOut: boolean;
+}
+
+export type OutgoingCallStartGuardReason =
+  | 'logging_out'
+  | 'active_call'
+  | 'start_in_flight'
+  | 'incoming_ringing'
+  | 'accept_in_flight'
+  | 'recovery_in_flight'
+  | 'end_in_flight';
+
+export interface OutgoingCallStartGuardResult {
+  allowed: boolean;
+  reason?: OutgoingCallStartGuardReason;
+  hasBlockingActiveCall: boolean;
+}
+
+const TERMINAL_CALL_STATUSES = new Set(['error', 'ended', 'rejected', 'missed']);
+
+/**
+ * Synchronous centralized guard evaluated before any async work or
+ * `POST /{company_slug}/calls/start` request. Prevents duplicate outgoing calls
+ * from automatically transitioning an active/ringing/recovering/ending
+ * backend participation to `left`.
+ */
+export function evaluateOutgoingCallStartGuard(
+  input: OutgoingCallStartGuardInput,
+): OutgoingCallStartGuardResult {
+  const hasBlockingActiveCall = Boolean(
+    input.activeCall && !TERMINAL_CALL_STATUSES.has(input.activeCall.status),
+  );
+
+  if (input.isLoggingOut) {
+    return { allowed: false, reason: 'logging_out', hasBlockingActiveCall };
+  }
+  if (hasBlockingActiveCall) {
+    return { allowed: false, reason: 'active_call', hasBlockingActiveCall };
+  }
+  if (input.startInFlight) {
+    return { allowed: false, reason: 'start_in_flight', hasBlockingActiveCall };
+  }
+  if (input.incomingCall) {
+    return { allowed: false, reason: 'incoming_ringing', hasBlockingActiveCall };
+  }
+  if (input.acceptInFlight) {
+    return { allowed: false, reason: 'accept_in_flight', hasBlockingActiveCall };
+  }
+  if (input.recoveryInFlight) {
+    return { allowed: false, reason: 'recovery_in_flight', hasBlockingActiveCall };
+  }
+  if (input.endInFlight) {
+    return { allowed: false, reason: 'end_in_flight', hasBlockingActiveCall };
+  }
+
+  return { allowed: true, hasBlockingActiveCall: false };
+}
+
 /**
  * Returns true if a session has already been accepted, established LiveKit connection,
  * or reached active/reconnecting media state and MUST NEVER be terminated as missed/rejected/timed out.

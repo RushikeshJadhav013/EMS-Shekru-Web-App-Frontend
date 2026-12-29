@@ -37,6 +37,7 @@ import {
   buildRestoredRefreshSession,
   canAttemptCallRecovery,
   canStartIncomingCallAction,
+  evaluateOutgoingCallStartGuard,
   isAcceptedOrConnectedSession,
   pickPreservedConnectedAt,
   shouldClearSetupTimersOnSnapshot,
@@ -3367,14 +3368,33 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (chat: Chat, callType: CallType) => {
       if (!user || isLoggingOutRef.current) return;
       const existingActive = activeCallRef.current;
-      const hasBlockingActiveCall = Boolean(
-        existingActive &&
-        !['error', 'ended', 'rejected', 'missed'].includes(existingActive.status),
-      );
-      if (hasBlockingActiveCall || startCallInFlightRef.current) {
+      const startGuard = evaluateOutgoingCallStartGuard({
+        activeCall: existingActive,
+        incomingCall: incomingCallRef.current,
+        startInFlight: startCallInFlightRef.current,
+        acceptInFlight: acceptInFlightRef.current,
+        recoveryInFlight: recoveryInFlightRef.current,
+        endInFlight: endInFlightRef.current,
+        isLoggingOut: isLoggingOutRef.current,
+      });
+      const hasBlockingActiveCall = startGuard.hasBlockingActiveCall;
+      if (!startGuard.allowed) {
+        if (startGuard.reason === 'logging_out') return;
+        const messageByReason: Record<string, string> = {
+          incoming_ringing:
+            'Please answer or decline your incoming call before starting a new one.',
+          accept_in_flight:
+            'A call is currently being accepted. Please wait before starting a new one.',
+          recovery_in_flight:
+            'A call is currently reconnecting. Please wait before starting a new one.',
+          end_in_flight:
+            'Your previous call is still ending. Please wait a moment and try again.',
+        };
         toast({
           title: 'Call Already Active',
-          description: 'Please end your current call before starting a new one.',
+          description:
+            (startGuard.reason && messageByReason[startGuard.reason]) ||
+            'Please end your current call before starting a new one.',
           variant: 'destructive',
         });
         return;
