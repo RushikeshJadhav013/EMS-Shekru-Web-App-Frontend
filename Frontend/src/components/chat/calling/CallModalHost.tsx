@@ -1,13 +1,15 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useCall } from '@/contexts/CallContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { canEndCallForEveryone } from '@/utils/callPermissions';
+import { isCallPresentationMinimizable } from '@/services/calling/callPresentationController';
 import { IncomingCallModal } from './IncomingCallModal';
 import { OutgoingCallModal } from './OutgoingCallModal';
 import { AudioCallScreen } from './AudioCallScreen';
 import { VideoCallScreen } from './VideoCallScreen';
 import { GroupCallScreen } from './GroupCallScreen';
+import { FloatingCallWindow } from './FloatingCallWindow';
 
 export const CallModalHost: React.FC = () => {
   const { user } = useAuth();
@@ -17,6 +19,7 @@ export const CallModalHost: React.FC = () => {
     localStream,
     isMuted,
     isSpeakerMuted,
+    callPresentationMode,
     isCameraOn,
     mediaErrorMessage,
     audioInputs,
@@ -40,9 +43,27 @@ export const CallModalHost: React.FC = () => {
     endCall,
     toggleMute,
     toggleSpeakerMute,
+    minimizeCall,
+    restoreCall,
     toggleCamera,
     switchCamera,
   } = useCall();
+
+  const mediaOwnerRef = useRef<HTMLDivElement | null>(null);
+  const canMinimizeActiveCall = isCallPresentationMinimizable(activeCall);
+  const isMinimized = canMinimizeActiveCall && callPresentationMode === 'minimized';
+
+  useEffect(() => {
+    const el = mediaOwnerRef.current;
+    if (!el) return;
+    if (isMinimized) {
+      el.setAttribute('inert', '');
+      el.setAttribute('aria-hidden', 'true');
+    } else {
+      el.removeAttribute('inert');
+      el.removeAttribute('aria-hidden');
+    }
+  }, [isMinimized]);
 
   const isTerminalActiveCall = Boolean(
     activeCall && ['error', 'ended', 'rejected', 'missed'].includes(activeCall.status),
@@ -71,8 +92,6 @@ export const CallModalHost: React.FC = () => {
 
   const canEndGroupForEveryone = canEndCallForEveryone(activeCall, user?.id);
 
-  let content: React.ReactNode;
-
   // Dedicated outgoing / terminal feedback screen before entering the live/preview call stage
   if (
     activeCall.status === 'requesting_media' ||
@@ -82,7 +101,7 @@ export const CallModalHost: React.FC = () => {
     activeCall.status === 'missed' ||
     activeCall.status === 'error'
   ) {
-    content = (
+    const outgoingNode = (
       <OutgoingCallModal
         call={activeCall}
         localStream={localStream}
@@ -92,8 +111,21 @@ export const CallModalHost: React.FC = () => {
         onRetryJoin={activeCall.isAccepted ? () => { void retryJoinCall(); } : undefined}
       />
     );
-  } else if (activeCall.callMode === 'group' && activeCall.callType === 'video') {
-    content = (
+    return typeof document !== 'undefined' ? createPortal(outgoingNode, document.body) : outgoingNode;
+  }
+
+  const handleMinimize = () => {
+    minimizeCall({ expectedCallId: activeCall.callId });
+  };
+
+  const handleRestore = () => {
+    restoreCall({ expectedCallId: activeCall.callId });
+  };
+
+  let activeScreen: React.ReactNode;
+
+  if (activeCall.callMode === 'group' && activeCall.callType === 'video') {
+    activeScreen = (
       <GroupCallScreen
         call={activeCall}
         isMuted={isMuted}
@@ -123,11 +155,12 @@ export const CallModalHost: React.FC = () => {
           void leaveCall();
         }}
         onEndCall={canEndGroupForEveryone ? endCall : undefined}
+        onMinimize={handleMinimize}
         canEndForEveryone={canEndGroupForEveryone}
       />
     );
   } else if (activeCall.callType === 'video') {
-    content = (
+    activeScreen = (
       <VideoCallScreen
         call={activeCall}
         isMuted={isMuted}
@@ -153,11 +186,12 @@ export const CallModalHost: React.FC = () => {
         }}
         onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
+        onMinimize={handleMinimize}
         onEndCall={onEndCallOrClose(endCall)}
       />
     );
   } else {
-    content = (
+    activeScreen = (
       <AudioCallScreen
         call={activeCall}
         isMuted={isMuted}
@@ -175,12 +209,73 @@ export const CallModalHost: React.FC = () => {
         onSelectAudioOutput={setSelectedAudioOutputId}
         onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}
         onEndCall={activeCall.callMode === 'group' && !canEndGroupForEveryone ? undefined : endCall}
+        onMinimize={handleMinimize}
         canEndForEveryone={canEndGroupForEveryone}
       />
     );
   }
 
-  return typeof document !== 'undefined' ? createPortal(content, document.body) : <>{content}</>;
+  // Keep the active call screen mounted once so remote mic audio, screen-share
+  // audio, and LiveKit track attachments survive minimize/restore with zero
+  // duplicate audio sinks. When minimized, move the owner off-screen with
+  // zero size, inert, aria-hidden, and pointer-events-none so the underlying
+  // app remains fully interactive with no modal backdrop or focus trap.
+  const hostContent = (
+    <>
+      <div
+        ref={mediaOwnerRef}
+        data-call-presentation={isMinimized ? 'minimized' : 'expanded'}
+        className={
+          isMinimized
+            ? 'fixed -left-[9999px] top-0 w-0 h-0 opacity-0 pointer-events-none overflow-hidden'
+            : undefined
+        }
+      >
+        {activeScreen}
+      </div>
+
+      {isMinimized && (
+        <FloatingCallWindow
+          call={activeCall}
+          formattedDuration={formattedDuration}
+          isMuted={isMuted}
+          isSpeakerMuted={isSpeakerMuted}
+          isCameraOn={isCameraOn}
+          isLocalScreenSharing={screenShare.isScreenSharing}
+          isEndingCall={isEndingCall}
+          canEndForEveryone={canEndGroupForEveryone}
+          onRestore={handleRestore}
+          onToggleMute={() => {
+            void toggleMute();
+          }}
+          onToggleSpeakerMute={toggleSpeakerMute}
+          onToggleCamera={
+            activeCall.callType === 'video'
+              ? () => {
+                  void toggleCamera();
+                }
+              : undefined
+          }
+          onLeaveCall={
+            activeCall.callMode === 'group'
+              ? () => {
+                  void leaveCall();
+                }
+              : undefined
+          }
+          onEndCall={
+            activeCall.callMode === 'group' && !canEndGroupForEveryone
+              ? undefined
+              : () => {
+                  void endCall();
+                }
+          }
+        />
+      )}
+    </>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(hostContent, document.body) : hostContent;
 };
 
 function onEndCallOrClose(fn: () => void): () => void {

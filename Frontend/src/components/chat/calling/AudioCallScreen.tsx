@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { Phone, Users, AlertTriangle, Radio } from 'lucide-react';
+import { ArrowLeft, Minimize2, Phone, Users, AlertTriangle, Radio } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { CallControls } from './CallControls';
 import { applySpeakerMuteToMediaElement, resolveRemoteMediaMuted } from '@/services/calling/speakerAudioControl';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
@@ -26,6 +28,7 @@ interface AudioCallScreenProps {
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
   onEndCall?: () => void;
+  onMinimize?: () => void;
   canEndForEveryone?: boolean;
 }
 
@@ -46,6 +49,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
+  onMinimize,
   canEndForEveryone,
 }) => {
   const remoteParticipants = call.participants.filter((p) => !p.isLocal);
@@ -112,7 +116,29 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
       ))}
 
       {/* Top Header */}
-      <div className="flex flex-col items-center gap-2 pt-2">
+      <div className="flex items-center justify-between gap-2 pt-2">
+        <div className="w-10 shrink-0 flex items-center justify-start">
+          {onMinimize && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={onMinimize}
+                  aria-label="Back to app"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800/80"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">Back to app (minimize call)</p>
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+
         <Badge
           className={
             call.isTransportConnected
@@ -123,6 +149,28 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
           <Radio className="h-3.5 w-3.5" />
           {call.callMode === 'group' ? 'Group Audio Call' : 'Voice Call'} • {statusText}
         </Badge>
+
+        <div className="w-10 shrink-0 flex items-center justify-end">
+          {onMinimize && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={onMinimize}
+                  aria-label="Minimize call"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800/80"
+                >
+                  <Minimize2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">Minimize call</p>
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       {/* Center Stage */}

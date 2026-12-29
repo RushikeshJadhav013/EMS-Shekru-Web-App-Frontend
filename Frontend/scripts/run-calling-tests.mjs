@@ -90,6 +90,11 @@ const CALLING_SUITES = [
     label: 'Phase 8A Local Speaker Mute (11 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8A.test.ts',
   },
+  {
+    name: 'phase8b1',
+    label: 'Phase 8B.1 Persistent Call & Minimize (18 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8B1.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

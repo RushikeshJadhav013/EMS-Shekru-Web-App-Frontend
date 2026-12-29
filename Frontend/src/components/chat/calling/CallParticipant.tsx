@@ -172,6 +172,7 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
     prev.compact === next.compact &&
     prev.mirrored === next.mirrored &&
     prev.audioOutputDeviceId === next.audioOutputDeviceId &&
+    prev.isSpeakerMuted === next.isSpeakerMuted &&
     prev.className === next.className &&
     prev.participant.userId === next.participant.userId &&
     prev.participant.name === next.participant.name &&

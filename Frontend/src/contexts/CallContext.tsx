@@ -31,6 +31,12 @@ import {
   type CachedEmployeeProfile,
 } from '@/services/calling/participantResolution';
 import {
+  DEFAULT_CALL_PRESENTATION_MODE,
+  isCallPresentationMinimizable,
+  transitionCallPresentationMode,
+  type CallPresentationMode,
+} from '@/services/calling/callPresentationController';
+import {
   BoundedIdCollection,
   CallLifecycleTimerManager,
   buildRecoveryStopErrorSession,
@@ -131,6 +137,7 @@ interface CallContextValue {
   localStream: MediaStream | null;
   isMuted: boolean;
   isSpeakerMuted: boolean;
+  callPresentationMode: CallPresentationMode;
   isCameraOn: boolean;
   mediaErrorMessage: string | null;
   audioInputs: MediaDeviceOption[];
@@ -177,6 +184,8 @@ interface CallContextValue {
   clearAllCallHistory: () => Promise<CallHistoryDeleteActionResult>;
   toggleMute: () => Promise<void>;
   toggleSpeakerMute: () => void;
+  minimizeCall: (options?: { expectedCallId?: string; expectedSessionGen?: number }) => void;
+  restoreCall: (options?: { expectedCallId?: string; expectedSessionGen?: number }) => void;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
 }
@@ -293,6 +302,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isEndingCall, setIsEndingCall] = useState<boolean>(false);
   const [isSpeakerMuted, setIsSpeakerMuted] = useState<boolean>(false);
   const isSpeakerMutedRef = useRef<boolean>(false);
+  const [callPresentationMode, setCallPresentationMode] = useState<CallPresentationMode>(
+    DEFAULT_CALL_PRESENTATION_MODE,
+  );
+  const callPresentationModeRef = useRef<CallPresentationMode>(DEFAULT_CALL_PRESENTATION_MODE);
   const [isAcceptingCall, setIsAcceptingCall] = useState<boolean>(false);
   const [isRejectingCall, setIsRejectingCall] = useState<boolean>(false);
   const [isRetryingJoin, setIsRetryingJoin] = useState<boolean>(false);
@@ -1389,6 +1402,16 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsEndingCall(false);
     isSpeakerMutedRef.current = false;
     setIsSpeakerMuted(false);
+    const wasMinimized = callPresentationModeRef.current !== DEFAULT_CALL_PRESENTATION_MODE;
+    callPresentationModeRef.current = DEFAULT_CALL_PRESENTATION_MODE;
+    setCallPresentationMode(DEFAULT_CALL_PRESENTATION_MODE);
+    if (wasMinimized) {
+      logCallDiagnostic({
+        callId: activeCallRef.current?.backendCallId ?? activeCallRef.current?.callId,
+        side: 'system',
+        event: 'CALL_PRESENTATION_RESET',
+      });
+    }
     resetTimer();
     await livekitService.disconnect();
     logCallDiagnostic({
@@ -5121,6 +5144,106 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, []);
 
+  const minimizeCall = useCallback(
+    (options?: { expectedCallId?: string; expectedSessionGen?: number }) => {
+      const currentCall = activeCallRef.current;
+      const result = transitionCallPresentationMode(
+        callPresentationModeRef.current,
+        'minimize',
+        {
+          activeCall: currentCall,
+          activeSessionGen: sessionInstanceRef.current,
+          expectedCallId: options?.expectedCallId,
+          expectedSessionGen: options?.expectedSessionGen,
+        },
+      );
+      if (result.ignoredStale) {
+        logCallDiagnostic({
+          callId: currentCall?.backendCallId ?? currentCall?.callId,
+          side: 'system',
+          event: 'CALL_PRESENTATION_STALE_ACTION_IGNORED',
+          detail: { action: 'minimize', reason: result.reason },
+        });
+        return;
+      }
+      if (!result.changed) {
+        return;
+      }
+      callPresentationModeRef.current = result.nextMode;
+      setCallPresentationMode(result.nextMode);
+      logCallDiagnostic({
+        callId: currentCall?.backendCallId ?? currentCall?.callId,
+        side: 'system',
+        event:
+          result.nextMode === 'minimized'
+            ? 'CALL_PRESENTATION_MINIMIZED'
+            : 'CALL_PRESENTATION_RESET',
+        detail: {
+          callMode: currentCall?.callMode,
+          callType: currentCall?.callType,
+        },
+      });
+    },
+    [],
+  );
+
+  const restoreCall = useCallback(
+    (options?: { expectedCallId?: string; expectedSessionGen?: number }) => {
+      const currentCall = activeCallRef.current;
+      const result = transitionCallPresentationMode(
+        callPresentationModeRef.current,
+        'restore',
+        {
+          activeCall: currentCall,
+          activeSessionGen: sessionInstanceRef.current,
+          expectedCallId: options?.expectedCallId,
+          expectedSessionGen: options?.expectedSessionGen,
+        },
+      );
+      if (result.ignoredStale) {
+        logCallDiagnostic({
+          callId: currentCall?.backendCallId ?? currentCall?.callId,
+          side: 'system',
+          event: 'CALL_PRESENTATION_STALE_ACTION_IGNORED',
+          detail: { action: 'restore', reason: result.reason },
+        });
+        return;
+      }
+      if (!result.changed) {
+        return;
+      }
+      callPresentationModeRef.current = result.nextMode;
+      setCallPresentationMode(result.nextMode);
+      logCallDiagnostic({
+        callId: currentCall?.backendCallId ?? currentCall?.callId,
+        side: 'system',
+        event: 'CALL_PRESENTATION_RESTORED',
+        detail: {
+          callMode: currentCall?.callMode,
+          callType: currentCall?.callType,
+        },
+      });
+    },
+    [],
+  );
+
+  // Reset presentation mode whenever activeCall leaves minimizable live state
+  // (e.g., terminal transition, null session, or new outgoing/ringing call).
+  useEffect(() => {
+    if (
+      callPresentationModeRef.current !== DEFAULT_CALL_PRESENTATION_MODE &&
+      !isCallPresentationMinimizable(activeCall)
+    ) {
+      callPresentationModeRef.current = DEFAULT_CALL_PRESENTATION_MODE;
+      setCallPresentationMode(DEFAULT_CALL_PRESENTATION_MODE);
+      logCallDiagnostic({
+        callId: activeCall?.backendCallId ?? activeCall?.callId,
+        side: 'system',
+        event: 'CALL_PRESENTATION_RESET',
+      });
+    }
+  }, [activeCall]);
+
   const handleToggleCamera = useCallback(async () => {
     const enablingCamera = !livekitService.getDesiredCameraEnabled();
     try {
@@ -5493,6 +5616,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStream: roomSnapshot.localStream,
       isMuted: roomSnapshot.isMuted,
       isSpeakerMuted,
+      callPresentationMode,
       isCameraOn: roomSnapshot.isCameraOn,
       mediaErrorMessage,
       audioInputs,
@@ -5523,6 +5647,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       clearAllCallHistory,
       toggleMute: handleToggleMute,
       toggleSpeakerMute: handleToggleSpeakerMute,
+      minimizeCall,
+      restoreCall,
       toggleCamera: handleToggleCamera,
       switchCamera: handleSwitchCamera,
     }),
@@ -5545,6 +5671,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleToggleCamera,
       handleToggleMute,
       handleToggleSpeakerMute,
+      minimizeCall,
+      restoreCall,
       historyError,
       incomingCall,
       isAudioOutputSupported,
@@ -5563,6 +5691,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       roomSnapshot.isCameraOn,
       roomSnapshot.isMuted,
       isSpeakerMuted,
+      callPresentationMode,
       roomSnapshot.localStream,
       screenShareContextValue,
       selectedAudioInputId,

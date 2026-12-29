@@ -1,6 +1,8 @@
 import React from 'react';
-import { AlertTriangle, Users, Radio } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Minimize2, Users, Radio } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { CallParticipant } from './CallParticipant';
 import { CallControls } from './CallControls';
@@ -45,6 +47,7 @@ interface GroupCallScreenProps {
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
   onEndCall?: () => void;
+  onMinimize?: () => void;
   canEndForEveryone?: boolean;
 }
 
@@ -71,6 +74,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   onSelectAudioOutput,
   onLeaveCall,
   onEndCall,
+  onMinimize,
   canEndForEveryone,
 }) => {
   const remoteScreenShare = !screenShare.isScreenSharing ? call.remoteScreenShare : undefined;
@@ -97,7 +101,26 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
     <div className="fixed inset-0 z-[60] bg-[#0b141a] text-white flex flex-col overflow-hidden animate-in fade-in duration-200">
       {/* Top Group Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 bg-[#111b21]/95 border-b border-slate-800 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {onMinimize && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={onMinimize}
+                  aria-label="Back to app"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800 shrink-0"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">Back to app (minimize call)</p>
+              </TooltipContent>
+            </Tooltip>
+          )}
           <div className="h-9 w-9 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center shrink-0">
             <Users className="h-5 w-5" />
           </div>
@@ -114,20 +137,41 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
           </div>
         </div>
 
-        <Badge
-          className={
-            call.isTransportConnected
-              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 gap-1.5'
-              : 'bg-amber-500/15 text-amber-200 border border-amber-500/30 gap-1.5'
-          }
-        >
-          <Radio className="h-3 w-3" />
-          {call.isTransportConnected
-            ? 'Group Connected'
-            : call.isRoomConnected
-              ? 'Room Ready'
-              : 'Connecting'}
-        </Badge>
+        <div className="flex items-center gap-2 shrink-0">
+          <Badge
+            className={
+              call.isTransportConnected
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 gap-1.5'
+                : 'bg-amber-500/15 text-amber-200 border border-amber-500/30 gap-1.5'
+            }
+          >
+            <Radio className="h-3 w-3" />
+            {call.isTransportConnected
+              ? 'Group Connected'
+              : call.isRoomConnected
+                ? 'Room Ready'
+                : 'Connecting'}
+          </Badge>
+          {onMinimize && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  onClick={onMinimize}
+                  aria-label="Minimize call"
+                  className="h-9 w-9 rounded-full text-slate-200 hover:text-white hover:bg-slate-800"
+                >
+                  <Minimize2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="z-[70]">
+                <p className="text-xs font-medium">Minimize call</p>
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       {/* Notices */}
@@ -165,6 +209,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
           isTransportConnected={call.isTransportConnected}
           participants={call.participants}
           audioOutputDeviceId={selectedAudioOutputId}
+          isSpeakerMuted={isSpeakerMuted}
           onStopSharing={isLocalPresenter ? () => screenShare.stopScreenShare('stopped') : undefined}
           canStopRemoteSharing={Boolean(!isLocalPresenter && screenShare.canStopRemoteScreenShare)}
           onStopRemoteSharing={
