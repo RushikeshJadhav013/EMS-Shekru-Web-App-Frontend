@@ -326,6 +326,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const recoveryInFlightRef = useRef(false);
   const endInFlightRef = useRef(false);
   const endOperationIdRef = useRef(0);
+  const pendingRefreshCandidateRef = useRef<ReturnType<typeof callTabLock.consumeRefreshRecoveryCandidate>>(null);
   const screenShareCoordinatorRef = useRef<ScreenShareLockCoordinator | null>(null);
   if (!screenShareCoordinatorRef.current) {
     screenShareCoordinatorRef.current = new ScreenShareLockCoordinator();
@@ -2081,12 +2082,24 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return true;
     };
 
-    const refreshCandidateOnBoot = callTabLock.consumeRefreshRecoveryCandidate();
+    if (!pendingRefreshCandidateRef.current) {
+      pendingRefreshCandidateRef.current = callTabLock.peekRefreshRecoveryCandidate();
+    }
+    const refreshCandidateOnBoot = pendingRefreshCandidateRef.current;
+    if (refreshCandidateOnBoot) {
+      logCallDiagnostic({
+        callId: refreshCandidateOnBoot.backendCallId,
+        side: 'system',
+        event: 'RECOVERY_CANDIDATE_FOUND',
+        detail: { callType: refreshCandidateOnBoot.callType, callMode: refreshCandidateOnBoot.callMode },
+      });
+    }
     if (connectSignalingWithLatestSession()) {
       void fetchAndSyncCallHistory().then((historyEntries) => {
         if (!refreshCandidateOnBoot || isLoggingOutRef.current || activeCallRef.current) {
           return;
         }
+        pendingRefreshCandidateRef.current = null;
         const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
         const restoredSession = buildRestoredRefreshSession({
           candidate: refreshCandidateOnBoot,
@@ -2100,10 +2113,13 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           branchId: latestScope.branchId,
         });
         if (!restoredSession) {
+          callTabLock.clearRefreshRecoveryCandidateIfMatches(
+            refreshCandidateOnBoot.backendCallId,
+          );
           logCallDiagnostic({
             callId: refreshCandidateOnBoot.backendCallId,
             side: 'system',
-            event: 'Stale ownership reconciliation',
+            event: 'RECOVERY_ELIGIBILITY_UNKNOWN',
             detail: { source: 'refresh_boot', reason: 'ineligible_or_terminal_or_remote_owned' },
           });
           return;
@@ -2111,6 +2127,12 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         acceptedCallIdsRef.current.add(refreshCandidateOnBoot.backendCallId);
         activeCallRef.current = restoredSession;
         setActiveCall(restoredSession);
+        logCallDiagnostic({
+          callId: refreshCandidateOnBoot.backendCallId,
+          side: 'system',
+          event: 'RECOVERY_ELIGIBILITY_CONFIRMED',
+          detail: { source: 'refresh_boot', mode: 'manual_retry_join' },
+        });
       }).catch(() => { });
     }
 
@@ -2135,6 +2157,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHistoryError(null);
 
       if (clearActiveForCrossCompany) {
+        pendingRefreshCandidateRef.current = null;
         clearCallDiagnostics();
         const prevActive = activeCallRef.current;
         const prevIncoming = incomingCallRef.current;
@@ -2524,6 +2547,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const performLocalCrossTabLogoutCleanup = (trigger: string) => {
       if (isLoggingOutRef.current) return;
       isLoggingOutRef.current = true;
+      pendingRefreshCandidateRef.current = null;
       clearCallDiagnostics();
       intentionalTerminationRef.current = true;
       sessionInstanceRef.current += 1;
@@ -4612,8 +4636,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         reason: 'manual_leave',
       });
       activeOwnershipGenerationRef.current = undefined;
-      endInFlightRef.current = false;
-      setIsEndingCall(false);
+      if (endOperationIdRef.current === endOpId) {
+        endInFlightRef.current = false;
+        setIsEndingCall(false);
+      }
     }
   }, [refreshCallHistory, resetCallResources]);
 
@@ -4894,6 +4920,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return registerPreLogoutCallCleanup(async () => {
       if (isLoggingOutRef.current) return;
       isLoggingOutRef.current = true;
+      pendingRefreshCandidateRef.current = null;
       clearCallDiagnostics();
       intentionalTerminationRef.current = true;
       sessionInstanceRef.current += 1;

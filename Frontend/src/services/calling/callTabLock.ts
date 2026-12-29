@@ -1752,30 +1752,74 @@ export class CallTabLockManager {
     }
   }
 
-  consumeRefreshRecoveryCandidate(maxAgeMs: number = 120_000): RefreshCallRecoveryCandidate | null {
+  peekRefreshRecoveryCandidate(maxAgeMs: number = 120_000): RefreshCallRecoveryCandidate | null {
     const store = this.getSessionStorage();
     if (!store || !this.currentScope) return null;
     try {
       const raw = store.getItem(CALL_REFRESH_CANDIDATE_KEY);
-      store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw) as unknown;
-      if (!isRecordObject(parsed)) return null;
-      if (
-        typeof parsed.callId !== 'string' ||
-        typeof parsed.backendCallId !== 'number' ||
-        !Number.isFinite(parsed.backendCallId) ||
-        typeof parsed.chatId !== 'string' ||
-        typeof parsed.ownershipKey !== 'string' ||
-        typeof parsed.savedAt !== 'number' ||
-        parsed.ownershipKey !== this.currentScope.ownershipKey ||
-        this.now() - parsed.savedAt > maxAgeMs
-      ) {
+      if (!isRecordObject(parsed)) {
+        store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
+        return null;
+      }
+      const nowMs = this.now();
+      const maxFutureSkewMs = 60_000;
+      const isValid =
+        typeof parsed.callId === 'string' &&
+        parsed.callId.trim().length > 0 &&
+        typeof parsed.backendCallId === 'number' &&
+        Number.isSafeInteger(parsed.backendCallId) &&
+        parsed.backendCallId > 0 &&
+        typeof parsed.chatId === 'string' &&
+        parsed.chatId.trim().length > 0 &&
+        typeof parsed.ownershipKey === 'string' &&
+        parsed.ownershipKey === this.currentScope.ownershipKey &&
+        typeof parsed.savedAt === 'number' &&
+        Number.isFinite(parsed.savedAt) &&
+        parsed.savedAt <= nowMs + maxFutureSkewMs &&
+        nowMs - parsed.savedAt <= maxAgeMs &&
+        parsed.isAccepted === true;
+      if (!isValid) {
+        store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
         return null;
       }
       return parsed as unknown as RefreshCallRecoveryCandidate;
     } catch {
+      try {
+        store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
+      } catch {
+        // Ignore storage removal errors
+      }
       return null;
+    }
+  }
+
+  consumeRefreshRecoveryCandidate(maxAgeMs: number = 120_000): RefreshCallRecoveryCandidate | null {
+    const candidate = this.peekRefreshRecoveryCandidate(maxAgeMs);
+    const store = this.getSessionStorage();
+    if (store) {
+      try {
+        store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
+      } catch {
+        // Ignore storage removal errors
+      }
+    }
+    return candidate;
+  }
+
+  clearRefreshRecoveryCandidateIfMatches(backendCallId: number): void {
+    const store = this.getSessionStorage();
+    if (!store) return;
+    try {
+      const raw = store.getItem(CALL_REFRESH_CANDIDATE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as unknown;
+      if (isRecordObject(parsed) && parsed.backendCallId === backendCallId) {
+        store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
     }
   }
 
