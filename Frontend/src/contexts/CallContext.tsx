@@ -4758,21 +4758,38 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         backendCallId: callId,
         reason: 'missed_timeout',
       });
-      await callApiService.markMissed(callId);
-      await callTabLock.releaseOwnership({
-        backendCallId: callId,
-        generation: activeOwnershipGenerationRef.current,
-        reason: 'mark_missed',
-      });
-      if (activeCallRef.current?.backendCallId === callId) {
-        activeOwnershipGenerationRef.current = undefined;
+      try {
+        await callApiService.markMissed(callId);
+      } catch (err: unknown) {
+        const status =
+          err && typeof err === 'object' && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
+        logCallDiagnostic({
+          callId,
+          side: 'receiver',
+          event:
+            status === 400
+              ? 'markMissed returned 400 (participant no longer invited)'
+              : 'markMissed API error',
+          detail: { status, reason: sanitizeErrorForDiagnostic(err) },
+        });
+      } finally {
+        await callTabLock.releaseOwnership({
+          backendCallId: callId,
+          generation: activeOwnershipGenerationRef.current,
+          reason: 'mark_missed',
+        });
+        if (activeCallRef.current?.backendCallId === callId) {
+          activeOwnershipGenerationRef.current = undefined;
+        }
+        await refreshCallHistory();
+        callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
+          callId: String(callId),
+          backendCallId: callId,
+          reason: 'missed',
+        });
       }
-      await refreshCallHistory();
-      callTabLock.postCrossTabMessage('CALL_HISTORY_UPDATED', {
-        callId: String(callId),
-        backendCallId: callId,
-        reason: 'missed',
-      });
     },
     [refreshCallHistory],
   );
