@@ -101,7 +101,6 @@ import { format } from "date-fns";
 import { jsPDF } from "jspdf";
 import {
   addCalendarDaysYMD,
-  classifyTaskDueDateIST,
   extractCalendarYMD,
   formatCalendarYMD,
   formatInstantInIST,
@@ -110,6 +109,12 @@ import {
   getISTYearMonthDay,
   getTodayISTYMD,
 } from "@/utils/istCalendar";
+import { useISTTodayYMD } from "@/hooks/useServerTime";
+import {
+  extractTaskBackendOverdue,
+  resolveEffectiveTaskStatus,
+  resolveTaskOverdue,
+} from "@/utils/taskOverdue";
 import { getSyncedNowDate } from "@/services/serverTime";
 import { apiService, TaskAttachmentOut, TaskCommentOut } from "@/lib/api";
 import { ExportTaskReportModal } from "@/components/tasks/ExportTaskReportModal";
@@ -341,9 +346,12 @@ type BackendTask = {
   assigned_to_role?: string | null;
   assigned_by_role?: string | null;
   project_id?: number | null;
+  is_overdue?: boolean | null;
+  isOverdue?: boolean | null;
 };
 
 type TaskWithPassMeta = Omit<BaseTask, "projectId"> & {
+  rawStatus?: BaseTask["status"];
   lastPassedBy?: string;
   lastPassedTo?: string;
   lastPassNote?: string;
@@ -452,17 +460,15 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
   const priority =
     backendToFrontendPriority[task.priority ?? "Medium"] ?? "medium";
   const statusRaw = backendToFrontendStatus[task.status ?? "Pending"] ?? "todo";
+  const backendIsOverdue = extractTaskBackendOverdue(task);
 
-  // Classify due date strictly against Asia/Kolkata calendar date (2026-12-23 stays Due Today until 23:59:59 IST)
-  let status = statusRaw;
-  if (
-    statusRaw !== "completed" &&
-    statusRaw !== "cancelled" &&
-    deadlineYmd &&
-    classifyTaskDueDateIST(deadlineYmd, statusRaw) === "overdue"
-  ) {
-    status = "overdue";
-  }
+  // Respect backend `is_overdue` as authoritative truth, falling back to Asia/Kolkata calendar date when null/missing.
+  const status = resolveEffectiveTaskStatus({
+    is_overdue: backendIsOverdue,
+    status: task.status ?? "Pending",
+    rawStatus: statusRaw,
+    due_date: deadlineYmd,
+  });
 
   const assignedTo =
     task.assigned_to !== undefined && task.assigned_to !== null
@@ -491,10 +497,13 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
     assignedTo,
     assignedBy,
     priority,
+    rawStatus: statusRaw,
     status,
     deadline: deadlineYmd,
     startDate: startYmd,
     completedDate: status === "completed" ? updatedAt : undefined,
+    isOverdue: backendIsOverdue,
+    is_overdue: backendIsOverdue,
     tags: [],
     progress: 0,
     createdAt,
@@ -716,6 +725,8 @@ const TaskManagement: React.FC = () => {
   const { toast } = useToast();
   const location = useLocation();
   const { addNotification } = useNotifications();
+  const syncedTodayYMD = useISTTodayYMD();
+  const lastISTDateRef = useRef<string>(syncedTodayYMD);
   const [tasks, setTasks] = useState<TaskWithPassMeta[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [isOverdueFilterActive, setIsOverdueFilterActive] = useState(false);
@@ -1520,23 +1531,7 @@ const TaskManagement: React.FC = () => {
 
       const converted = data.map(mapBackendTaskToFrontend);
 
-      // Derive IST overdue presentation in-memory without mutating backend status on load.
-      const updatedConverted = converted.map((task) => {
-        if (
-          task.status !== "completed" &&
-          task.status !== "cancelled" &&
-          task.status !== "overdue" &&
-          task.deadline &&
-          classifyTaskDueDateIST(task.deadline, task.status) === "overdue"
-        ) {
-          return { ...task, status: "overdue" as BaseTask["status"] };
-        }
-        return task;
-      });
-
-      // Sort tasks by status priority first, then by deadline within each status
-
-      const sortedTasks = [...updatedConverted].sort((a: any, b: any) => {
+      const sortedTasks = [...converted].sort((a: any, b: any) => {
         const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
         const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
         return dateB - dateA;
@@ -1674,6 +1669,15 @@ const TaskManagement: React.FC = () => {
   useEffect(() => {
     fetchTasks();
   }, [fetchTasks]);
+
+  useEffect(() => {
+    if (!syncedTodayYMD || syncedTodayYMD === lastISTDateRef.current) {
+      return;
+    }
+    lastISTDateRef.current = syncedTodayYMD;
+    if (!userId || !authToken) return;
+    void fetchTasks();
+  }, [syncedTodayYMD, userId, authToken, fetchTasks]);
 
   // Check if user can assign tasks to others
   const canAssignTasks = () => {
@@ -2417,14 +2421,53 @@ const TaskManagement: React.FC = () => {
     [getAssignedByInfo, getAssignedToInfo, employeesById],
   );
 
+  // Re-evaluate overdue status reactively against syncedTodayYMD (while strictly honoring backend boolean `is_overdue`)
+  const resolvedTasks = useMemo(() => {
+    return tasks.map((task) => {
+      const effectiveStatus = resolveEffectiveTaskStatus(task, {
+        todayISTOverride: syncedTodayYMD,
+      });
+      if (effectiveStatus === task.status) {
+        return task;
+      }
+      return {
+        ...task,
+        status: effectiveStatus,
+      };
+    });
+  }, [tasks, syncedTodayYMD]);
+
+  useEffect(() => {
+    setSelectedTask((prev) => {
+      if (!prev) return null;
+      const matched = resolvedTasks.find((t) => t.id === prev.id);
+      if (matched) {
+        if (
+          matched.status === prev.status &&
+          matched.is_overdue === prev.is_overdue &&
+          matched.isOverdue === prev.isOverdue &&
+          matched.deadline === prev.deadline &&
+          matched.updatedAt === prev.updatedAt
+        ) {
+          return prev;
+        }
+        return matched;
+      }
+      const nextStatus = resolveEffectiveTaskStatus(prev, {
+        todayISTOverride: syncedTodayYMD,
+      });
+      return nextStatus === prev.status ? prev : { ...prev, status: nextStatus };
+    });
+  }, [resolvedTasks, syncedTodayYMD]);
+
   // 1. Base Visibility & Search Filter (Status-independent)
   const baseVisibleTasks = useMemo(() => {
-    return tasks.filter((task) => {
+    return resolvedTasks.filter((task) => {
       const matchesSearch = checkTaskMatchesSearch(task, searchQuery);
 
       return matchesSearch && isTaskVisible(task);
     });
-  }, [searchQuery, tasks, isTaskVisible, checkTaskMatchesSearch]);
+  }, [searchQuery, resolvedTasks, isTaskVisible, checkTaskMatchesSearch]);
 
   // 2. Ownership & Department Scoped Filter (Status-independent)
   const scopedTasks = useMemo(() => {
@@ -2498,7 +2541,9 @@ const TaskManagement: React.FC = () => {
 
     // Explicit Overdue filter
     if (isOverdueFilterActive) {
-      base = base.filter((t) => t.status === "overdue");
+      base = base.filter((t) =>
+        resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD }),
+      );
     }
 
     // Sort tasks
@@ -2520,7 +2565,7 @@ const TaskManagement: React.FC = () => {
       // Within same status, sort by deadline
       return Number(b.id) - Number(a.id);
     });
-  }, [scopedTasks, filterStatus, isOverdueFilterActive]);
+  }, [scopedTasks, filterStatus, isOverdueFilterActive, syncedTodayYMD]);
 
   // Paginated tasks
   const paginatedTasks = useMemo(() => {
@@ -2593,10 +2638,16 @@ const TaskManagement: React.FC = () => {
         const combinedProjectTasksMap = new Map<string, any>();
         rawProjectTasks.forEach((t: any) => {
           if (t && matchesSelectedProjectId(t, pid)) {
-            combinedProjectTasksMap.set(String(t.id), t);
+            const effectiveStatus = resolveEffectiveTaskStatus(t, {
+              todayISTOverride: syncedTodayYMD,
+            });
+            combinedProjectTasksMap.set(
+              String(t.id),
+              effectiveStatus === t.status ? t : { ...t, status: effectiveStatus },
+            );
           }
         });
-        tasks.forEach((t) => {
+        resolvedTasks.forEach((t) => {
           if (t && matchesSelectedProjectId(t, pid)) {
             const existing = combinedProjectTasksMap.get(String(t.id));
             combinedProjectTasksMap.set(String(t.id), existing ? { ...existing, ...t } : t);
@@ -2619,7 +2670,12 @@ const TaskManagement: React.FC = () => {
           if (filterStatus !== "all" && task.status !== filterStatus) return false;
 
           // 4. Overdue filter
-          if (isOverdueFilterActive && task.status !== "overdue") return false;
+          if (
+            isOverdueFilterActive &&
+            !resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD })
+          ) {
+            return false;
+          }
 
           // 5. Search filter
           if (query && !checkTaskMatchesSearch(task, query)) {
@@ -2645,7 +2701,7 @@ const TaskManagement: React.FC = () => {
         if (targetProjectId) return true;
         return p.projectMatchesSearch || p.filteredTasks.length > 0;
       });
-  }, [projects, tasks, selectedProjectFilter, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch]);
+  }, [projects, resolvedTasks, selectedProjectFilter, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch, syncedTodayYMD]);
 
   // Paginated projects
   const paginatedProjects = useMemo(() => {
@@ -4455,11 +4511,17 @@ const TaskManagement: React.FC = () => {
 
       // Explicitly update status to 'Pending' (todo) via the dedicated status endpoint
       // This is necessary because the general update endpoint might not process status changes for overdue tasks
+      let statusResponse: BackendTask | null = null;
+      let statusResetSucceeded = false;
       try {
-        await apiService.updateTaskStatus(reassignTask.id, "Pending", {
+        const res = await apiService.updateTaskStatus(reassignTask.id, "Pending", {
           title: trimmedTitle,
           assigned_to: assignedToNumber
         });
+        statusResetSucceeded = true;
+        if (res && typeof res === "object" && "task_id" in res) {
+          statusResponse = res as BackendTask;
+        }
       } catch (statusError) {
         console.warn(
           "Failed to explicitly reset status during reassignment:",
@@ -4468,10 +4530,27 @@ const TaskManagement: React.FC = () => {
         // We continue anyway as the main update might have worked or we'll optimistic update locally
       }
 
-      let converted = mapBackendTaskToFrontend(updatedTask);
+      let converted = mapBackendTaskToFrontend(statusResponse ?? updatedTask);
 
-      // Force status to 'todo' (Pending) in local state for immediate feedback
-      converted = { ...converted, status: "todo" };
+      // Force status to 'todo' (Pending) in local state without retaining stale `is_overdue: true`
+      if (statusResetSucceeded && !statusResponse) {
+        const resetBackendOverdue =
+          converted.is_overdue === false ? false : undefined;
+        converted = {
+          ...converted,
+          rawStatus: "todo",
+          status: "todo",
+          is_overdue: resetBackendOverdue,
+          isOverdue: resetBackendOverdue,
+        };
+      } else {
+        converted = {
+          ...converted,
+          rawStatus: "todo",
+          status:
+            converted.is_overdue === true ? "overdue" : "todo",
+        };
+      }
 
       setTasks((prev) =>
         prev.map((task) => (task.id === converted.id ? converted : task)),
@@ -4943,10 +5022,13 @@ const TaskManagement: React.FC = () => {
     [authToken, authorizedHeaders, toast],
   );
 
-  // Helper function to check if task is overdue
-  const isTaskOverdue = useCallback((task: TaskWithPassMeta): boolean => {
-    return task.status === "overdue";
-  }, []);
+  // Helper function to check if task is overdue (backend `is_overdue` authoritative with IST fallback)
+  const isTaskOverdue = useCallback(
+    (task: TaskWithPassMeta): boolean => {
+      return resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD });
+    },
+    [syncedTodayYMD],
+  );
 
   // Helper function to check if a status transition is allowed
   const isStatusTransitionAllowed = useCallback(
@@ -5046,7 +5128,10 @@ const TaskManagement: React.FC = () => {
 
       const foundTask = tasks.find(t => t.id === taskId);
       // Guard: If task is overdue, block ANY change
-      if (foundTask && (foundTask.status as string) === "overdue") {
+      if (
+        foundTask &&
+        resolveTaskOverdue(foundTask, { todayISTOverride: syncedTodayYMD })
+      ) {
         toast({
           title: "Status Locked",
           description: "Overdue tasks cannot be changed to any other status.",
@@ -8495,9 +8580,18 @@ const TaskManagement: React.FC = () => {
                           <Calendar className="h-4 w-4 text-violet-600 shrink-0" />
                           Deadline
                         </h4>
-                        <p className="text-muted-foreground font-medium">
-                          {formatDisplayDate(selectedTask.deadline)}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p
+                            className={`font-medium ${isTaskOverdue(selectedTask) ? "text-rose-600 font-bold" : "text-muted-foreground"}`}
+                          >
+                            {formatDisplayDate(selectedTask.deadline)}
+                          </p>
+                          {isTaskOverdue(selectedTask) && (
+                            <Badge className="bg-rose-500 text-white text-[10px] px-1.5 h-5 border-0 font-bold uppercase tracking-wider">
+                              Overdue
+                            </Badge>
+                          )}
+                        </div>
                       </div>
 
                       <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">

@@ -22,7 +22,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { formatTimeIST, formatIST, nowIST, formatDateIST } from '@/utils/timezone';
 import { formatInstantInIST, getTodayISTYMD } from '@/utils/istCalendar';
-import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService, API_BASE_URL } from '@/lib/api';
 import TruncatedText from '@/components/ui/TruncatedText';
 import { cn } from '@/lib/utils';
@@ -42,6 +42,7 @@ const ManagerDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
   const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
@@ -281,11 +282,11 @@ const ManagerDashboard: React.FC = () => {
 
   useEffect(() => {
     loadDashboardData();
-  }, [loadDashboardData]);
+  }, [loadDashboardData, syncedTodayYMD]);
 
   useEffect(() => {
     fetchTeamMembersWithStatus();
-  }, [fetchTeamMembersWithStatus]);
+  }, [fetchTeamMembersWithStatus, syncedTodayYMD]);
 
   // Calculate correct attendance status based on check-in time and grace period
   const getCorrectAttendanceStatus = (activity: any) => {

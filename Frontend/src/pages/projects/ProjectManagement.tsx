@@ -64,10 +64,15 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService, API_BASE_URL } from "@/lib/api";
 import {
-  classifyTaskDueDateIST,
   formatCalendarYMD,
   formatInstantInIST,
 } from "@/utils/istCalendar";
+import { useISTTodayYMD } from "@/hooks/useServerTime";
+import {
+  extractTaskBackendOverdue,
+  resolveEffectiveTaskStatus,
+  resolveTaskOverdue,
+} from "@/utils/taskOverdue";
 
 const TASK_STATUSES = [
   "Pending",
@@ -417,6 +422,9 @@ interface ProjectTask {
   assigned_by?: number | string;
   assigned_by_name?: string;
   priority?: "Low" | "Medium" | "High" | "Urgent";
+  rawStatus?: string;
+  isOverdue?: boolean | null;
+  is_overdue?: boolean | null;
   status:
   | "Pending"
   | "In Progress"
@@ -574,16 +582,28 @@ function normalizeProjectTask(
   membersList: Array<{ user_id?: number | string; name?: string }> = [],
   employeesList: Employee[] = [],
 ): ProjectTask {
-  const normStatus = normalizeStatus(t.status || "Pending");
-  let effectiveStatus = t.status || "Pending";
+  const rawStatus = t.status || "Pending";
+  const normStatus = normalizeStatus(rawStatus);
+  const backendIsOverdue = extractTaskBackendOverdue(t);
+  let effectiveStatus = rawStatus;
 
-  if (
-    normStatus !== "Completed" &&
-    normStatus !== "Cancelled" &&
-    t.due_date &&
-    classifyTaskDueDateIST(t.due_date, normStatus) === "overdue"
-  ) {
-    effectiveStatus = "Overdue";
+  if (normStatus !== "Archived") {
+    const resolvedStatusKey = resolveEffectiveTaskStatus({
+      is_overdue: backendIsOverdue,
+      status: rawStatus,
+      due_date: t.due_date,
+    });
+    if (resolvedStatusKey === "overdue") {
+      effectiveStatus = "Overdue";
+    } else if (resolvedStatusKey === "in-progress") {
+      effectiveStatus = "In Progress";
+    } else if (resolvedStatusKey === "completed") {
+      effectiveStatus = "Completed";
+    } else if (resolvedStatusKey === "cancelled") {
+      effectiveStatus = "Cancelled";
+    } else {
+      effectiveStatus = "Pending";
+    }
   }
 
   const assigneeId = t.assigned_to ?? t.user_id;
@@ -625,6 +645,9 @@ function normalizeProjectTask(
     task_name: t.task_name || t.title || t.name || "Untitled Task",
     assigned_to_name: resolvedAssignedToName,
     assigned_by_name: resolvedAssignedByName,
+    rawStatus,
+    isOverdue: backendIsOverdue,
+    is_overdue: backendIsOverdue,
     status: effectiveStatus,
   };
 }
@@ -661,22 +684,21 @@ function TaskRow({
   onPass?: (task: ProjectTask) => void;
 }) {
   const { user } = useAuth();
+  const syncedTodayYMD = useISTTodayYMD();
   const id = task.task_id ?? task.id ?? 0;
 
-  // Detect overdue strictly against Asia/Kolkata calendar date
+  // Detect overdue using backend `is_overdue` first with Asia/Kolkata calendar fallback
   const isOverdue = useMemo(() => {
-    const status = normalizeStatus(task.status);
-    if (status === "Completed" || status === "Cancelled")
-      return false;
-    if (status === "Overdue") return true;
-    return classifyTaskDueDateIST(task.due_date, status) === "overdue";
-  }, [task.due_date, task.status]);
+    return resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD });
+  }, [task, syncedTodayYMD]);
 
   const effectiveStatus = isOverdue
     ? "Overdue"
-    : normalizeStatus(task.status) === "todo"
-      ? "Pending"
-      : normalizeStatus(task.status);
+    : (() => {
+        const s = normalizeStatus(task.rawStatus ?? task.status);
+        if (s === "todo" || s === "Overdue") return "Pending";
+        return s;
+      })();
 
   // Buttons Need to Appear For Person Who Assigned Tasks or has management role
   const normalizedUserRole = useMemo(
@@ -905,14 +927,21 @@ function ProjectCard({
   onPassTask?: (task: ProjectTask) => void;
 }) {
   const { user } = useAuth();
+  const syncedTodayYMD = useISTTodayYMD();
   const [expanded, setExpanded] = useState(false);
   const tasks = project.tasks || [];
   const members = project.members || [];
   const todoCount = tasks.filter((t) => {
-    const s = normalizeStatus(t.status);
-    return s === "Pending" || s === "todo" || s === "Overdue";
+    const s = normalizeStatus(t.rawStatus ?? t.status);
+    return (
+      s === "Pending" ||
+      s === "todo" ||
+      resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD })
+    );
   }).length;
-  const overdueCount = tasks.filter((t) => normalizeStatus(t.status) === "Overdue").length;
+  const overdueCount = tasks.filter((t) =>
+    resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD }),
+  ).length;
   const completedCount = tasks.filter((t) => normalizeStatus(t.status) === "Completed").length;
   const cancelledCount = tasks.filter((t) => normalizeStatus(t.status) === "Cancelled").length;
 
@@ -1293,6 +1322,8 @@ export default function ProjectManagement() {
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
+  const syncedTodayYMD = useISTTodayYMD();
+  const lastISTDateRef = React.useRef<string>(syncedTodayYMD);
 
   const fetchProjects = async () => {
     setIsLoading(true);
@@ -1392,6 +1423,14 @@ export default function ProjectManagement() {
     fetchProjects();
     fetchEmployees();
   }, []);
+
+  useEffect(() => {
+    if (!syncedTodayYMD || syncedTodayYMD === lastISTDateRef.current) {
+      return;
+    }
+    lastISTDateRef.current = syncedTodayYMD;
+    void fetchProjects();
+  }, [syncedTodayYMD]);
 
   const filteredProjects = useMemo(
     () =>
@@ -2153,15 +2192,11 @@ export default function ProjectManagement() {
 
       const taskObj: any = project.tasks?.find(t => (t.task_id === taskId || t.id === taskId));
 
-      // ── LOCK OVERDUE STATUS (Asia/Kolkata calendar date) ──
-      // If task is currently overdue (by status or IST calendar date), don't allow ANY change
-      const isCurrentlyOverdue = (() => {
-        if (!taskObj) return false;
-        const s = (taskObj.status || "").toLowerCase();
-        if (s === "overdue") return true;
-        if (s === "completed" || s === "cancelled") return false;
-        return classifyTaskDueDateIST(taskObj.due_date, taskObj.status) === "overdue";
-      })();
+      // ── LOCK OVERDUE STATUS (backend `is_overdue` + IST fallback) ──
+      // If task is currently overdue, don't allow status change from Project row dropdown
+      const isCurrentlyOverdue = resolveTaskOverdue(taskObj, {
+        todayISTOverride: syncedTodayYMD,
+      });
 
       if (isCurrentlyOverdue) {
         toast({

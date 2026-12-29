@@ -107,6 +107,8 @@ export interface Task {
   startDate: string;
   completedDate?: string;
   projectId?: number | null;
+  isOverdue?: boolean | null;
+  is_overdue?: boolean | null;
   tags: string[];
   attachments?: string[];
   comments?: TaskComment[];

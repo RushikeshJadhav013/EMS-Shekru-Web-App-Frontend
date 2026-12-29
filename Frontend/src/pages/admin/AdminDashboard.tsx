@@ -24,7 +24,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { formatIST, formatDateTimeIST, formatTimeIST, parseToIST } from '@/utils/timezone';
 import { formatInstantInIST, getISTYearMonthDay, getTodayISTYMD } from '@/utils/istCalendar';
-import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
 import SummaryCard from '@/components/ui/SummaryCard';
 
@@ -50,6 +50,7 @@ const AdminDashboard: React.FC = () => {
   const { t, language } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
   const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
@@ -206,7 +207,7 @@ const AdminDashboard: React.FC = () => {
     };
 
     loadDashboard();
-  }, [user]);
+  }, [user, syncedTodayYMD]);
 
   const formatActivityTime = (timeString: string) => {
     if (!timeString) return '-';

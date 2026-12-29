@@ -28,8 +28,9 @@ import {
   getInclusiveCalendarDays,
   getTodayISTYMD,
 } from '@/utils/istCalendar';
-import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
+import { resolveTaskOverdue } from '@/utils/taskOverdue';
 import TruncatedText from '@/components/ui/TruncatedText';
 import SummaryCard from '@/components/ui/SummaryCard';
 
@@ -58,6 +59,7 @@ const TeamLeadDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
   const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
@@ -189,13 +191,16 @@ const TeamLeadDashboard: React.FC = () => {
                 (createdDateStr === todayDateStr && !dueDateStr && !startDateStr);
             });
 
-            // Identify upcoming deadline tasks in IST (due date >= todayIST, status != Completed/Cancelled)
-            const todayYmd = getTodayISTYMD();
+            // Identify upcoming deadline tasks in IST (due date >= todayIST, status != Completed/Cancelled/Overdue)
+            const todayYmd = syncedTodayYMD;
             const DEADLINE_SOON_DAYS = 7;
 
             const upcomingDeadlineTasks = employeeTasks.filter((task: any) => {
               const status = (task.status || '').toLowerCase();
-              if (status === 'completed' || status === 'done' || status === 'cancelled' || status === 'canceled') {
+              if (status === 'completed' || status === 'done' || status === 'cancelled' || status === 'canceled' || status === 'archived') {
+                return false;
+              }
+              if (resolveTaskOverdue(task, { todayISTOverride: todayYmd })) {
                 return false;
               }
               const dueDate = task.due_date || task.dueDate || task.deadline || task.deadline_date;
@@ -588,7 +593,7 @@ const TeamLeadDashboard: React.FC = () => {
     }, 30000); // 30 seconds
 
     return () => clearInterval(refreshInterval);
-  }, [user?.department]);
+  }, [user?.department, syncedTodayYMD]);
 
   // recentActivities now comes from API via state above
 

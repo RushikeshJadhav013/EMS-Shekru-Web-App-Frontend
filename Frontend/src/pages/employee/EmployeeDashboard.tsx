@@ -29,6 +29,7 @@ import { formatIST } from '@/utils/timezone';
 import { extractCalendarYMD, formatCalendarYMD, formatInstantInIST, getTodayISTYMD, parseISTInstant } from '@/utils/istCalendar';
 import { getSyncedNowDate } from '@/services/serverTime';
 import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
+import { resolveTaskDueCategory, resolveTaskDueYMD, resolveTaskOverdue } from '@/utils/taskOverdue';
 import { apiService } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -287,7 +288,7 @@ const EmployeeDashboard: React.FC = () => {
     };
 
     loadDashboard();
-  }, []);
+  }, [syncedTodayYMD]);
 
   const formatWorkHours = (hours: number) => {
     if (!hours || hours === 0) {
@@ -441,12 +442,12 @@ const EmployeeDashboard: React.FC = () => {
                   const isCancelled = status === 'cancelled';
                   const isInProgress = status === 'in-progress' || status === 'inprogress';
 
-                  // Date logic (Asia/Kolkata calendar YYYY-MM-DD, synced & auto-refreshed across midnight)
+                  // Date & overdue logic (backend `is_overdue` authoritative with Asia/Kolkata fallback across midnight)
                   const today = syncedTodayYMD;
-                  const rawDueDate = task.dueDate || task.due_date;
-                  const dueDate = extractCalendarYMD(rawDueDate);
-                  const isDueToday = dueDate === today;
-                  const isOverdue = Boolean(dueDate && dueDate < today && !isCompleted && !isCancelled);
+                  const dueDate = resolveTaskDueYMD(task);
+                  const dueCategory = resolveTaskDueCategory(task, { todayISTOverride: today });
+                  const isDueToday = dueCategory === 'due_today';
+                  const isOverdue = resolveTaskOverdue(task, { todayISTOverride: today });
 
                   const getStatusBadge = () => {
                     if (isCompleted) return (
@@ -461,16 +462,16 @@ const EmployeeDashboard: React.FC = () => {
                         Cancelled
                       </Badge>
                     );
-                    if (isInProgress) return (
-                      <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400 dark:border-blue-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
-                        <Activity className="h-3.5 w-3.5 animate-pulse" />
-                        In Progress
-                      </Badge>
-                    );
                     if (isOverdue) return (
                       <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
                         <AlertTriangle className="h-3.5 w-3.5" />
                         Overdue
+                      </Badge>
+                    );
+                    if (isInProgress) return (
+                      <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400 dark:border-blue-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
+                        <Activity className="h-3.5 w-3.5 animate-pulse" />
+                        In Progress
                       </Badge>
                     );
                     return (

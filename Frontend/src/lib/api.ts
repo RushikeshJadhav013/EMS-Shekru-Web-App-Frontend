@@ -4041,9 +4041,12 @@ class ApiService {
     assigned_to_ids: number[];
     project_id: number;
   }): Promise<any> {
+    const cleanPayload = { ...(payload as Record<string, unknown>) };
+    delete cleanPayload.is_overdue;
+    delete cleanPayload.isOverdue;
     return this.request("/tasks/bulk", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify(cleanPayload),
     });
   }
 
@@ -4144,9 +4147,19 @@ class ApiService {
     };
 
     // Spread provided task fields (title, description, assigned_to, start_date, due_date, priority, project_id, etc.)
+    // Never forward server-derived overdue fields back to backend write APIs.
     Object.entries(taskData).forEach(([key, val]) => {
-      // Skip internal duplicate fields already set above
-      if (!["task_id", "company_slug", "X-Branch-Id", "X-Company-Id"].includes(key)) {
+      // Skip internal duplicate or server-derived fields
+      if (
+        ![
+          "task_id",
+          "company_slug",
+          "X-Branch-Id",
+          "X-Company-Id",
+          "is_overdue",
+          "isOverdue",
+        ].includes(key)
+      ) {
         body[key] = val;
       }
     });
