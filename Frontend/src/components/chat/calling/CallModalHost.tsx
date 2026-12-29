@@ -16,6 +16,7 @@ export const CallModalHost: React.FC = () => {
     incomingCall,
     localStream,
     isMuted,
+    isSpeakerMuted,
     isCameraOn,
     mediaErrorMessage,
     audioInputs,
@@ -38,6 +39,7 @@ export const CallModalHost: React.FC = () => {
     leaveCall,
     endCall,
     toggleMute,
+    toggleSpeakerMute,
     toggleCamera,
     switchCamera,
   } = useCall();
@@ -95,6 +97,7 @@ export const CallModalHost: React.FC = () => {
       <GroupCallScreen
         call={activeCall}
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         isCameraOn={isCameraOn}
         formattedDuration={formattedDuration}
         canSwitchCamera={videoInputs.length > 1}
@@ -107,6 +110,7 @@ export const CallModalHost: React.FC = () => {
         mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
+        onToggleSpeakerMute={toggleSpeakerMute}
         onToggleCamera={() => {
           toggleCamera();
         }}
@@ -127,6 +131,7 @@ export const CallModalHost: React.FC = () => {
       <VideoCallScreen
         call={activeCall}
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         isCameraOn={isCameraOn}
         formattedDuration={formattedDuration}
         canSwitchCamera={videoInputs.length > 1}
@@ -139,6 +144,7 @@ export const CallModalHost: React.FC = () => {
         mediaErrorMessage={mediaErrorMessage}
         screenShare={screenShare}
         onToggleMute={toggleMute}
+        onToggleSpeakerMute={toggleSpeakerMute}
         onToggleCamera={() => {
           toggleCamera();
         }}
@@ -155,6 +161,7 @@ export const CallModalHost: React.FC = () => {
       <AudioCallScreen
         call={activeCall}
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         formattedDuration={formattedDuration}
         audioInputs={audioInputs}
         selectedAudioInputId={selectedAudioInputId}
@@ -163,6 +170,7 @@ export const CallModalHost: React.FC = () => {
         isAudioOutputSupported={isAudioOutputSupported}
         isEndingCall={isEndingCall}
         onToggleMute={toggleMute}
+        onToggleSpeakerMute={toggleSpeakerMute}
         onSelectAudioInput={setSelectedAudioInputId}
         onSelectAudioOutput={setSelectedAudioOutputId}
         onLeaveCall={activeCall.callMode === 'group' ? () => { void leaveCall(); } : undefined}

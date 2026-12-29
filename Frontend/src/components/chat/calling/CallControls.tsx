@@ -8,6 +8,7 @@ import {
   LogOut,
   SwitchCamera,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
@@ -37,6 +38,7 @@ interface CallControlsProps {
   callType: CallType;
   callMode?: CallMode;
   isMuted: boolean;
+  isSpeakerMuted?: boolean;
   isCameraOn: boolean;
   isScreenSharing: boolean;
   screenShareState: ScreenShareState;
@@ -51,6 +53,7 @@ interface CallControlsProps {
   selectedAudioOutputId?: string;
   isEndingCall?: boolean;
   onToggleMute: () => void;
+  onToggleSpeakerMute?: () => void;
   onToggleCamera: () => void;
   onStartScreenShare: () => void;
   onStopScreenShare: () => void;
@@ -66,6 +69,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
   callType,
   callMode = 'individual',
   isMuted,
+  isSpeakerMuted = false,
   isCameraOn,
   isScreenSharing,
   screenShareState,
@@ -80,6 +84,7 @@ export const CallControls: React.FC<CallControlsProps> = ({
   selectedAudioOutputId,
   isEndingCall = false,
   onToggleMute,
+  onToggleSpeakerMute,
   onToggleCamera,
   onStartScreenShare,
   onStopScreenShare,
@@ -126,6 +131,34 @@ export const CallControls: React.FC<CallControlsProps> = ({
             <p className="text-xs font-medium">{isMuted ? 'Unmute Microphone' : 'Mute Microphone'}</p>
           </TooltipContent>
         </Tooltip>
+
+        {/* Local Speaker Mute / Unmute */}
+        {onToggleSpeakerMute && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                size="icon"
+                onClick={onToggleSpeakerMute}
+                aria-label={isSpeakerMuted ? 'Unmute speaker' : 'Mute speaker'}
+                aria-pressed={isSpeakerMuted}
+                className={cn(
+                  'h-11 w-11 rounded-full border transition-all',
+                  isSpeakerMuted
+                    ? 'bg-rose-500 hover:bg-rose-600 text-white border-rose-400'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-100 border-slate-700/80'
+                )}
+              >
+                {isSpeakerMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top" className="z-[70]">
+              <p className="text-xs font-medium">
+                {isSpeakerMuted ? 'Unmute speaker' : 'Mute speaker'}
+              </p>
+            </TooltipContent>
+          </Tooltip>
+        )}
 
         {/* Camera ON / OFF (shown for video calls) */}
         {callType === 'video' && (

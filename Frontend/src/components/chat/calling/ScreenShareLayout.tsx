@@ -12,6 +12,7 @@ interface ScreenShareLayoutProps {
   isTransportConnected?: boolean;
   participants: CallParticipantInfo[];
   audioOutputDeviceId?: string;
+  isSpeakerMuted?: boolean;
   onStopSharing?: () => void;
   canStopRemoteSharing?: boolean;
   onStopRemoteSharing?: () => void;
@@ -31,6 +32,7 @@ export const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
   isTransportConnected = false,
   participants,
   audioOutputDeviceId,
+  isSpeakerMuted = false,
   onStopSharing,
   canStopRemoteSharing = false,
   onStopRemoteSharing,
@@ -43,6 +45,7 @@ export const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
           stream={screenStream}
           presenterName={presenterName}
           isLocalPresenter={isLocalPresenter}
+          isSpeakerMuted={isSpeakerMuted}
           displaySurface={displaySurface}
           screenShareInfo={screenShareInfo}
           isTransportConnected={isTransportConnected}
@@ -59,6 +62,7 @@ export const ScreenShareLayout: React.FC<ScreenShareLayoutProps> = ({
             key={participant.userId}
             participant={participant}
             audioOutputDeviceId={audioOutputDeviceId}
+            isSpeakerMuted={isSpeakerMuted}
             compact
             mirrored={Boolean(participant.isLocal)}
             className="w-44 sm:w-48 lg:w-full shrink-0"

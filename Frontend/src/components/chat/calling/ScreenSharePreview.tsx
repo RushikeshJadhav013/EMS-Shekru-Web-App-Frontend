@@ -3,11 +3,13 @@ import { MonitorUp, StopCircle, Maximize2, Minimize2, Info } from 'lucide-react'
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { applySpeakerMuteToMediaElement, resolveRemoteMediaMuted } from '@/services/calling/speakerAudioControl';
 
 interface ScreenSharePreviewProps {
   stream: MediaStream | null;
   presenterName: string;
   isLocalPresenter?: boolean;
+  isSpeakerMuted?: boolean;
   displaySurface?: string;
   screenShareInfo?: string | null;
   isTransportConnected?: boolean;
@@ -34,6 +36,7 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
   stream,
   presenterName,
   isLocalPresenter = true,
+  isSpeakerMuted = false,
   displaySurface,
   screenShareInfo,
   isTransportConnected = false,
@@ -125,10 +128,15 @@ export const ScreenSharePreview: React.FC<ScreenSharePreviewProps> = ({
       {/* Main Shared Screen Canvas */}
       <div className="flex-1 min-h-0 relative flex items-center justify-center bg-black p-2">
         <video
-          ref={videoRef}
+          ref={(el) => {
+            videoRef.current = el;
+            if (el) {
+              applySpeakerMuteToMediaElement(el, isLocalPresenter, isSpeakerMuted);
+            }
+          }}
           autoPlay
           playsInline
-          muted={isLocalPresenter}
+          muted={resolveRemoteMediaMuted(isLocalPresenter, isSpeakerMuted)}
           className="w-full h-full object-contain rounded-lg"
         />
       </div>

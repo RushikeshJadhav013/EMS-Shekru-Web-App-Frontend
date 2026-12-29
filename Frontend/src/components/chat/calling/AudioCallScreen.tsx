@@ -3,6 +3,7 @@ import { Phone, Users, AlertTriangle, Radio } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { CallControls } from './CallControls';
+import { applySpeakerMuteToMediaElement, resolveRemoteMediaMuted } from '@/services/calling/speakerAudioControl';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
 import { isPlaceholderDisplayName } from '@/services/calling/participantResolution';
@@ -11,6 +12,7 @@ import type { CallSession, MediaDeviceOption } from '@/types/calling';
 interface AudioCallScreenProps {
   call: CallSession;
   isMuted: boolean;
+  isSpeakerMuted?: boolean;
   formattedDuration: string;
   audioInputs?: MediaDeviceOption[];
   selectedAudioInputId?: string;
@@ -19,6 +21,7 @@ interface AudioCallScreenProps {
   isAudioOutputSupported: boolean;
   isEndingCall?: boolean;
   onToggleMute: () => void;
+  onToggleSpeakerMute?: () => void;
   onSelectAudioInput?: (deviceId: string) => void;
   onSelectAudioOutput: (deviceId: string) => void;
   onLeaveCall?: () => void;
@@ -29,6 +32,7 @@ interface AudioCallScreenProps {
 export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   call,
   isMuted,
+  isSpeakerMuted = false,
   formattedDuration,
   audioInputs = [],
   selectedAudioInputId = '',
@@ -37,6 +41,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
   isAudioOutputSupported,
   isEndingCall = false,
   onToggleMute,
+  onToggleSpeakerMute,
   onSelectAudioInput,
   onSelectAudioOutput,
   onLeaveCall,
@@ -92,9 +97,14 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         <audio
           key={`audio-sink-${p.userId}`}
           ref={(el) => {
-            if (el) remoteAudioRefs.current.set(p.userId, el);
-            else remoteAudioRefs.current.delete(p.userId);
+            if (el) {
+              applySpeakerMuteToMediaElement(el, false, isSpeakerMuted);
+              remoteAudioRefs.current.set(p.userId, el);
+            } else {
+              remoteAudioRefs.current.delete(p.userId);
+            }
           }}
+          muted={resolveRemoteMediaMuted(false, isSpeakerMuted)}
           autoPlay
           playsInline
           className="hidden"
@@ -181,6 +191,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         callType="audio"
         callMode={call.callMode}
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         isCameraOn={false}
         isScreenSharing={false}
         screenShareState="idle"
@@ -192,6 +203,7 @@ export const AudioCallScreen: React.FC<AudioCallScreenProps> = ({
         selectedAudioOutputId={selectedAudioOutputId}
         isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
+        onToggleSpeakerMute={onToggleSpeakerMute}
         onToggleCamera={() => { /* Audio call */ }}
         onStartScreenShare={() => { /* Video only */ }}
         onStopScreenShare={() => { /* Video only */ }}

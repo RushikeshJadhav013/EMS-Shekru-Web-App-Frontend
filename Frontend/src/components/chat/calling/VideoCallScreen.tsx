@@ -9,6 +9,7 @@ import type { CallSession, MediaDeviceOption, ScreenShareState } from '@/types/c
 interface VideoCallScreenProps {
   call: CallSession;
   isMuted: boolean;
+  isSpeakerMuted?: boolean;
   isCameraOn: boolean;
   formattedDuration: string;
   canSwitchCamera: boolean;
@@ -36,6 +37,7 @@ interface VideoCallScreenProps {
     remotePresenterName?: string | null;
   };
   onToggleMute: () => void;
+  onToggleSpeakerMute?: () => void;
   onToggleCamera: () => void;
   onSwitchCamera: () => void;
   onSelectAudioInput?: (deviceId: string) => void;
@@ -46,6 +48,7 @@ interface VideoCallScreenProps {
 export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   call,
   isMuted,
+  isSpeakerMuted = false,
   isCameraOn,
   formattedDuration,
   canSwitchCamera,
@@ -58,6 +61,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
   mediaErrorMessage,
   screenShare,
   onToggleMute,
+  onToggleSpeakerMute,
   onToggleCamera,
   onSwitchCamera,
   onSelectAudioInput,
@@ -172,6 +176,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
             <CallParticipant
               participant={remoteParticipant}
               audioOutputDeviceId={selectedAudioOutputId}
+            isSpeakerMuted={isSpeakerMuted}
               className="w-full h-full max-w-5xl"
             />
           ) : (
@@ -198,6 +203,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
       <CallControls
         callType="video"
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         isCameraOn={isCameraOn}
         isScreenSharing={screenShare.isScreenSharing}
         screenShareState={screenShare.screenShareState}
@@ -212,6 +218,7 @@ export const VideoCallScreen: React.FC<VideoCallScreenProps> = ({
         selectedAudioOutputId={selectedAudioOutputId}
         isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
+        onToggleSpeakerMute={onToggleSpeakerMute}
         onToggleCamera={onToggleCamera}
         onStartScreenShare={() => {
           screenShare.startScreenShare();

@@ -10,6 +10,7 @@ import type { CallSession, MediaDeviceOption, ScreenShareState } from '@/types/c
 interface GroupCallScreenProps {
   call: CallSession;
   isMuted: boolean;
+  isSpeakerMuted?: boolean;
   isCameraOn: boolean;
   formattedDuration: string;
   canSwitchCamera: boolean;
@@ -37,6 +38,7 @@ interface GroupCallScreenProps {
     remotePresenterName?: string | null;
   };
   onToggleMute: () => void;
+  onToggleSpeakerMute?: () => void;
   onToggleCamera: () => void;
   onSwitchCamera: () => void;
   onSelectAudioInput?: (deviceId: string) => void;
@@ -49,6 +51,7 @@ interface GroupCallScreenProps {
 export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   call,
   isMuted,
+  isSpeakerMuted = false,
   isCameraOn,
   formattedDuration,
   canSwitchCamera,
@@ -61,6 +64,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
   mediaErrorMessage,
   screenShare,
   onToggleMute,
+  onToggleSpeakerMute,
   onToggleCamera,
   onSwitchCamera,
   onSelectAudioInput,
@@ -179,6 +183,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
                 key={participant.userId}
                 participant={participant}
                 audioOutputDeviceId={selectedAudioOutputId}
+            isSpeakerMuted={isSpeakerMuted}
                 mirrored={Boolean(participant.isLocal)}
               />
             ))}
@@ -191,6 +196,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         callType={call.callType}
         callMode="group"
         isMuted={isMuted}
+        isSpeakerMuted={isSpeakerMuted}
         isCameraOn={isCameraOn}
         isScreenSharing={screenShare.isScreenSharing}
         screenShareState={screenShare.screenShareState}
@@ -205,6 +211,7 @@ export const GroupCallScreen: React.FC<GroupCallScreenProps> = ({
         selectedAudioOutputId={selectedAudioOutputId}
         isEndingCall={isEndingCall}
         onToggleMute={onToggleMute}
+        onToggleSpeakerMute={onToggleSpeakerMute}
         onToggleCamera={onToggleCamera}
         onStartScreenShare={() => {
           screenShare.startScreenShare();

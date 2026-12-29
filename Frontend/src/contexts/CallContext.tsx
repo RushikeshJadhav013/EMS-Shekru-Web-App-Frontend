@@ -130,6 +130,7 @@ interface CallContextValue {
   signalingStatus: SignalingCapabilities;
   localStream: MediaStream | null;
   isMuted: boolean;
+  isSpeakerMuted: boolean;
   isCameraOn: boolean;
   mediaErrorMessage: string | null;
   audioInputs: MediaDeviceOption[];
@@ -175,6 +176,7 @@ interface CallContextValue {
   deleteSelectedCallHistory: (callIds: number[]) => Promise<CallHistoryDeleteActionResult>;
   clearAllCallHistory: () => Promise<CallHistoryDeleteActionResult>;
   toggleMute: () => Promise<void>;
+  toggleSpeakerMute: () => void;
   toggleCamera: () => Promise<void>;
   switchCamera: () => Promise<void>;
 }
@@ -289,6 +291,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>('');
   const [selectedAudioOutputId, setSelectedAudioOutputId] = useState<string>('');
   const [isEndingCall, setIsEndingCall] = useState<boolean>(false);
+  const [isSpeakerMuted, setIsSpeakerMuted] = useState<boolean>(false);
+  const isSpeakerMutedRef = useRef<boolean>(false);
   const [isAcceptingCall, setIsAcceptingCall] = useState<boolean>(false);
   const [isRejectingCall, setIsRejectingCall] = useState<boolean>(false);
   const [isRetryingJoin, setIsRetryingJoin] = useState<boolean>(false);
@@ -1383,6 +1387,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsScreenShareServiceUnavailable(false);
     setMediaErrorMessage(null);
     setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
     resetTimer();
     await livekitService.disconnect();
     logCallDiagnostic({
@@ -4639,6 +4645,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (endOperationIdRef.current === endOpId) {
         endInFlightRef.current = false;
         setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
       }
     }
   }, [refreshCallHistory, resetCallResources]);
@@ -4755,6 +4763,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!shouldFinalizeLocally && endOperationIdRef.current === endOpId) {
           endInFlightRef.current = false;
           setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
         }
       }
 
@@ -4766,6 +4776,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (endOperationIdRef.current === endOpId) {
           endInFlightRef.current = false;
           setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
         }
         return;
       }
@@ -4818,6 +4830,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (endOperationIdRef.current === endOpId) {
           endInFlightRef.current = false;
           setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
         }
         logCallDiagnostic({
           callId: callIdNum,
@@ -4912,6 +4926,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeOwnershipGenerationRef.current = undefined;
       endInFlightRef.current = false;
       setIsEndingCall(false);
+    isSpeakerMutedRef.current = false;
+    setIsSpeakerMuted(false);
     }
   }, [currentAuthUserId, refreshCallHistory, resetCallResources, showDedupedToast]);
 
@@ -5092,6 +5108,18 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       toast({ title: 'Microphone Error', description: msg, variant: 'destructive' });
     }
   }, [toast]);
+
+  const handleToggleSpeakerMute = useCallback(() => {
+    const nextMuted = !isSpeakerMutedRef.current;
+    isSpeakerMutedRef.current = nextMuted;
+    setIsSpeakerMuted(nextMuted);
+    logCallDiagnostic({
+      callId: activeCallRef.current?.backendCallId ?? activeCallRef.current?.callId,
+      side: 'system',
+      event: nextMuted ? 'SPEAKER_MUTED' : 'SPEAKER_UNMUTED',
+      detail: { callMode: activeCallRef.current?.callMode },
+    });
+  }, []);
 
   const handleToggleCamera = useCallback(async () => {
     const enablingCamera = !livekitService.getDesiredCameraEnabled();
@@ -5464,6 +5492,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       signalingStatus,
       localStream: roomSnapshot.localStream,
       isMuted: roomSnapshot.isMuted,
+      isSpeakerMuted,
       isCameraOn: roomSnapshot.isCameraOn,
       mediaErrorMessage,
       audioInputs,
@@ -5493,6 +5522,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       deleteSelectedCallHistory,
       clearAllCallHistory,
       toggleMute: handleToggleMute,
+      toggleSpeakerMute: handleToggleSpeakerMute,
       toggleCamera: handleToggleCamera,
       switchCamera: handleSwitchCamera,
     }),
@@ -5514,6 +5544,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleSwitchCamera,
       handleToggleCamera,
       handleToggleMute,
+      handleToggleSpeakerMute,
       historyError,
       incomingCall,
       isAudioOutputSupported,
@@ -5531,6 +5562,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       rejectIncomingCall,
       roomSnapshot.isCameraOn,
       roomSnapshot.isMuted,
+      isSpeakerMuted,
       roomSnapshot.localStream,
       screenShareContextValue,
       selectedAudioInputId,

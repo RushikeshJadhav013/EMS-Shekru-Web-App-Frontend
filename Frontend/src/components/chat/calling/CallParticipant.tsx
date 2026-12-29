@@ -3,6 +3,7 @@ import { Mic, MicOff, MonitorUp, VideoOff } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { applySpeakerMuteToMediaElement, resolveRemoteMediaMuted } from '@/services/calling/speakerAudioControl';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { applyAudioOutputDevice } from '@/services/calling/callMediaService';
 import type { CallParticipantInfo } from '@/types/calling';
@@ -10,6 +11,7 @@ import type { CallParticipantInfo } from '@/types/calling';
 interface CallParticipantProps {
   participant: CallParticipantInfo;
   audioOutputDeviceId?: string;
+  isSpeakerMuted?: boolean;
   compact?: boolean;
   mirrored?: boolean;
   className?: string;
@@ -19,6 +21,7 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
   ({
     participant,
     audioOutputDeviceId,
+    isSpeakerMuted = false,
     compact = false,
     mirrored = false,
     className,
@@ -50,10 +53,14 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
 
     useEffect(() => {
       const audioEl = audioRef.current;
-      if (audioEl && !participant.isLocal && audioEl.srcObject !== targetAudioStream) {
-        audioEl.srcObject = targetAudioStream;
+      if (audioEl && !participant.isLocal) {
+        applySpeakerMuteToMediaElement(audioEl, false, isSpeakerMuted);
+        if (audioEl.srcObject !== targetAudioStream) {
+          audioEl.srcObject = targetAudioStream;
+        }
       }
-    }, [targetAudioStream, participant.isLocal]);
+      applySpeakerMuteToMediaElement(videoRef.current, participant.isLocal, isSpeakerMuted);
+    }, [targetAudioStream, participant.isLocal, isSpeakerMuted]);
 
     useEffect(() => {
       if (!participant.isLocal && audioOutputDeviceId) {
@@ -79,7 +86,13 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
         )}
       >
         {!participant.isLocal && (
-          <audio ref={audioRef} autoPlay playsInline className="hidden" />
+          <audio
+            ref={audioRef}
+            autoPlay
+            playsInline
+            muted={resolveRemoteMediaMuted(false, isSpeakerMuted)}
+            className="hidden"
+          />
         )}
 
         {hasLiveVideo ? (
@@ -87,7 +100,7 @@ export const CallParticipant: React.FC<CallParticipantProps> = React.memo(
             ref={videoRef}
             autoPlay
             playsInline
-            muted={Boolean(participant.isLocal)}
+            muted={resolveRemoteMediaMuted(participant.isLocal, isSpeakerMuted)}
             className={cn(
               'w-full h-full object-cover bg-slate-950',
               mirrored && participant.isLocal && '-scale-x-100'
