@@ -130,6 +130,11 @@ const CALLING_SUITES = [
     label: 'Phase 8G.2B/8G.2B.1 Backend Screen Share Lock Generation (23 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8G2B.test.ts',
   },
+  {
+    name: 'phase8g2c',
+    label: 'Phase 8G.2C/8G.2C-V/8G.2C-V.1 Active Call API & Auto Refresh Recovery (33 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8G2C.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

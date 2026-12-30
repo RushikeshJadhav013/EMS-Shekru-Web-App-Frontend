@@ -1,5 +1,5 @@
 import { ConnectionState, DisconnectReason } from 'livekit-client';
-import type { CallHistoryEntry, CallSession } from '@/types/calling';
+import type { ActiveCallResponse, CallHistoryEntry, CallSession } from '@/types/calling';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
 import { getSyncedNowMs } from '@/services/serverTime';
@@ -683,6 +683,253 @@ export function buildRestoredRefreshSession(params: {
         avatar: resolveSafeProfilePhotoUrl(params.userAvatar),
         isLocal: true,
         connectionState: 'left',
+      },
+    ],
+    isTransportConnected: false,
+    isRoomConnected: false,
+  };
+}
+
+export const AUTO_RECOVERY_FALLBACK_MESSAGE =
+  "We couldn't reconnect automatically. Please try joining again.";
+
+export type ActiveCallRecoveryAction =
+  | 'none'
+  | 'auto_rejoin'
+  | 'manual_rejoin'
+  | 'suppress_clear'
+  | 'suppress_keep';
+
+export interface ActiveCallRecoveryDecision {
+  action: ActiveCallRecoveryAction;
+  reason: string;
+  message?: string;
+}
+
+const RECOVERABLE_BACKEND_CALL_STATUSES = new Set(['active', 'connected', 'ongoing', 'in_progress']);
+const ALLOWED_AUTO_REJOIN_PARTICIPANT_STATUSES = new Set([
+  'left',
+  'joined',
+  'connected',
+  'accepted',
+  'disconnected',
+]);
+
+/**
+ * Deterministic Phase 8G.2C recovery eligibility evaluator combining local
+ * candidate safety, scope/auth/TTL checks, cross-tab ownership, and backend
+ * GET /calls/active response semantics.
+ */
+export function evaluateActiveCallRecovery(params: {
+  candidate: RefreshCallRecoveryCandidate | null;
+  activeCallResponse: ActiveCallResponse | null;
+  activeCallErrorStatus?: number | null;
+  activeCallError?: boolean;
+  remoteOwner: CallOwnershipRecord | null;
+  userId: string;
+  companySlug?: string | null;
+  companyId?: string | number | null;
+  branchId?: string | number | null;
+  authReady: boolean;
+  tokenValid: boolean;
+  hasActiveLocalCall: boolean;
+  hasIncomingCall: boolean;
+  isLifecycleInFlight: boolean;
+  isLocallyTerminated: boolean;
+  isCancelledOrSuperseded: boolean;
+  nowMs?: number;
+  maxAgeMs?: number;
+  maxFutureSkewMs?: number;
+}): ActiveCallRecoveryDecision {
+  const { candidate } = params;
+  if (!candidate) {
+    return { action: 'none', reason: 'no_local_candidate' };
+  }
+  if (!candidate.isAccepted || !Number.isSafeInteger(candidate.backendCallId) || candidate.backendCallId <= 0) {
+    return { action: 'suppress_clear', reason: 'invalid_or_unaccepted_candidate' };
+  }
+  if (!params.authReady) {
+    return { action: 'suppress_keep', reason: 'auth_not_ready' };
+  }
+  if (!params.tokenValid) {
+    return { action: 'suppress_keep', reason: 'token_invalid' };
+  }
+  if (params.isCancelledOrSuperseded) {
+    return { action: 'suppress_keep', reason: 'operation_cancelled_or_superseded' };
+  }
+  if (params.isLocallyTerminated) {
+    return { action: 'suppress_clear', reason: 'locally_terminated' };
+  }
+
+  const nowMs = params.nowMs ?? getSyncedNowMs();
+  const maxAgeMs = params.maxAgeMs ?? 120_000;
+  const maxFutureSkewMs = params.maxFutureSkewMs ?? 60_000;
+  if (
+    typeof candidate.savedAt !== 'number' ||
+    !Number.isFinite(candidate.savedAt) ||
+    candidate.savedAt > nowMs + maxFutureSkewMs ||
+    nowMs - candidate.savedAt > maxAgeMs
+  ) {
+    return { action: 'suppress_clear', reason: 'candidate_expired_or_future' };
+  }
+
+  const scope = buildCallOwnershipScope({
+    userId: params.userId,
+    companySlug: params.companySlug,
+    companyId: params.companyId,
+    branchId: params.branchId,
+  });
+  if (!scope || candidate.ownershipKey !== scope.ownershipKey) {
+    return { action: 'suppress_clear', reason: 'scope_mismatch' };
+  }
+
+  if (params.remoteOwner) {
+    return { action: 'suppress_keep', reason: 'owned_by_other_tab' };
+  }
+  if (params.hasActiveLocalCall) {
+    return { action: 'suppress_keep', reason: 'conflicting_active_local_call' };
+  }
+  if (params.hasIncomingCall) {
+    return { action: 'suppress_keep', reason: 'conflicting_incoming_call' };
+  }
+  if (params.isLifecycleInFlight) {
+    return { action: 'suppress_keep', reason: 'lifecycle_in_flight' };
+  }
+
+  // Handle GET /calls/active errors separately from authoritative payloads
+  if (params.activeCallError || !params.activeCallResponse) {
+    const status = params.activeCallErrorStatus ?? null;
+    // Preserve candidate on temporary 401 while app auth refresh/logout resolves
+    if (status === 401) {
+      return { action: 'suppress_keep', reason: 'auth_expired_401' };
+    }
+    if (status === 403) {
+      return { action: 'suppress_clear', reason: 'auth_or_forbidden_403' };
+    }
+    return {
+      action: 'manual_rejoin',
+      reason: status ? `active_check_error_${status}` : 'active_check_unavailable',
+      message: AUTO_RECOVERY_FALLBACK_MESSAGE,
+    };
+  }
+
+  const resp = params.activeCallResponse;
+  if (!resp.has_active_call || !resp.call) {
+    return { action: 'suppress_clear', reason: 'no_active_call_on_server' };
+  }
+
+  const serverCall = resp.call;
+  if (serverCall.call_id !== candidate.backendCallId) {
+    return { action: 'suppress_clear', reason: 'backend_call_id_mismatch' };
+  }
+  if (serverCall.chat_id && candidate.chatId && serverCall.chat_id !== candidate.chatId) {
+    return { action: 'suppress_clear', reason: 'chat_id_mismatch' };
+  }
+  if (serverCall.call_type !== candidate.callType) {
+    return { action: 'suppress_clear', reason: 'call_type_mismatch' };
+  }
+  if (!RECOVERABLE_BACKEND_CALL_STATUSES.has(serverCall.call_status)) {
+    return { action: 'suppress_clear', reason: `non_recoverable_status_${serverCall.call_status}` };
+  }
+  if (serverCall.is_intentional_leave) {
+    return { action: 'suppress_clear', reason: 'intentional_leave' };
+  }
+  if (!serverCall.participant_status) {
+    return {
+      action: 'suppress_clear',
+      reason: 'missing_participant_status',
+    };
+  }
+  if (!ALLOWED_AUTO_REJOIN_PARTICIPANT_STATUSES.has(serverCall.participant_status)) {
+    return {
+      action: 'suppress_clear',
+      reason: `unconfirmed_participant_status_${serverCall.participant_status}`,
+    };
+  }
+  if (!serverCall.can_rejoin) {
+    return { action: 'suppress_clear', reason: 'can_rejoin_false' };
+  }
+  if (!serverCall.can_auto_rejoin) {
+    return {
+      action: 'manual_rejoin',
+      reason: 'manual_rejoin_only',
+      message: AUTO_RECOVERY_FALLBACK_MESSAGE,
+    };
+  }
+
+  return { action: 'auto_rejoin', reason: 'eligible_auto_rejoin' };
+}
+
+/**
+ * Builds the non-disruptive reconnecting CallSession used during automatic browser
+ * refresh recovery, preserving original identity, connectedAt, and safe Phase 8G.2B
+ * screen-share generation state without fabricating creator permissions or media.
+ */
+export function buildAutoRejoinSession(params: {
+  candidate: RefreshCallRecoveryCandidate;
+  activeCallResponse: ActiveCallResponse;
+  userId: string;
+  userName?: string;
+  userAvatar?: string;
+}): CallSession {
+  const { candidate, activeCallResponse } = params;
+  const serverCall = activeCallResponse.call!;
+  const restoredConnectedAt = pickPreservedConnectedAt(
+    candidate.connectedAt,
+    serverCall.connected_at,
+  );
+  // Security: NEVER fall back to locally stored candidate.callerId for creator permissions.
+  // If authoritative backend initiated_by is missing, use empty string (non-privileged).
+  const callerId = serverCall.initiated_by !== null ? String(serverCall.initiated_by) : '';
+  const remotePresenterId =
+    serverCall.presenter_user_id !== null &&
+    String(serverCall.presenter_user_id) !== String(params.userId) &&
+    typeof serverCall.lock_generation === 'number' &&
+    serverCall.lock_generation >= 1 &&
+    !serverCall.lock_generation_invalid
+      ? String(serverCall.presenter_user_id)
+      : null;
+
+  const stoppedSnapshotGeneration =
+    serverCall.presenter_user_id === null &&
+    typeof serverCall.lock_generation === 'number' &&
+    serverCall.lock_generation >= 1 &&
+    !serverCall.lock_generation_invalid
+      ? serverCall.lock_generation
+      : null;
+
+  return {
+    callId: String(serverCall.call_id),
+    backendCallId: serverCall.call_id,
+    roomName: serverCall.room_name ?? undefined,
+    chatId: serverCall.chat_id || candidate.chatId,
+    chatName: serverCall.group_name || candidate.chatName,
+    callType: serverCall.call_type,
+    callMode: serverCall.chat_type === 'group' ? 'group' : candidate.callMode,
+    direction: candidate.direction,
+    status: 'reconnecting',
+    isAccepted: true,
+    statusMessage: 'Reconnecting to your call...',
+    callerId,
+    callerName: serverCall.initiator_name || candidate.callerName,
+    callerAvatar: resolveSafeProfilePhotoUrl(candidate.callerAvatar),
+    startedAt: serverCall.started_at || candidate.startedAt,
+    connectedAt: restoredConnectedAt,
+    remoteScreenPresenterId: remotePresenterId,
+    remoteScreenLockGeneration:
+      typeof serverCall.lock_generation === 'number' && !serverCall.lock_generation_invalid
+        ? serverCall.lock_generation
+        : null,
+    highestStoppedScreenLockGeneration: stoppedSnapshotGeneration,
+    participants: [
+      {
+        userId: String(params.userId),
+        name: params.userName || 'You',
+        avatar: resolveSafeProfilePhotoUrl(params.userAvatar),
+        isLocal: true,
+        isMuted: true,
+        isCameraOn: false,
+        connectionState: 'reconnecting',
       },
     ],
     isTransportConnected: false,

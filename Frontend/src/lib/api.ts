@@ -4692,6 +4692,15 @@ class ApiService {
     });
   }
 
+  async getActiveCall(signal?: AbortSignal): Promise<unknown> {
+    this.requireCompanySlug();
+    return this.request('/calls/active', {
+      method: 'GET',
+      timeoutMs: CALL_HISTORY_TIMEOUT_MS,
+      signal,
+    });
+  }
+
   async startScreenShare(callId: number, signal?: AbortSignal): Promise<unknown> {
     this.requireCompanySlug();
     return this.request(`/calls/${callId}/screen-share/start`, {

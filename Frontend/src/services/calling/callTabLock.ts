@@ -1808,14 +1808,18 @@ export class CallTabLockManager {
     return candidate;
   }
 
-  clearRefreshRecoveryCandidateIfMatches(backendCallId: number): void {
+  clearRefreshRecoveryCandidateIfMatches(backendCallId: number, expectedSavedAt?: number): void {
     const store = this.getSessionStorage();
     if (!store) return;
     try {
       const raw = store.getItem(CALL_REFRESH_CANDIDATE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as unknown;
-      if (isRecordObject(parsed) && parsed.backendCallId === backendCallId) {
+      if (
+        isRecordObject(parsed) &&
+        parsed.backendCallId === backendCallId &&
+        (expectedSavedAt === undefined || parsed.savedAt === expectedSavedAt)
+      ) {
         store.removeItem(CALL_REFRESH_CANDIDATE_KEY);
       }
     } catch {

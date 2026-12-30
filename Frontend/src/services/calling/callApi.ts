@@ -11,6 +11,8 @@ import {
   parseActiveScreenShareLockGeneration,
 } from './screenShareLockCoordinator';
 import type {
+  ActiveCallResponse,
+  ActiveCallSnapshot,
   CallHistoryBulkDeleteResponse,
   CallHistoryDeleteEligibility,
   CallHistoryDeleteSingleResponse,
@@ -21,6 +23,88 @@ import type {
   CallStartRequest,
   CallTokenResponse,
 } from '@/types/calling';
+
+export function normalizeActiveCallResponse(raw: unknown): ActiveCallResponse {
+  if (!isRecord(raw)) {
+    throw new Error('Malformed active call response from server.');
+  }
+  if (typeof raw.has_active_call !== 'boolean') {
+    throw new Error('Missing boolean has_active_call in active call response.');
+  }
+  if (!raw.has_active_call) {
+    return { has_active_call: false, call: null };
+  }
+  if (!isRecord(raw.call)) {
+    throw new Error('Active call response reported has_active_call=true without call object.');
+  }
+  const c = raw.call;
+  const rawCallId = c.call_id;
+  if (typeof rawCallId !== 'number' || !Number.isSafeInteger(rawCallId) || rawCallId <= 0) {
+    throw new Error('Invalid call_id in active call response.');
+  }
+  const chatId = typeof c.chat_id === 'string' && c.chat_id.trim().length > 0 ? c.chat_id.trim() : '';
+  if (!chatId) {
+    throw new Error('Invalid chat_id in active call response.');
+  }
+  if (c.call_type !== 'audio' && c.call_type !== 'video') {
+    throw new Error('Invalid call_type in active call response.');
+  }
+  if (
+    typeof c.can_rejoin !== 'boolean' ||
+    typeof c.can_auto_rejoin !== 'boolean' ||
+    typeof c.is_intentional_leave !== 'boolean'
+  ) {
+    throw new Error('Missing strict boolean eligibility fields in active call response.');
+  }
+  const callStatus =
+    typeof c.call_status === 'string' && c.call_status.trim().length > 0
+      ? c.call_status.trim().toLowerCase()
+      : '';
+  if (!callStatus) {
+    throw new Error('Missing call_status in active call response.');
+  }
+
+  const normalizeOptionalTimestamp = (val: unknown): string | null => {
+    if (typeof val !== 'string' || !val.trim()) return null;
+    const parsed = parseISTInstant(val);
+    if (!parsed || parsed.getTime() <= 0) return null;
+    return toISTDateTimeISO(parsed) || null;
+  };
+  const readOptionalPositiveInt = (val: unknown): number | null =>
+    typeof val === 'number' && Number.isSafeInteger(val) && val > 0 ? val : null;
+
+  const genInspection = inspectScreenShareLockGeneration(c);
+  const snapshot: ActiveCallSnapshot = {
+    call_id: rawCallId,
+    chat_id: chatId,
+    chat_type: c.chat_type === 'private' || c.chat_type === 'group' ? c.chat_type : null,
+    group_name: typeof c.group_name === 'string' && c.group_name.trim() ? c.group_name.trim() : null,
+    call_type: c.call_type,
+    call_status: callStatus,
+    room_name: typeof c.room_name === 'string' && c.room_name.trim() ? c.room_name.trim() : null,
+    initiated_by: readOptionalPositiveInt(c.initiated_by),
+    initiator_name:
+      typeof c.initiator_name === 'string' && c.initiator_name.trim()
+        ? c.initiator_name.trim()
+        : null,
+    is_creator: typeof c.is_creator === 'boolean' ? c.is_creator : null,
+    participant_status:
+      typeof c.participant_status === 'string' && c.participant_status.trim()
+        ? c.participant_status.trim().toLowerCase()
+        : null,
+    can_rejoin: c.can_rejoin,
+    can_auto_rejoin: c.can_auto_rejoin,
+    is_intentional_leave: c.is_intentional_leave,
+    presenter_user_id: readOptionalPositiveInt(c.presenter_user_id),
+    lock_generation: genInspection.state === 'valid' ? genInspection.value : null,
+    ...(genInspection.state === 'invalid' ? { lock_generation_invalid: true } : {}),
+    started_at: normalizeOptionalTimestamp(c.started_at),
+    connected_at: normalizeOptionalTimestamp(c.connected_at),
+    created_at: normalizeOptionalTimestamp(c.created_at),
+  };
+
+  return { has_active_call: true, call: snapshot };
+}
 
 /**
  * Backend capability specification for Call History management.
@@ -1029,6 +1113,12 @@ class CallApiService {
       ...(lock_generation_invalid ? { lock_generation_invalid: true } : {}),
       ...(stale_ignored ? { stale_ignored: true } : {}),
     };
+  }
+
+  async getActiveCall(signal?: AbortSignal): Promise<ActiveCallResponse> {
+    logCallDiagnostic({ side: 'system', event: 'API GET /calls/active' });
+    const raw = await apiService.getActiveCall(signal);
+    return normalizeActiveCallResponse(raw);
   }
 
   async startScreenShare(

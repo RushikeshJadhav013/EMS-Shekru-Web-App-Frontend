@@ -229,6 +229,7 @@ export function classifyCallHttpError(error: unknown): CallHttpErrorCategory {
     code === 'CALL_ALREADY_ENDED' ||
     code === 'CALL_ENDED' ||
     status === 410 ||
+    (status === 400 && msg.trim() === 'call is not available') ||
     msg.includes('already ended') ||
     msg.includes('call has ended') ||
     msg.includes('call ended') ||

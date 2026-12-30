@@ -24,6 +24,34 @@ export type ScreenShareState =
   | 'failed'
   | 'stopped';
 
+export interface ActiveCallSnapshot {
+  call_id: number;
+  chat_id: string;
+  chat_type: 'private' | 'group' | null;
+  group_name: string | null;
+  call_type: CallType;
+  call_status: string;
+  room_name: string | null;
+  initiated_by: number | null;
+  initiator_name: string | null;
+  is_creator: boolean | null;
+  participant_status: string | null;
+  can_rejoin: boolean;
+  can_auto_rejoin: boolean;
+  is_intentional_leave: boolean;
+  presenter_user_id: number | null;
+  lock_generation: number | null;
+  lock_generation_invalid?: boolean;
+  started_at: string | null;
+  connected_at: string | null;
+  created_at: string | null;
+}
+
+export interface ActiveCallResponse {
+  has_active_call: boolean;
+  call: ActiveCallSnapshot | null;
+}
+
 export interface CallScreenShareResponse {
   call_id: number;
   presenter_user_id: number | null;

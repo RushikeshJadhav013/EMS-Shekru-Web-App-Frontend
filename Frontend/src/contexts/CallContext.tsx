@@ -54,7 +54,10 @@ import {
   BoundedIdCollection,
   CallLifecycleTimerManager,
   buildRecoveryStopErrorSession,
+  AUTO_RECOVERY_FALLBACK_MESSAGE,
+  buildAutoRejoinSession,
   buildRestoredRefreshSession,
+  evaluateActiveCallRecovery,
   canAttemptCallRecovery,
   canStartIncomingCallAction,
   classifyEndCallApiError,
@@ -389,6 +392,17 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lockGeneration?: number;
       sendStopApi?: boolean;
     }) => Promise<void>
+  >(async () => { });
+  const joinAndConnectLiveKitRef = useRef<
+    (
+      callIdNum: number,
+      callType: CallType,
+      alreadyAccepted: boolean,
+      sessionGen: number,
+      signal: AbortSignal,
+      expectedLockGen?: number,
+      mediaOverride?: { initialMicEnabled?: boolean; initialCameraEnabled?: boolean },
+    ) => Promise<void>
   >(async () => { });
   const sessionInstanceRef = useRef(0);
   const attemptAbortControllerRef = useRef<AbortController | null>(null);
@@ -2179,54 +2193,377 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pendingRefreshCandidateRef.current = callTabLock.peekRefreshRecoveryCandidate();
     }
     const refreshCandidateOnBoot = pendingRefreshCandidateRef.current;
+    const recoveryAbortController = refreshCandidateOnBoot ? new AbortController() : null;
     if (refreshCandidateOnBoot) {
       logCallDiagnostic({
         callId: refreshCandidateOnBoot.backendCallId,
         side: 'system',
         event: 'RECOVERY_CANDIDATE_FOUND',
-        detail: { callType: refreshCandidateOnBoot.callType, callMode: refreshCandidateOnBoot.callMode },
+        detail: {
+          callType: refreshCandidateOnBoot.callType,
+          callMode: refreshCandidateOnBoot.callMode,
+        },
       });
     }
-    if (connectSignalingWithLatestSession()) {
-      void fetchAndSyncCallHistory().then((historyEntries) => {
-        if (!refreshCandidateOnBoot || isLoggingOutRef.current || activeCallRef.current) {
+    const signalingConnected = connectSignalingWithLatestSession();
+    if (signalingConnected && refreshCandidateOnBoot && recoveryAbortController) {
+      void (async () => {
+        const candidateCallId = refreshCandidateOnBoot.backendCallId;
+        const candidateSavedAt = refreshCandidateOnBoot.savedAt;
+        const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
+        const token = localStorage.getItem('token');
+        const tokenValid = Boolean(token && isTokenValid(token));
+
+        let activeResp: Awaited<ReturnType<typeof callApiService.getActiveCall>> | null = null;
+        let activeError = false;
+        let activeErrorStatus: number | null = null;
+
+        logCallDiagnostic({
+          callId: candidateCallId,
+          side: 'system',
+          event: 'RECOVERY_ACTIVE_CHECK_STARTED',
+        });
+
+        try {
+          activeResp = await callApiService.getActiveCall(recoveryAbortController.signal);
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_ACTIVE_CHECK_SUCCEEDED',
+            detail: { hasActiveCall: activeResp.has_active_call },
+          });
+        } catch (err: unknown) {
+          if (recoveryAbortController.signal.aborted || isAbortedRequestError(err)) {
+            logCallDiagnostic({
+              callId: candidateCallId,
+              side: 'system',
+              event: 'RECOVERY_STALE_OPERATION_IGNORED',
+              detail: { stage: 'active_check' },
+            });
+            return;
+          }
+          activeError = true;
+          activeErrorStatus =
+            err && typeof err === 'object' && 'status' in err
+              ? Number((err as { status?: unknown }).status) || null
+              : null;
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_ACTIVE_CHECK_FAILED',
+            detail: { status: activeErrorStatus },
+          });
+        }
+
+        if (
+          recoveryAbortController.signal.aborted ||
+          isLoggingOutRef.current ||
+          activeCallRef.current
+        ) {
           return;
         }
-        pendingRefreshCandidateRef.current = null;
-        const latestScope = apiService.getEffectiveScope(routeCompanySlugRef.current);
-        const restoredSession = buildRestoredRefreshSession({
+
+        const decision = evaluateActiveCallRecovery({
           candidate: refreshCandidateOnBoot,
-          historyEntries,
+          activeCallResponse: activeResp,
+          activeCallError: activeError,
+          activeCallErrorStatus: activeErrorStatus,
           remoteOwner: callTabLock.getKnownRemoteOwner(),
           userId: currentAuthUserId,
-          userName: userRef.current?.name,
-          userAvatar: userRef.current?.profilePhoto,
           companySlug: latestScope.companySlug,
           companyId: latestScope.companyId,
           branchId: latestScope.branchId,
+          authReady: true,
+          tokenValid,
+          hasActiveLocalCall: Boolean(activeCallRef.current),
+          hasIncomingCall: Boolean(incomingCallRef.current),
+          isLifecycleInFlight: acceptInFlightRef.current || startCallInFlightRef.current,
+          isLocallyTerminated: terminatedCallIdsRef.current.has(candidateCallId),
+          isCancelledOrSuperseded: intentionalTerminationRef.current,
         });
-        if (!restoredSession) {
-          callTabLock.clearRefreshRecoveryCandidateIfMatches(
-            refreshCandidateOnBoot.backendCallId,
-          );
+
+        if (decision.action === 'suppress_clear') {
+          pendingRefreshCandidateRef.current = null;
+          callTabLock.clearRefreshRecoveryCandidateIfMatches(candidateCallId, candidateSavedAt);
           logCallDiagnostic({
-            callId: refreshCandidateOnBoot.backendCallId,
+            callId: candidateCallId,
             side: 'system',
-            event: 'RECOVERY_ELIGIBILITY_UNKNOWN',
-            detail: { source: 'refresh_boot', reason: 'ineligible_or_terminal_or_remote_owned' },
+            event: 'RECOVERY_AUTO_REJOIN_SUPPRESSED',
+            detail: { reason: decision.reason },
           });
           return;
         }
-        acceptedCallIdsRef.current.add(refreshCandidateOnBoot.backendCallId);
-        activeCallRef.current = restoredSession;
-        setActiveCall(restoredSession);
+
+        if (decision.action === 'suppress_keep' || decision.action === 'none') {
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_AUTO_REJOIN_SUPPRESSED',
+            detail: { reason: decision.reason },
+          });
+          return;
+        }
+
+        if (decision.action === 'manual_rejoin') {
+          pendingRefreshCandidateRef.current = null;
+          const historyEntries = await fetchAndSyncCallHistory().catch(() => []);
+          if (
+            recoveryAbortController.signal.aborted ||
+            isLoggingOutRef.current ||
+            activeCallRef.current
+          ) {
+            return;
+          }
+          const manualSession = buildRestoredRefreshSession({
+            candidate: refreshCandidateOnBoot,
+            historyEntries,
+            remoteOwner: callTabLock.getKnownRemoteOwner(),
+            userId: currentAuthUserId,
+            userName: userRef.current?.name,
+            userAvatar: userRef.current?.profilePhoto,
+            companySlug: latestScope.companySlug,
+            companyId: latestScope.companyId,
+            branchId: latestScope.branchId,
+          });
+          if (!manualSession) {
+            callTabLock.clearRefreshRecoveryCandidateIfMatches(candidateCallId, candidateSavedAt);
+            return;
+          }
+          const safeMsg = decision.message || AUTO_RECOVERY_FALLBACK_MESSAGE;
+          const sessionWithMsg: CallSession = {
+            ...manualSession,
+            errorMessage: safeMsg,
+            statusMessage: safeMsg,
+          };
+          acceptedCallIdsRef.current.add(candidateCallId);
+          activeCallRef.current = sessionWithMsg;
+          setActiveCall(sessionWithMsg);
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_MANUAL_FALLBACK',
+            detail: { reason: decision.reason },
+          });
+          return;
+        }
+
+        // action === 'auto_rejoin'
         logCallDiagnostic({
-          callId: refreshCandidateOnBoot.backendCallId,
+          callId: candidateCallId,
           side: 'system',
-          event: 'RECOVERY_ELIGIBILITY_CONFIRMED',
-          detail: { source: 'refresh_boot', mode: 'manual_retry_join' },
+          event: 'RECOVERY_AUTO_REJOIN_ELIGIBLE',
+          detail: { reason: decision.reason },
         });
-      }).catch(() => { });
+
+        const lockResult = await callTabLock.acquireOwnership({
+          callId: String(candidateCallId),
+          backendCallId: candidateCallId,
+          state: 'reconnecting',
+          reason: 'auto_refresh_recovery',
+          allowReuseForCall: false,
+        });
+        if (!lockResult.acquired || !lockResult.ownership) {
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_AUTO_REJOIN_SUPPRESSED',
+            detail: { reason: lockResult.reason },
+          });
+          return;
+        }
+        const lockGen = lockResult.ownership.generation;
+        if (!lockResult.ownership.hasWebLock) {
+          // Without Web Locks API, localStorage read-modify-write is not strictly atomic across
+          // simultaneous cold-boot tabs. Fall back to conservative Manual Retry Join.
+          await callTabLock.releaseOwnership({
+            backendCallId: candidateCallId,
+            generation: lockGen,
+            reason: 'auto_recovery_no_web_locks',
+          });
+          const historyEntries = await fetchAndSyncCallHistory().catch(() => []);
+          if (
+            recoveryAbortController.signal.aborted ||
+            isLoggingOutRef.current ||
+            activeCallRef.current
+          ) {
+            return;
+          }
+          const manualSession = buildRestoredRefreshSession({
+            candidate: refreshCandidateOnBoot,
+            historyEntries,
+            remoteOwner: callTabLock.getKnownRemoteOwner(),
+            userId: currentAuthUserId,
+            userName: userRef.current?.name,
+            userAvatar: userRef.current?.profilePhoto,
+            companySlug: latestScope.companySlug,
+            companyId: latestScope.companyId,
+            branchId: latestScope.branchId,
+          });
+          if (!manualSession) {
+            callTabLock.clearRefreshRecoveryCandidateIfMatches(candidateCallId, candidateSavedAt);
+            return;
+          }
+          const sessionWithMsg: CallSession = {
+            ...manualSession,
+            errorMessage: AUTO_RECOVERY_FALLBACK_MESSAGE,
+            statusMessage: AUTO_RECOVERY_FALLBACK_MESSAGE,
+          };
+          acceptedCallIdsRef.current.add(candidateCallId);
+          activeCallRef.current = sessionWithMsg;
+          setActiveCall(sessionWithMsg);
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_MANUAL_FALLBACK',
+            detail: { reason: 'no_web_locks_exclusivity' },
+          });
+          return;
+        }
+        activeOwnershipGenerationRef.current = lockGen;
+        logCallDiagnostic({
+          callId: candidateCallId,
+          side: 'system',
+          event: 'RECOVERY_OWNERSHIP_ACQUIRED',
+        });
+
+        // Revalidate TTL, scope, termination, and cancellation after async ownership claim
+        const stillValidCandidate = callTabLock.peekRefreshRecoveryCandidate();
+        if (
+          !stillValidCandidate ||
+          stillValidCandidate.backendCallId !== candidateCallId ||
+          recoveryAbortController.signal.aborted ||
+          isLoggingOutRef.current ||
+          intentionalTerminationRef.current ||
+          terminatedCallIdsRef.current.has(candidateCallId) ||
+          activeCallRef.current
+        ) {
+          await callTabLock.releaseOwnership({
+            backendCallId: candidateCallId,
+            generation: lockGen,
+            reason: 'auto_recovery_stale_after_lock',
+          });
+          if (activeOwnershipGenerationRef.current === lockGen) {
+            activeOwnershipGenerationRef.current = undefined;
+          }
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_STALE_OPERATION_IGNORED',
+            detail: { stage: 'after_ownership' },
+          });
+          return;
+        }
+
+        const autoSession = buildAutoRejoinSession({
+          candidate: stillValidCandidate,
+          activeCallResponse: activeResp!,
+          userId: currentAuthUserId,
+          userName: userRef.current?.name,
+          userAvatar: userRef.current?.profilePhoto,
+        });
+        pendingRefreshCandidateRef.current = null;
+        acceptedCallIdsRef.current.add(candidateCallId);
+        intentionalTerminationRef.current = false;
+        const sessionGen = ++sessionInstanceRef.current;
+        attemptAbortControllerRef.current?.abort();
+        const attemptController = new AbortController();
+        attemptAbortControllerRef.current = attemptController;
+        activeCallRef.current = autoSession;
+        setActiveCall(autoSession);
+
+        logCallDiagnostic({
+          callId: candidateCallId,
+          side: 'system',
+          event: 'RECOVERY_JOIN_STARTED',
+        });
+
+        try {
+          await joinAndConnectLiveKitRef.current(
+            candidateCallId,
+            autoSession.callType,
+            true,
+            sessionGen,
+            attemptController.signal,
+            lockGen,
+            { initialMicEnabled: false, initialCameraEnabled: false },
+          );
+          if (sessionInstanceRef.current === sessionGen) {
+            logCallDiagnostic({
+              callId: candidateCallId,
+              side: 'system',
+              event: 'RECOVERY_JOIN_SUCCEEDED',
+            });
+            logCallDiagnostic({
+              callId: candidateCallId,
+              side: 'system',
+              event: 'RECOVERY_ROOM_CONNECTED',
+            });
+            logCallDiagnostic({
+              callId: candidateCallId,
+              side: 'system',
+              event: 'RECOVERY_COMPLETED',
+            });
+          }
+        } catch (joinErr: unknown) {
+          if (
+            isAbortedRequestError(joinErr) ||
+            joinErr instanceof StaleCallSessionError ||
+            attemptController.signal.aborted ||
+            sessionInstanceRef.current !== sessionGen ||
+            isLoggingOutRef.current ||
+            intentionalTerminationRef.current
+          ) {
+            logCallDiagnostic({
+              callId: candidateCallId,
+              side: 'system',
+              event: 'RECOVERY_CANCELLED',
+            });
+            return;
+          }
+          if (isTerminatedCallError(joinErr)) {
+            callTabLock.clearRefreshRecoveryCandidateIfMatches(candidateCallId, candidateSavedAt);
+            await callTabLock.releaseOwnership({
+              backendCallId: candidateCallId,
+              generation: lockGen,
+              reason: 'auto_recovery_terminated',
+            });
+            if (activeOwnershipGenerationRef.current === lockGen) {
+              activeOwnershipGenerationRef.current = undefined;
+            }
+            await resetCallResources();
+            if (sessionInstanceRef.current === sessionGen) {
+              activeCallRef.current = null;
+              setActiveCall(null);
+            }
+            return;
+          }
+          callTabLock.updateOwnershipCall({
+            backendCallId: candidateCallId,
+            state: 'error',
+            generation: lockGen,
+          });
+          setActiveCall((prev) =>
+            prev && sessionInstanceRef.current === sessionGen
+              ? {
+                  ...prev,
+                  status: 'error',
+                  errorMessage: AUTO_RECOVERY_FALLBACK_MESSAGE,
+                  statusMessage: AUTO_RECOVERY_FALLBACK_MESSAGE,
+                  isRoomConnected: false,
+                  isTransportConnected: false,
+                }
+              : prev,
+          );
+          logCallDiagnostic({
+            callId: candidateCallId,
+            side: 'system',
+            event: 'RECOVERY_MANUAL_FALLBACK',
+            detail: { reason: sanitizeErrorForDiagnostic(joinErr) },
+          });
+        }
+      })();
+    } else if (signalingConnected) {
+      void fetchAndSyncCallHistory().catch(() => { });
     }
 
     const resetScopedCallData = (clearActiveForCrossCompany: boolean) => {
@@ -2250,6 +2587,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setHistoryError(null);
 
       if (clearActiveForCrossCompany) {
+        recoveryAbortController?.abort();
         pendingRefreshCandidateRef.current = null;
         clearCallDiagnostics();
         const prevActive = activeCallRef.current;
@@ -3591,6 +3929,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return () => {
+      recoveryAbortController?.abort();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener(STAFFLY_SCOPE_CHANGED_EVENT, handleInTabScopeChanged);
@@ -4130,6 +4469,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionGen: number,
       signal: AbortSignal,
       expectedLockGen?: number,
+      mediaOverride?: { initialMicEnabled?: boolean; initialCameraEnabled?: boolean },
     ) => {
       const isStale = () =>
         signal.aborted ||
@@ -4212,8 +4552,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         callType,
         audioDeviceId: selectedAudioInputIdRef.current || undefined,
         videoDeviceId: selectedVideoDeviceIdRef.current || undefined,
-        initialMicEnabled: true,
-        initialCameraEnabled: callType === 'video',
+        initialMicEnabled: mediaOverride?.initialMicEnabled ?? true,
+        initialCameraEnabled: mediaOverride?.initialCameraEnabled ?? callType === 'video',
         signal,
       });
 
@@ -4280,6 +4620,10 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [refreshDevices, toast],
   );
+
+  useEffect(() => {
+    joinAndConnectLiveKitRef.current = joinAndConnectLiveKit;
+  }, [joinAndConnectLiveKit]);
 
   const acceptIncomingCall = useCallback(async () => {
     const incoming = incomingCallRef.current;
