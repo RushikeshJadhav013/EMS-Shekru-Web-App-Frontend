@@ -145,6 +145,11 @@ const CALLING_SUITES = [
     label: 'Phase 8G.2D.1 Structured Backend Call Log Integration (12 tests)',
     entry: 'src/services/chat/__tests__/chatPhase8G2D1.test.ts',
   },
+  {
+    name: 'phase8g2d2',
+    label: 'Phase 8G.2D.2/8G.2D.2-V Dual Socket.IO Call Log Integration (19 tests)',
+    entry: 'src/services/chat/__tests__/chatPhase8G2D2.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

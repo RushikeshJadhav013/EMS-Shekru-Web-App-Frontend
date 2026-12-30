@@ -14,12 +14,23 @@ import type { SignalingCapabilities } from '@/types/calling';
 
 export const BACKEND_CHAT_SOCKET_EVENTS = [
   'chat:notification',
+  'chat:new_message',
   'user:online',
   'user:offline',
   'presence:list',
 ] as const;
 
 export type BackendChatSocketEventName = (typeof BACKEND_CHAT_SOCKET_EVENTS)[number];
+
+export interface ParsedChatNewMessageEvent {
+  type: 'chat:new_message';
+  chatId?: string;
+  chatType?: 'individual' | 'group';
+  companySlug?: string;
+  timestampIst?: string;
+  message?: ChatMessage;
+  isCallLog: boolean;
+}
 
 export interface ParsedChatNotificationEvent {
   type: 'chat:notification';
@@ -62,6 +73,7 @@ export interface ParsedPresenceListEvent {
 
 export type ParsedChatRealtimeEvent =
   | ParsedChatNotificationEvent
+  | ParsedChatNewMessageEvent
   | ParsedPresenceTransitionEvent
   | ParsedPresenceListEvent;
 
@@ -258,6 +270,35 @@ export function parseBackendChatSocketEvent(
     };
   }
 
+  if (eventName === 'chat:new_message') {
+    if (!isRecord(rawPayload)) return null;
+    const chatId = readString(rawPayload, ['chat_id', 'chatId']);
+    if (!chatId) return null;
+    const rawChatType = readString(rawPayload, ['chat_type', 'chatType']);
+    const chatType = inferChatType(rawChatType, chatId);
+    const companySlug = normalizeCompanySlugValue(
+      readString(rawPayload, ['company_slug', 'companySlug', 'tenant_slug']),
+    );
+    const idVals = ['id', 'msg_id', 'message_id']
+      .map((k) => readString(rawPayload, [k]))
+      .filter((v): v is string => Boolean(v));
+    if (idVals.length === 0 || new Set(idVals).size > 1) {
+      return null;
+    }
+    const msgId = idVals[0];
+    const parsedMessage = normalizeChatMessageRecord(rawPayload, chatId, currentUserId);
+    const isCallLog = parsedMessage.messageType === 'call_log' || Boolean(parsedMessage.callLog);
+    return {
+      type: 'chat:new_message',
+      chatId,
+      chatType,
+      companySlug,
+      timestampIst: parsedMessage.timestamp || undefined,
+      message: parsedMessage,
+      isCallLog,
+    };
+  }
+
   if (eventName === 'chat:notification') {
     if (!isRecord(rawPayload)) return null;
 
@@ -267,13 +308,21 @@ export function parseBackendChatSocketEvent(
         ? rawPayload.message
         : rawPayload;
 
-    const chatId =
-      readString(rawPayload, ['chat_id', 'chatId']) ||
-      readString(msgData, ['chat_id', 'chatId']);
+    const outerChatId = readString(rawPayload, ['chat_id', 'chatId']);
+    const innerChatId = msgData !== rawPayload ? readString(msgData, ['chat_id', 'chatId']) : undefined;
+    if (outerChatId && innerChatId && outerChatId !== innerChatId) {
+      return null;
+    }
+    const chatId = outerChatId || innerChatId;
 
-    const rawChatType =
-      readString(rawPayload, ['chat_type', 'chatType']) ||
-      readString(msgData, ['chat_type', 'chatType']);
+    const outerChatTypeRaw = readString(rawPayload, ['chat_type', 'chatType']);
+    const innerChatTypeRaw = msgData !== rawPayload ? readString(msgData, ['chat_type', 'chatType']) : undefined;
+    const outerChatType = outerChatTypeRaw ? inferChatType(outerChatTypeRaw, chatId) : undefined;
+    const innerChatType = innerChatTypeRaw ? inferChatType(innerChatTypeRaw, chatId) : undefined;
+    if (outerChatType && innerChatType && outerChatType !== innerChatType) {
+      return null;
+    }
+    const rawChatType = outerChatTypeRaw || innerChatTypeRaw;
     const chatType = inferChatType(rawChatType, chatId);
 
     const companySlug = normalizeCompanySlugValue(
@@ -333,7 +382,27 @@ export function parseBackendChatSocketEvent(
       time_ist: (msgData.time_ist ?? rawPayload.time_ist) as string | undefined,
     });
 
-    const msgId = readString(msgData, ['id', 'msg_id', 'message_id']) || readString(rawPayload, ['msg_id', 'message_id']);
+    const outerAliasVals = ['msg_id', 'message_id']
+      .map((k) => readString(rawPayload, [k]))
+      .filter((v): v is string => Boolean(v));
+    if (new Set(outerAliasVals).size > 1) {
+      return null;
+    }
+    const innerAliasVals =
+      msgData !== rawPayload
+        ? ['id', 'msg_id', 'message_id']
+            .map((k) => readString(msgData, [k]))
+            .filter((v): v is string => Boolean(v))
+        : [];
+    if (new Set(innerAliasVals).size > 1) {
+      return null;
+    }
+    const outerMsgId = outerAliasVals[0];
+    const innerMsgId = innerAliasVals[0];
+    if (outerMsgId && innerMsgId && outerMsgId !== innerMsgId) {
+      return null;
+    }
+    const msgId = innerMsgId || outerMsgId || readString(rawPayload, ['id']);
     const hasEmbeddedMessage = Boolean(
       msgId &&
         chatId &&

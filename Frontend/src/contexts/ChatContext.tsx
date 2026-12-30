@@ -7,6 +7,7 @@ import {
   normalizePresenceUserId,
 } from '@/services/chat/chatRealtimeService';
 import {
+  applyIncomingCallLogToChats,
   applyIncomingChatNotificationToChats,
   applyPresenceListToMap,
   applyPresenceTransitionToMap,
@@ -1358,6 +1359,42 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               return { ...u, isOnline: updatedMap[uid] };
             }),
           );
+          return;
+        }
+
+        if (event.type === 'chat:new_message') {
+          // Narrowly integrate shared room call logs; ordinary employee messages continue
+          // through the existing chat:notification pipeline to avoid duplicate processing.
+          if (!event.isCallLog || !event.message || !event.chatId) {
+            return;
+          }
+          const targetChatId = event.chatId;
+          const targetChatType = event.chatType;
+          const incomingMsg = event.message;
+          if (
+            activeChatRef.current &&
+            String(activeChatRef.current.id) === String(targetChatId) &&
+            (!targetChatType || activeChatRef.current.type === targetChatType)
+          ) {
+            setMessages((prev) => mergeOrDeduplicateMessages(prev, incomingMsg));
+          }
+          const hasExistingChat = chatsRef.current.some(
+            (c) =>
+              String(c.id) === String(targetChatId) &&
+              (!targetChatType || c.type === targetChatType),
+          );
+          if (hasExistingChat) {
+            setChats((prev) =>
+              applyIncomingCallLogToChats({
+                chats: prev,
+                chatId: targetChatId,
+                chatType: targetChatType,
+                message: incomingMsg,
+              }),
+            );
+          } else {
+            void loadChatsRef.current(true);
+          }
           return;
         }
 

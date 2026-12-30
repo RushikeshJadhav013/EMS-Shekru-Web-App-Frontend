@@ -125,6 +125,8 @@ function mergeCallLogMetadata(
   const prevIsTerminal = TERMINAL_CALL_OUTCOMES.has(prev.outcome);
   const incomingIsNonTerminal = incoming.outcome === 'ongoing' || incoming.outcome === 'unknown';
   const keepPrevPersonalized = Boolean(prev.participantStatus) && !incoming.participantStatus;
+  const prevIsNegativePersonalized =
+    keepPrevPersonalized && (prev.outcome === 'missed' || prev.outcome === 'rejected');
   const keepPrevOutcome = (prevIsTerminal && incomingIsNonTerminal) || keepPrevPersonalized;
   return {
     ...prev,
@@ -136,7 +138,7 @@ function mergeCallLogMetadata(
     eventKind: keepPrevOutcome ? prev.eventKind : incoming.eventKind ?? prev.eventKind,
     participantStatus: incoming.participantStatus ?? prev.participantStatus,
     direction: incoming.direction ?? prev.direction,
-    durationSeconds: keepPrevPersonalized
+    durationSeconds: prevIsNegativePersonalized
       ? prev.durationSeconds
       : incoming.durationSeconds !== undefined
         ? incoming.durationSeconds
@@ -415,7 +417,11 @@ export function applyIncomingChatNotificationToChats(params: {
   const isOwn =
     Boolean(event.senderId) &&
     normalizePresenceUserId(event.senderId) === normalizePresenceUserId(currentUserId);
-  const existingIdx = chats.findIndex((c) => String(c.id) === String(chatId));
+  const existingIdx = chats.findIndex(
+    (c) =>
+      String(c.id) === String(chatId) &&
+      (!event.chatType || c.type === event.chatType),
+  );
 
   if (existingIdx === -1) {
     return chats;
@@ -424,20 +430,29 @@ export function applyIncomingChatNotificationToChats(params: {
   const target = chats[existingIdx];
   const prevLastMs = getTimestampMsSafe(target.lastMessage?.timestamp) ?? 0;
   const nextMs = getTimestampMsSafe(event.message.timestamp) ?? 0;
+  const isSameLastMessage =
+    Boolean(target.lastMessage?.id) &&
+    String(target.lastMessage!.id) === String(event.message.id);
   const shouldUpdateLastMessage =
-    !target.lastMessage || nextMs >= prevLastMs || !target.lastMessage.id;
+    !target.lastMessage || isSameLastMessage || nextMs >= prevLastMs || !target.lastMessage.id;
+  const nextLastMessage = isSameLastMessage
+    ? mergeOrDeduplicateMessages([target.lastMessage!], event.message)[0] ?? event.message
+    : event.message;
 
   const shouldIncrementUnread =
-    !isDuplicateMessage && !isOwn && !isSameChatFocused;
+    !isDuplicateMessage && !isOwn && !isSameChatFocused && !event.message.isRead;
+  const shouldMoveToTop =
+    shouldUpdateLastMessage && !isSameLastMessage && !isDuplicateMessage;
 
   const updatedChat: Chat = {
     ...target,
     name: target.name || event.groupName || '',
     groupAvatar: target.groupAvatar || event.groupAvatar,
-    lastMessage: shouldUpdateLastMessage ? event.message : target.lastMessage,
-    updatedAt: shouldUpdateLastMessage
-      ? event.message.timestamp || target.updatedAt
-      : target.updatedAt,
+    lastMessage: shouldUpdateLastMessage ? nextLastMessage : target.lastMessage,
+    updatedAt:
+      shouldMoveToTop && event.message.timestamp
+        ? event.message.timestamp
+        : target.updatedAt,
     unreadCount: isSameChatFocused
       ? 0
       : shouldIncrementUnread
@@ -445,6 +460,52 @@ export function applyIncomingChatNotificationToChats(params: {
         : target.unreadCount || 0,
   };
 
+  if (!shouldMoveToTop) {
+    const inPlace = [...chats];
+    inPlace[existingIdx] = updatedChat;
+    return inPlace;
+  }
   const remaining = chats.filter((_, idx) => idx !== existingIdx);
   return [updatedChat, ...remaining];
+}
+
+/**
+ * Reconciles a shared room `chat:new_message` call log event into the chat sidebar
+ * without incrementing unread counts, triggering notifications, or downgrading an
+ * existing personalized `missed`/`rejected` preview.
+ */
+export function applyIncomingCallLogToChats(params: {
+  chats: Chat[];
+  chatId: string;
+  chatType?: 'individual' | 'group';
+  message: ChatMessage;
+}): Chat[] {
+  const { chats, chatId, chatType, message } = params;
+  const existingIdx = chats.findIndex(
+    (c) => String(c.id) === String(chatId) && (!chatType || c.type === chatType),
+  );
+  if (existingIdx === -1) {
+    return chats;
+  }
+  const target = chats[existingIdx];
+  const isSameLastMessage =
+    Boolean(target.lastMessage?.id) &&
+    String(target.lastMessage!.id) === String(message.id);
+  const prevLastMs = getTimestampMsSafe(target.lastMessage?.timestamp) ?? 0;
+  const nextMs = getTimestampMsSafe(message.timestamp) ?? 0;
+  if (!isSameLastMessage && target.lastMessage && target.lastMessage.id && nextMs < prevLastMs) {
+    return chats;
+  }
+  const nextLastMessage = isSameLastMessage
+    ? mergeOrDeduplicateMessages([target.lastMessage!], message)[0] ?? message
+    : message;
+  const updatedChat: Chat = {
+    ...target,
+    lastMessage: nextLastMessage,
+    updatedAt:
+      !isSameLastMessage && message.timestamp ? message.timestamp : target.updatedAt,
+  };
+  const next = [...chats];
+  next[existingIdx] = updatedChat;
+  return next;
 }
