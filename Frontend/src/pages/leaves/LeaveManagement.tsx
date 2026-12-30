@@ -7,9 +7,11 @@ import { useHolidays } from "@/contexts/HolidayContext";
 import { useNotifications } from "@/contexts/NotificationContext";
 import {
   calculateLeaveDays,
+  formatLeaveDaysLabel,
   getLeaveDeductionTypes,
   isLeaveTypeDisabled,
   getAvailableLeaveTypes,
+  resolveLeaveDuration,
   validateLeaveRequest,
   getLeaveTimingNotice,
 } from "@/utils/leaveUtils";
@@ -250,24 +252,38 @@ export default function LeaveManagement() {
 
       const formattedLeaves: LeaveRequest[] = approvals
         .filter((req: any) => (req.leave_type || "").toLowerCase() !== "wfh")
-        .map((req: any) => ({
-          id: String(req.leave_id),
-          employeeId: String(req.user_id),
-          employeeName: req.name || req.employee_id,
-          department: req.department || req.department_name || "",
-          role: req.role || "employee",
-          type: (
+        .map((req: any) => {
+          const startDate = new Date(req.start_date);
+          const endDate = new Date(req.end_date);
+          const leaveType = (
             req.leave_type || "annual"
-          ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
-          reason: req.reason,
-          status: String(
-            req.status || "pending",
-          ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
-          isWFH: false,
-        }));
+          ).toLowerCase() as LeaveRequest["type"];
+          const durationInfo = resolveLeaveDuration({
+            leaveType,
+            startDate,
+            endDate,
+            durationDays: req.duration_days,
+            leaveSession: req.leave_session,
+          });
+          return {
+            id: String(req.leave_id),
+            employeeId: String(req.user_id),
+            employeeName: req.name || req.employee_id,
+            department: req.department || req.department_name || "",
+            role: req.role || "employee",
+            type: leaveType,
+            startDate,
+            endDate,
+            reason: req.reason,
+            status: String(
+              req.status || "pending",
+            ).toLowerCase() as LeaveRequest["status"],
+            requestDate: startDate,
+            duration_days: durationInfo.durationDays,
+            leave_session: durationInfo.leaveSession,
+            isWFH: false,
+          };
+        });
 
       setApprovalRequests(formattedLeaves);
     } catch (error) {
@@ -301,24 +317,38 @@ export default function LeaveManagement() {
 
       const formattedLeaves: LeaveRequest[] = history
         .filter((req: any) => (req.leave_type || "").toLowerCase() !== "wfh")
-        .map((req: any) => ({
-          id: String(req.leave_id),
-          employeeId: String(req.user_id),
-          employeeName: req.name || req.employee_id,
-          department: req.department || req.department_name || "",
-          role: req.role || "employee",
-          type: (
+        .map((req: any) => {
+          const startDate = new Date(req.start_date);
+          const endDate = new Date(req.end_date);
+          const leaveType = (
             req.leave_type || "annual"
-          ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
-          reason: req.reason,
-          status: String(
-            req.status || "approved",
-          ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
-          isWFH: false,
-        }));
+          ).toLowerCase() as LeaveRequest["type"];
+          const durationInfo = resolveLeaveDuration({
+            leaveType,
+            startDate,
+            endDate,
+            durationDays: req.duration_days,
+            leaveSession: req.leave_session,
+          });
+          return {
+            id: String(req.leave_id),
+            employeeId: String(req.user_id),
+            employeeName: req.name || req.employee_id,
+            department: req.department || req.department_name || "",
+            role: req.role || "employee",
+            type: leaveType,
+            startDate,
+            endDate,
+            reason: req.reason,
+            status: String(
+              req.status || "approved",
+            ).toLowerCase() as LeaveRequest["status"],
+            requestDate: startDate,
+            duration_days: durationInfo.durationDays,
+            leave_session: durationInfo.leaveSession,
+            isWFH: false,
+          };
+        });
 
       // Merge with existing history
       setApprovalHistory((prev) => {
@@ -1096,19 +1126,28 @@ export default function LeaveManagement() {
           const status = String(
             req.status || "pending",
           ).toLowerCase() as LeaveRequest["status"];
+          const startDate = new Date(req.start_date);
+          const endDate = new Date(req.end_date);
+          const durationInfo = resolveLeaveDuration({
+            leaveType,
+            startDate,
+            endDate,
+            durationDays: req.duration_days,
+            leaveSession: req.leave_session,
+          });
           return {
             id: String(req.leave_id),
             employeeId: String(req.user_id),
             employeeName: user?.name || String(req.user_id),
             department: user?.department || "",
             type: leaveType,
-            startDate: new Date(req.start_date),
-            endDate: new Date(req.end_date),
+            startDate,
+            endDate,
             reason: req.reason,
             status,
-            requestDate: new Date(req.start_date),
-            duration_days: 1,
-            leave_session: req.leave_session,
+            requestDate: startDate,
+            duration_days: durationInfo.durationDays,
+            leave_session: durationInfo.leaveSession,
           };
         });
 
@@ -1300,6 +1339,13 @@ export default function LeaveManagement() {
     const trimmedReason = formData.reason.trim();
     const nextLeaveTypeError = !formData.type?.trim() ? "Leave Type is required" : "";
 
+    const durationResolution = resolveLeaveDuration({
+      leaveType: formData.type,
+      unpaidSubType: formData.unpaidSubType,
+      startDate: formData.startDate,
+      endDate: formData.endDate,
+    });
+
     let nextDurationError = "";
     if (!formData.startDate || !formData.endDate || isNaN(formData.startDate.getTime()) || isNaN(formData.endDate.getTime())) {
       nextDurationError = "Duration is required";
@@ -1310,6 +1356,8 @@ export default function LeaveManagement() {
       normalizedEnd.setHours(0, 0, 0, 0);
       if (normalizedEnd < normalizedStart) {
         nextDurationError = "End date cannot be earlier than start date";
+      } else if (durationResolution.validationError) {
+        nextDurationError = durationResolution.validationError;
       }
     }
 
@@ -1385,20 +1433,7 @@ export default function LeaveManagement() {
           : formData.reason;
 
       // Map unpaidSubType to session and duration as per API spec
-      let leaveSession: string | null = null;
-      let durationDays = calculateLeaveDays(formData.startDate, formData.endDate);
-
-      if (formData.type === "unpaid") {
-        if (formData.unpaidSubType === "half_day_before_lunch") {
-          leaveSession = "before_lunch";
-          durationDays = 0.5;
-        } else if (formData.unpaidSubType === "half_day_after_lunch") {
-          leaveSession = "after_lunch";
-          durationDays = 0.5;
-        } else {
-          durationDays = 1;
-        }
-      }
+      const { durationDays, leaveSession } = durationResolution;
 
       // Note: company_slug is auto-injected into the URL path by the api.ts request() method.
       // X-Branch-Id and X-Company-Id are sent as headers automatically.
@@ -1409,7 +1444,7 @@ export default function LeaveManagement() {
         end_date: format(formData.endDate, "yyyy-MM-dd"),
         reason: reasonWithSubType,
         leave_type: formData.type,
-        duration_days: 1,
+        duration_days: durationDays,
         leave_session: leaveSession,
       };
 
@@ -1665,6 +1700,14 @@ export default function LeaveManagement() {
       }
     }
 
+    const editDurationResolution = resolveLeaveDuration({
+      leaveType: editingLeave.type,
+      startDate: editFormData.startDate,
+      endDate: editFormData.endDate,
+      durationDays: editingLeave.duration_days,
+      leaveSession: editingLeave.leave_session,
+    });
+
     const trimmedEditReason = editFormData.reason.trim();
     let nextEditDurationError = "";
     if (!editFormData.startDate || !editFormData.endDate) {
@@ -1676,6 +1719,8 @@ export default function LeaveManagement() {
       e.setHours(0, 0, 0, 0);
       if (e < s) {
         nextEditDurationError = "End date cannot be earlier than start date";
+      } else if (editDurationResolution.validationError) {
+        nextEditDurationError = editDurationResolution.validationError;
       }
     }
 
@@ -1717,18 +1762,13 @@ export default function LeaveManagement() {
 
     setIsUpdatingLeave(true);
     try {
-      let durationDays = calculateLeaveDays(editFormData.startDate, editFormData.endDate);
-      if (editingLeave.type === "unpaid" && editingLeave.leave_session) {
-        durationDays = 0.5;
-      }
-
       await apiService.updateLeaveRequest(editingLeave.id, {
         start_date: format(editFormData.startDate, "yyyy-MM-dd"),
         end_date: format(editFormData.endDate, "yyyy-MM-dd"),
         reason: editFormData.reason,
         leave_type: editingLeave.type,
-        duration_days: 1,
-        leave_session: editingLeave.leave_session,
+        duration_days: editDurationResolution.durationDays,
+        leave_session: editDurationResolution.leaveSession,
       });
       await loadLeaveRequests(leaveHistoryPeriod);
       await loadLeaveBalance();
@@ -2230,7 +2270,14 @@ export default function LeaveManagement() {
         String(req.employeeId) === String(user?.id)
       )
       .reduce((acc, req) => {
-        return acc + calculateLeaveDays(new Date(req.startDate), new Date(req.endDate));
+        const { durationDays } = resolveLeaveDuration({
+          leaveType: req.type,
+          startDate: new Date(req.startDate),
+          endDate: new Date(req.endDate),
+          durationDays: req.duration_days,
+          leaveSession: req.leave_session,
+        });
+        return acc + durationDays;
       }, 0);
   }, [leaveRequests, user?.id]);
 
@@ -2434,7 +2481,16 @@ export default function LeaveManagement() {
                         setLeaveTypeError("");
                         if (value.startsWith("unpaid:")) {
                           const subType = value.split(":")[1] as "full_day" | "half_day_before_lunch" | "half_day_after_lunch";
-                          setFormData({ ...formData, type: "unpaid", unpaidSubType: subType });
+                          const isHalfDaySubType = subType !== "full_day";
+                          setFormData({
+                            ...formData,
+                            type: "unpaid",
+                            unpaidSubType: subType,
+                            ...(isHalfDaySubType ? { endDate: formData.startDate } : {}),
+                          });
+                          if (isHalfDaySubType) {
+                            setDurationError("");
+                          }
                           if (formData.reason.trim()) {
                             setReasonError("");
                           }
@@ -2508,7 +2564,14 @@ export default function LeaveManagement() {
                           date={formData.startDate}
                           onDateChange={(date) => {
                             if (date) {
-                              setFormData({ ...formData, startDate: date });
+                              const isUnpaidHalfDay =
+                                formData.type === "unpaid" &&
+                                formData.unpaidSubType !== "full_day";
+                              setFormData({
+                                ...formData,
+                                startDate: date,
+                                ...(isUnpaidHalfDay ? { endDate: date } : {}),
+                              });
                               setDurationError("");
                             }
                           }}
@@ -2542,15 +2605,13 @@ export default function LeaveManagement() {
 
                 {/* Dynamic validation feedback */}
                 {(() => {
-                  const normalizedStart = new Date(formData.startDate);
-                  normalizedStart.setHours(0, 0, 0, 0);
-                  const normalizedEnd = new Date(formData.endDate);
-                  normalizedEnd.setHours(0, 0, 0, 0);
-                  const leaveDays =
-                    Math.round(
-                      (normalizedEnd.getTime() - normalizedStart.getTime()) /
-                        (1000 * 60 * 60 * 24),
-                    ) + 1;
+                  const durationResolution = resolveLeaveDuration({
+                    leaveType: formData.type,
+                    unpaidSubType: formData.unpaidSubType,
+                    startDate: formData.startDate,
+                    endDate: formData.endDate,
+                  });
+                  const leaveDays = durationResolution.durationDays;
 
                   const timingCheck = getLeaveTimingNotice(
                     formData.type,
@@ -2563,17 +2624,24 @@ export default function LeaveManagement() {
                     message: string;
                   }[] = [];
 
+                  if (durationResolution.validationError) {
+                    validationMessages.push({
+                      type: "error",
+                      message: durationResolution.validationError,
+                    });
+                  }
+
                   if (!timingCheck.valid && timingCheck.error) {
                     validationMessages.push({
                       type: "error",
                       message: timingCheck.error,
                     });
-                  } else if (leaveDays > 0) {
+                  } else if (!durationResolution.validationError && leaveDays > 0) {
                     validationMessages.push({
                       type: "success",
                       message:
                         timingCheck.noticeText ||
-                        `Valid ${formData.type} leave request for ${leaveDays} day${leaveDays === 1 ? "" : "s"}.`,
+                        `Valid ${formData.type} leave request for ${formatLeaveDaysLabel(leaveDays)}.`,
                     });
                   }
 
@@ -2804,12 +2872,13 @@ export default function LeaveManagement() {
                         myLeaveCurrentPage * myLeaveItemsPerPage,
                       )
                       .map((request) => {
-                        const daysCount =
-                          Math.ceil(
-                            (request.endDate.getTime() -
-                              request.startDate.getTime()) /
-                            (1000 * 60 * 60 * 24),
-                          ) + 1;
+                        const daysCount = resolveLeaveDuration({
+                          leaveType: request.type,
+                          startDate: request.startDate,
+                          endDate: request.endDate,
+                          durationDays: request.duration_days,
+                          leaveSession: request.leave_session,
+                        }).durationDays;
                         const statusConfig = {
                           pending: {
                             bg: "bg-amber-50 dark:bg-amber-950",
@@ -2866,8 +2935,7 @@ export default function LeaveManagement() {
                                   </Badge>
                                   <span className="text-xs text-muted-foreground flex items-center gap-1">
                                     <Timer className="h-3 w-3" />
-                                    {daysCount}{" "}
-                                    {daysCount === 1 ? "day" : "days"}
+                                    {formatLeaveDaysLabel(daysCount)}
                                   </span>
                                 </div>
                                 <p className="text-[12px] font-bold text-black dark:text-white flex items-start gap-2" style={{}}>
@@ -3655,12 +3723,15 @@ export default function LeaveManagement() {
                                   <div className="flex items-center gap-1">
                                     <Clock className="h-3 w-3" />
                                     <span>
-                                      {Math.ceil(
-                                        (request.endDate.getTime() -
-                                          request.startDate.getTime()) /
-                                        (1000 * 60 * 60 * 24),
-                                      ) + 1}{" "}
-                                      days
+                                      {formatLeaveDaysLabel(
+                                        resolveLeaveDuration({
+                                          leaveType: request.type,
+                                          startDate: request.startDate,
+                                          endDate: request.endDate,
+                                          durationDays: request.duration_days,
+                                          leaveSession: request.leave_session,
+                                        }).durationDays,
+                                      )}
                                     </span>
                                   </div>
                                 </div>
@@ -4082,7 +4153,14 @@ export default function LeaveManagement() {
                   date={editFormData.startDate}
                   onDateChange={(date) => {
                     if (date) {
-                      setEditFormData((prev) => ({ ...prev, startDate: date }));
+                      const isEditingHalfDay =
+                        editingLeave?.type === "unpaid" &&
+                        Boolean(editingLeave?.leave_session);
+                      setEditFormData((prev) => ({
+                        ...prev,
+                        startDate: date,
+                        ...(isEditingHalfDay ? { endDate: date } : {}),
+                      }));
                       setEditDurationError("");
                     }
                   }}

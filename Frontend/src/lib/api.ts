@@ -26,6 +26,29 @@ export type {
   TaskReportFilterInput,
 } from "@/utils/taskReportExport";
 
+export interface EmployeeEmailRecipient {
+  user_id: number;
+  employee_id?: string;
+  name: string;
+  email: string;
+  department?: string;
+  designation?: string;
+  role?: string;
+  is_verified?: boolean;
+}
+
+export interface EmployeeEmailRequest {
+  recipient_ids: number[];
+  subject: string;
+  message: string;
+}
+
+export interface EmployeeEmailResponse {
+  success: boolean;
+  message: string;
+  email_sent_to?: string | null;
+}
+
 export type ExpenseDocumentFileMode = "view" | "download";
 
 export interface ExpenseDocumentFileResult {
@@ -4297,6 +4320,31 @@ class ApiService {
   async getCallHistory(): Promise<unknown> {
     this.requireCompanySlug();
     return this.request("/calls/history");
+  }
+
+  // Employee Internal Email APIs
+  async getEmailRecipients(projectId?: number): Promise<unknown> {
+    this.requireCompanySlug();
+    const query =
+      projectId !== undefined && Number.isInteger(projectId) && projectId > 0
+        ? `?project_id=${projectId}`
+        : "";
+    return this.request(`/employees/email/recipients${query}`);
+  }
+
+  async sendEmployeeEmail(
+    payload: EmployeeEmailRequest,
+    projectId?: number,
+  ): Promise<EmployeeEmailResponse> {
+    this.requireCompanySlug();
+    const query =
+      projectId !== undefined && Number.isInteger(projectId) && projectId > 0
+        ? `?project_id=${projectId}`
+        : "";
+    return (await this.request(`/employees/send-email${query}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })) as EmployeeEmailResponse;
   }
 }
 

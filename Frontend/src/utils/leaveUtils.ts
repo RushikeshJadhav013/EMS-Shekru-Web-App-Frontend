@@ -121,11 +121,151 @@ export const getLeaveTimingNotice = (
   };
 };
 
+export type UnpaidLeaveSubType =
+  | "full_day"
+  | "half_day_before_lunch"
+  | "half_day_after_lunch";
+
+export type LeaveSessionType = "before_lunch" | "after_lunch";
+
+const normalizeCalendarDate = (date: Date): Date =>
+  new Date(date.getFullYear(), date.getMonth(), date.getDate());
+
+export const isSameCalendarDate = (startDate: Date, endDate: Date): boolean => {
+  const start = normalizeCalendarDate(startDate);
+  const end = normalizeCalendarDate(endDate);
+  return start.getTime() === end.getTime();
+};
+
+export const normalizeLeaveSession = (
+  leaveType?: string | null,
+  leaveSession?: string | null,
+  unpaidSubType?: UnpaidLeaveSubType,
+): LeaveSessionType | null => {
+  const normalizedType = String(leaveType || "").trim().toLowerCase();
+  if (normalizedType !== "unpaid") {
+    return null;
+  }
+
+  if (unpaidSubType === "half_day_before_lunch") return "before_lunch";
+  if (unpaidSubType === "half_day_after_lunch") return "after_lunch";
+  if (unpaidSubType === "full_day") return null;
+
+  const normalizedSession = String(leaveSession || "").trim().toLowerCase();
+  if (normalizedSession === "before_lunch") return "before_lunch";
+  if (normalizedSession === "after_lunch") return "after_lunch";
+  return null;
+};
+
 /**
  * Calculate the number of leave days between two dates (inclusive)
  */
 export const calculateLeaveDays = (startDate: Date, endDate: Date): number => {
-  return 1;
+  const start = normalizeCalendarDate(startDate);
+  const end = normalizeCalendarDate(endDate);
+  const diffDays =
+    Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  return Math.max(1, diffDays);
+};
+
+export interface LeaveDurationResolution {
+  durationDays: number;
+  leaveSession: LeaveSessionType | null;
+  isHalfDay: boolean;
+  isSingleDay: boolean;
+  validationError: string | null;
+}
+
+/**
+ * Resolve canonical duration_days and leave_session for Leave requests/updates/displays.
+ * Single source of truth across creation, editing, listing, and approvals.
+ */
+export const resolveLeaveDuration = ({
+  leaveType,
+  unpaidSubType,
+  startDate,
+  endDate,
+  leaveSession,
+  durationDays,
+}: {
+  leaveType?: string | null;
+  unpaidSubType?: UnpaidLeaveSubType;
+  startDate: Date;
+  endDate: Date;
+  leaveSession?: string | null;
+  durationDays?: number | null;
+}): LeaveDurationResolution => {
+  const normalizedType = String(leaveType || "").trim().toLowerCase();
+  const resolvedSession = normalizeLeaveSession(
+    normalizedType,
+    leaveSession,
+    unpaidSubType,
+  );
+  const isSingleDay = isSameCalendarDate(startDate, endDate);
+  const calendarDays = calculateLeaveDays(startDate, endDate);
+
+  // Explicit or session-indicated unpaid half-day leave
+  const explicitHalfDay =
+    normalizedType === "unpaid" &&
+    unpaidSubType !== "full_day" &&
+    (resolvedSession !== null || Number(durationDays) === 0.5);
+
+  if (explicitHalfDay) {
+    if (resolvedSession === null) {
+      return {
+        durationDays: 0.5,
+        leaveSession: null,
+        isHalfDay: true,
+        isSingleDay,
+        validationError:
+          "Half-day unpaid leave requires choosing Before Lunch or After Lunch.",
+      };
+    }
+
+    return {
+      durationDays: 0.5,
+      leaveSession: resolvedSession,
+      isHalfDay: true,
+      isSingleDay,
+      validationError: isSingleDay
+        ? null
+        : "Half-day unpaid leave must have the same start and end date.",
+    };
+  }
+
+  // Non-unpaid or full-day unpaid leave
+  const resolvedDays =
+    unpaidSubType === undefined &&
+    durationDays !== undefined &&
+    durationDays !== null &&
+    Number(durationDays) > 0 &&
+    !Number.isNaN(Number(durationDays))
+      ? Number(durationDays)
+      : calendarDays;
+
+  return {
+    durationDays: resolvedDays,
+    leaveSession: null,
+    isHalfDay: false,
+    isSingleDay,
+    validationError: null,
+  };
+};
+
+export const formatLeaveDaysLabel = (days: number): string => {
+  const formatted = Number.isInteger(days)
+    ? String(days)
+    : Number(days.toFixed(1)).toString();
+  return `${formatted} ${days === 1 ? "day" : "days"}`;
+};
+
+export const formatLeaveSessionLabel = (
+  leaveSession?: string | null,
+): string | null => {
+  const normalized = String(leaveSession || "").trim().toLowerCase();
+  if (normalized === "before_lunch") return "Half Day Before Lunch";
+  if (normalized === "after_lunch") return "Half Day After Lunch";
+  return null;
 };
 
 /**

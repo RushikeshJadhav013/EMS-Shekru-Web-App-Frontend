@@ -87,6 +87,7 @@ const Login: React.FC = () => {
   const [loginMode, setLoginMode] = useState<'email' | 'otp' | 'pin' | 'set-pin' | 'reset-pin'>('email');
   const otpInputRef = React.useRef<HTMLInputElement>(null);
   const pinInputRef = React.useRef<HTMLInputElement>(null);
+  const isVerifyingOtpRef = React.useRef(false);
 
   // Auto-focus OTP input when OTP form is shown
   useEffect(() => {
@@ -399,13 +400,15 @@ const Login: React.FC = () => {
   const handleVerifyOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!email || !otp) return;
-    if (isLoading) return;
+    if (isLoading || isVerifyingOtpRef.current) return;
 
+    isVerifyingOtpRef.current = true;
     setIsLoading(true);
     setError('');
 
     if (isResettingPin) {
       setLoginMode('reset-pin');
+      isVerifyingOtpRef.current = false;
       setIsLoading(false);
       return;
     }
@@ -456,6 +459,7 @@ const Login: React.FC = () => {
         });
       }
     } finally {
+      isVerifyingOtpRef.current = false;
       setIsLoading(false);
     }
   };
@@ -607,14 +611,6 @@ const Login: React.FC = () => {
   };
 
 
-
-  // Auto-submit when OTP is filled
-  useEffect(() => {
-    if (otp.length === 6 && !isLoading && otp !== lastOtpAttempt) {
-      handleVerifyOtp();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [otp]);
 
   // Auto-submit when PIN is filled
   useEffect(() => {
