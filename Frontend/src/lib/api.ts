@@ -4701,9 +4701,19 @@ class ApiService {
     });
   }
 
-  async stopScreenShare(callId: number, signal?: AbortSignal): Promise<unknown> {
+  async stopScreenShare(
+    callId: number,
+    signal?: AbortSignal,
+    lockGeneration?: number,
+  ): Promise<unknown> {
     this.requireCompanySlug();
-    return this.request(`/calls/${callId}/screen-share/stop`, {
+    const query =
+      typeof lockGeneration === 'number' &&
+      Number.isSafeInteger(lockGeneration) &&
+      lockGeneration >= 1
+        ? `?lock_generation=${lockGeneration}`
+        : '';
+    return this.request(`/calls/${callId}/screen-share/stop${query}`, {
       method: "POST",
       timeoutMs: CALL_ACTION_TIMEOUT_MS,
       signal,

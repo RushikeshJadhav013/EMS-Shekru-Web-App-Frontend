@@ -2,6 +2,7 @@ import { io, Socket } from 'socket.io-client';
 import { resolveSafeProfilePhotoUrl } from '@/lib/api';
 import { isTokenValid } from '@/utils/jwt';
 import { logCallDiagnostic } from './callDiagnostics';
+import { inspectScreenShareLockGeneration } from './screenShareLockCoordinator';
 import type { CallSignalingEvent, CallType, SignalingCapabilities } from '@/types/calling';
 
 export interface SignalingEventMeta {
@@ -265,6 +266,7 @@ export function parseBackendCallSocketEvent(
       const presenterUserId = readPositiveInt(
         rawPayload.presenter_user_id ?? rawPayload.user_id ?? rawPayload.initiated_by,
       );
+      const genInspection = inspectScreenShareLockGeneration(rawPayload);
       return {
         event: 'call:screen_share_started',
         callId,
@@ -275,13 +277,16 @@ export function parseBackendCallSocketEvent(
             rawPayload.user_name ??
             rawPayload.name,
         ),
+        ...(genInspection.state === 'valid' ? { lockGeneration: genInspection.value } : {}),
+        ...(genInspection.state === 'invalid' ? { lockGenerationInvalid: true } : {}),
         companySlug: readNonEmptyString(rawPayload.company_slug ?? rawPayload.companySlug),
         timestamp: readNonEmptyString(rawPayload.timestamp),
         status,
       };
     }
 
-    case 'call:screen_share_stopped':
+    case 'call:screen_share_stopped': {
+      const genInspection = inspectScreenShareLockGeneration(rawPayload);
       return {
         event: 'call:screen_share_stopped',
         callId,
@@ -291,10 +296,13 @@ export function parseBackendCallSocketEvent(
         presenterUserId: readPositiveInt(
           rawPayload.presenter_user_id ?? rawPayload.presenterUserId ?? rawPayload.user_id,
         ),
+        ...(genInspection.state === 'valid' ? { lockGeneration: genInspection.value } : {}),
+        ...(genInspection.state === 'invalid' ? { lockGenerationInvalid: true } : {}),
         companySlug: readNonEmptyString(rawPayload.company_slug ?? rawPayload.companySlug),
         timestamp: readNonEmptyString(rawPayload.timestamp),
         status,
       };
+    }
 
     default:
       return null;

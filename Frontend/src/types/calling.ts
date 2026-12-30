@@ -29,6 +29,9 @@ export interface CallScreenShareResponse {
   presenter_user_id: number | null;
   is_sharing: boolean;
   message: string;
+  lock_generation?: number;
+  lock_generation_invalid?: boolean;
+  stale_ignored?: boolean;
 }
 
 export type CallHistoryOutcome =
@@ -107,6 +110,8 @@ export interface CallSession {
   remoteScreenShare?: RemoteScreenShareInfo | null;
   remoteScreenPresenterId?: string | null;
   remoteScreenPresenterName?: string | null;
+  remoteScreenLockGeneration?: number | null;
+  highestStoppedScreenLockGeneration?: number | null;
   statusMessage?: string;
   errorMessage?: string;
   isTransportConnected: boolean;
@@ -251,6 +256,8 @@ export type CallSignalingEvent =
       callId: number;
       presenterUserId?: number;
       presenterName?: string;
+      lockGeneration?: number;
+      lockGenerationInvalid?: boolean;
       companySlug?: string;
       timestamp?: string;
       status?: string;
@@ -260,6 +267,8 @@ export type CallSignalingEvent =
       callId: number;
       stoppedBy?: number;
       presenterUserId?: number;
+      lockGeneration?: number;
+      lockGenerationInvalid?: boolean;
       companySlug?: string;
       timestamp?: string;
       status?: string;

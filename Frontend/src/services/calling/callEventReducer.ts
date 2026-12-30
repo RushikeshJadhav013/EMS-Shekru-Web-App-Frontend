@@ -520,10 +520,13 @@ export interface ScreenShareSocketTransition {
   changed: boolean;
   shouldStopLocalPresenter: boolean;
   noticeMessage?: string;
+  ignoredReason?: string;
+  terminalGenerationRecorded?: number;
 }
 
 /**
- * Applies `call:screen_share_started` to the active call session with call_id matching
+ * Applies `call:screen_share_started` to the active call session with call_id matching,
+ * monotonic backend `lock_generation` ordering, terminal high-water mark protection,
  * and duplicate suppression so non-presenters immediately see presenter lock UI.
  */
 export function applyScreenShareStartedEvent(
@@ -536,20 +539,88 @@ export function applyScreenShareStartedEvent(
     return { activeCall, changed: false, shouldStopLocalPresenter: false };
   }
 
+  if (event.lockGenerationInvalid) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'invalid_generation',
+    };
+  }
+
+  const incomingGen = event.lockGeneration;
+  if (incomingGen === 0) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'zero_not_active_generation',
+    };
+  }
+  const currentGen =
+    typeof activeCall.remoteScreenLockGeneration === 'number'
+      ? activeCall.remoteScreenLockGeneration
+      : undefined;
+  const highestStopped =
+    typeof activeCall.highestStoppedScreenLockGeneration === 'number'
+      ? activeCall.highestStoppedScreenLockGeneration
+      : undefined;
+
+  if (incomingGen !== undefined) {
+    // Reject delayed start for any generation already marked stopped/terminal
+    if (highestStopped !== undefined && incomingGen <= highestStopped) {
+      return {
+        activeCall,
+        changed: false,
+        shouldStopLocalPresenter: false,
+        ignoredReason: 'stale_or_terminal_generation',
+      };
+    }
+    // Reject out-of-order start from an older generation
+    if (currentGen !== undefined && incomingGen < currentGen) {
+      return {
+        activeCall,
+        changed: false,
+        shouldStopLocalPresenter: false,
+        ignoredReason: 'older_generation',
+      };
+    }
+  } else if (
+    (currentGen !== undefined && currentGen > 0 && activeCall.remoteScreenPresenterId) ||
+    highestStopped !== undefined
+  ) {
+    // Never let an unversioned legacy start event overwrite or resurrect a versioned lock
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'unversioned_start_ignored',
+    };
+  }
+
   const presenterId =
     event.presenterUserId !== undefined ? String(event.presenterUserId) : undefined;
   const isLocalEvent = presenterId !== undefined && presenterId === String(currentUserId);
 
   if (isLocalEvent) {
+    const nextGen =
+      incomingGen !== undefined ? incomingGen : activeCall.remoteScreenLockGeneration ?? null;
+    const genChanged =
+      incomingGen !== undefined && activeCall.remoteScreenLockGeneration !== incomingGen;
+    const hadRemote =
+      Boolean(activeCall.remoteScreenPresenterId) ||
+      Boolean(activeCall.remoteScreenPresenterName);
+    if (!hadRemote && !genChanged) {
+      return { activeCall, changed: false, shouldStopLocalPresenter: false };
+    }
     return {
       activeCall: {
         ...activeCall,
         remoteScreenPresenterId: null,
         remoteScreenPresenterName: null,
+        remoteScreenLockGeneration: nextGen,
       },
-      changed:
-        Boolean(activeCall.remoteScreenPresenterId) ||
-        Boolean(activeCall.remoteScreenPresenterName),
+      changed: hadRemote || genChanged,
       shouldStopLocalPresenter: false,
     };
   }
@@ -560,12 +631,34 @@ export function applyScreenShareStartedEvent(
     activeCall.participants.find((p) => presenterId && p.userId === presenterId)?.name ||
     'Another participant';
 
+  const sameGeneration = incomingGen === undefined || currentGen === incomingGen;
   if (
+    sameGeneration &&
     presenterId &&
     activeCall.remoteScreenPresenterId === presenterId &&
     activeCall.remoteScreenPresenterName === nextName
   ) {
     return { activeCall, changed: false, shouldStopLocalPresenter: false };
+  }
+
+  const presenterChanged =
+    Boolean(activeCall.remoteScreenPresenterId) &&
+    Boolean(presenterId) &&
+    activeCall.remoteScreenPresenterId !== presenterId;
+
+  // Reject conflicting presenter claim at the exact same backend generation
+  if (
+    incomingGen !== undefined &&
+    currentGen !== undefined &&
+    incomingGen === currentGen &&
+    presenterChanged
+  ) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'conflicting_same_generation',
+    };
   }
 
   const updatedParticipants = presenterId
@@ -580,6 +673,9 @@ export function applyScreenShareStartedEvent(
       participants: updatedParticipants,
       remoteScreenPresenterId: presenterId ?? activeCall.remoteScreenPresenterId ?? 'remote',
       remoteScreenPresenterName: nextName,
+      remoteScreenShare: presenterChanged ? null : activeCall.remoteScreenShare,
+      remoteScreenLockGeneration:
+        incomingGen !== undefined ? incomingGen : activeCall.remoteScreenLockGeneration ?? null,
     },
     changed: true,
     shouldStopLocalPresenter: false,
@@ -589,6 +685,8 @@ export function applyScreenShareStartedEvent(
 /**
  * Applies `call:screen_share_stopped` to clear remote presenter lock or instruct a
  * currently-presenting local user to unpublish cleanly when stopped remotely by host/creator.
+ * Enforces monotonic backend `lock_generation` and records terminal high-water marks so
+ * delayed start/stop events from superseded generations cannot corrupt active state.
  */
 export function applyScreenShareStoppedEvent(
   activeCall: CallSession | null,
@@ -605,17 +703,105 @@ export function applyScreenShareStoppedEvent(
     event.presenterUserId !== undefined ? String(event.presenterUserId) : undefined;
   const stoppedById = event.stoppedBy !== undefined ? String(event.stoppedBy) : undefined;
 
-  const isLocalStopTriggeredRemotely =
-    isLocallyPresenting &&
-    (eventPresenterId === undefined || eventPresenterId === curUid) &&
-    stoppedById !== undefined &&
-    stoppedById !== curUid;
+  if (event.lockGenerationInvalid) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'invalid_generation',
+    };
+  }
+
+  const incomingGen = event.lockGeneration;
+  if (incomingGen === 0) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'zero_not_active_generation',
+    };
+  }
+  const currentGen =
+    typeof activeCall.remoteScreenLockGeneration === 'number'
+      ? activeCall.remoteScreenLockGeneration
+      : undefined;
+  const highestStopped =
+    typeof activeCall.highestStoppedScreenLockGeneration === 'number'
+      ? activeCall.highestStoppedScreenLockGeneration
+      : undefined;
 
   const hasRemoteLock = Boolean(
     activeCall.remoteScreenPresenterId ||
       activeCall.remoteScreenPresenterName ||
       activeCall.remoteScreenShare,
   );
+
+  // Versioned stop handling (Phase 8G.2B)
+  if (incomingGen !== undefined) {
+    if (highestStopped !== undefined && incomingGen <= highestStopped) {
+      return {
+        activeCall,
+        changed: false,
+        shouldStopLocalPresenter: false,
+        ignoredReason: 'already_stopped_generation',
+      };
+    }
+    if (currentGen !== undefined && incomingGen < currentGen) {
+      return {
+        activeCall,
+        changed: false,
+        shouldStopLocalPresenter: false,
+        ignoredReason: 'older_generation',
+      };
+    }
+
+    const nextHighestStopped =
+      highestStopped !== undefined ? Math.max(highestStopped, incomingGen) : incomingGen;
+
+    const isLocalStopTriggeredRemotely =
+      isLocallyPresenting &&
+      (eventPresenterId === undefined || eventPresenterId === curUid) &&
+      stoppedById !== undefined &&
+      stoppedById !== curUid;
+
+    const updatedParticipants = activeCall.participants.map((p) =>
+      p.isLocal ? p : { ...p, isScreenSharing: false },
+    );
+
+    return {
+      activeCall: {
+        ...activeCall,
+        participants: updatedParticipants,
+        remoteScreenPresenterId: null,
+        remoteScreenPresenterName: null,
+        remoteScreenShare: null,
+        remoteScreenLockGeneration: incomingGen,
+        highestStoppedScreenLockGeneration: nextHighestStopped,
+      },
+      changed: true,
+      shouldStopLocalPresenter: isLocalStopTriggeredRemotely,
+      noticeMessage: isLocalStopTriggeredRemotely
+        ? 'Screen sharing was stopped by the call host.'
+        : undefined,
+      terminalGenerationRecorded: nextHighestStopped,
+    };
+  }
+
+  // Legacy unversioned stop handling (backward compatibility with Phase 7D)
+  if (currentGen !== undefined && currentGen > 0 && hasRemoteLock) {
+    return {
+      activeCall,
+      changed: false,
+      shouldStopLocalPresenter: false,
+      ignoredReason: 'unversioned_stop_ignored',
+    };
+  }
+
+  const isLocalStopTriggeredRemotely =
+    isLocallyPresenting &&
+    (eventPresenterId === undefined || eventPresenterId === curUid) &&
+    stoppedById !== undefined &&
+    stoppedById !== curUid;
 
   const activeRemotePresenterId = activeCall.remoteScreenPresenterId
     ? String(activeCall.remoteScreenPresenterId)

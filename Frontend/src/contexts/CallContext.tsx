@@ -88,7 +88,10 @@ import {
   isScreenShareApiSupported,
   stopMediaStreamTracks,
 } from '@/services/calling/screenShareService';
-import { ScreenShareLockCoordinator } from '@/services/calling/screenShareLockCoordinator';
+import {
+  ScreenShareLockCoordinator,
+  parseActiveScreenShareLockGeneration,
+} from '@/services/calling/screenShareLockCoordinator';
 import {
   isAbortedRequestError,
   isTerminatedCallError,
@@ -1502,7 +1505,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           unpublishLocalScreen: async () => {
             await livekitService.setScreenShareEnabled(false);
           },
-          releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+          releaseBackendLock: (cid, backendLockGeneration) =>
+            callApiService.stopScreenShare(cid, undefined, backendLockGeneration),
         });
       }
     };
@@ -3332,12 +3336,38 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
 
+        if (payload.lockGeneration !== undefined) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_GENERATION_RECEIVED',
+            detail: { event: 'started', lockGeneration: payload.lockGeneration },
+          });
+        }
         const transition = applyScreenShareStartedEvent(
           current,
           payload,
           currentUserId,
           resolvedName,
         );
+        if (transition.ignoredReason) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_STALE_START_IGNORED',
+            detail: {
+              lockGeneration: payload.lockGeneration ?? null,
+              reason: transition.ignoredReason,
+            },
+          });
+        } else if (transition.changed && payload.lockGeneration !== undefined) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_GENERATION_ACCEPTED',
+            detail: { event: 'started', lockGeneration: payload.lockGeneration },
+          });
+        }
         logCallDiagnostic({
           callId: payload.callId,
           side: 'system',
@@ -3345,6 +3375,7 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           detail: {
             changed: transition.changed,
             isLocal: presenterIdStr === currentUserId,
+            lockGeneration: payload.lockGeneration ?? null,
           },
         });
         if (transition.changed && transition.activeCall) {
@@ -3371,6 +3402,14 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           screenShareCoordinatorRef.current?.isLocallyOwningLock(payload.callId) ||
             livekitService.getSnapshot().isScreenSharing,
         );
+        if (payload.lockGeneration !== undefined) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_GENERATION_RECEIVED',
+            detail: { event: 'stopped', lockGeneration: payload.lockGeneration },
+          });
+        }
         const transition = applyScreenShareStoppedEvent(
           current,
           payload,
@@ -3384,16 +3423,36 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           Boolean(current.remoteScreenPresenterId) &&
           current.remoteScreenPresenterId !== 'remote' &&
           eventPresenterStr !== current.remoteScreenPresenterId;
+        if (transition.ignoredReason) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_STALE_STOP_IGNORED',
+            detail: {
+              lockGeneration: payload.lockGeneration ?? null,
+              reason: transition.ignoredReason,
+            },
+          });
+        } else if (transition.terminalGenerationRecorded !== undefined) {
+          logCallDiagnostic({
+            callId: payload.callId,
+            side: 'system',
+            event: 'SCREEN_SHARE_TERMINAL_GENERATION_RECORDED',
+            detail: { lockGeneration: transition.terminalGenerationRecorded },
+          });
+        }
         logCallDiagnostic({
           callId: payload.callId,
           side: 'system',
-          event: stalePresenterMismatch
-            ? 'SCREEN_SHARE_STALE_EVENT_IGNORED'
-            : 'SCREEN_SHARE_SOCKET_STOPPED',
+          event:
+            stalePresenterMismatch || transition.ignoredReason
+              ? 'SCREEN_SHARE_STALE_EVENT_IGNORED'
+              : 'SCREEN_SHARE_SOCKET_STOPPED',
           detail: {
             changed: transition.changed,
             shouldStopLocalPresenter: transition.shouldStopLocalPresenter,
             stalePresenterMismatch,
+            lockGeneration: payload.lockGeneration ?? null,
           },
         });
 
@@ -5712,11 +5771,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unpublishLocalScreen: async () => {
           await livekitService.setScreenShareEnabled(false);
         },
-        releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+        releaseBackendLock: (cid, backendLockGeneration) =>
+          callApiService.stopScreenShare(cid, undefined, backendLockGeneration),
       });
 
       if (outcome.status === 'ignored_stale' || outcome.status === 'already_stopping') {
         return;
+      }
+
+      if (outcome.status === 'stopped' && outcome.staleIgnored) {
+        logCallDiagnostic({
+          callId: callIdNum,
+          side: 'system',
+          event: 'SCREEN_SHARE_STOP_API_STALE_IGNORED',
+          detail: { lockGeneration: outcome.backendLockGeneration ?? null },
+        });
       }
 
       if (activeScreenLockGenRef.current === lockGen || !coordinator.getOwnership()) {
@@ -5812,10 +5881,21 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
         !activeCallRef.current ||
         (activeCallRef.current.backendCallId ?? Number(activeCallRef.current.callId)) !==
           callIdNum,
+      isGenerationSuperseded: (backendLockGeneration) => {
+        const cur = activeCallRef.current;
+        if (!cur || (cur.backendCallId ?? Number(cur.callId)) !== callIdNum) {
+          return true;
+        }
+        return (
+          typeof cur.highestStoppedScreenLockGeneration === 'number' &&
+          backendLockGeneration <= cur.highestStoppedScreenLockGeneration
+        );
+      },
       captureScreen: captureScreenStream,
       stopTracks: stopMediaStreamTracks,
       acquireBackendLock: (cid) => callApiService.startScreenShare(cid),
-      releaseBackendLock: (cid) => callApiService.stopScreenShare(cid),
+      releaseBackendLock: (cid, backendLockGeneration) =>
+        callApiService.stopScreenShare(cid, undefined, backendLockGeneration),
       publishCaptured: (capture) => livekitService.publishCapturedScreenShare(capture),
       unpublishLocalScreen: async () => {
         await livekitService.setScreenShareEnabled(false);
@@ -5915,17 +5995,80 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return false;
     }
 
+    const capturedSessionGen = sessionInstanceRef.current;
+    const capturedPresenterId = currentCall.remoteScreenPresenterId ?? null;
+    const capturedBackendGen = parseActiveScreenShareLockGeneration(
+      currentCall.remoteScreenLockGeneration,
+    );
     try {
-      await callApiService.stopScreenShare(callIdNum);
+      const stopResp = await callApiService.stopScreenShare(
+        callIdNum,
+        undefined,
+        capturedBackendGen,
+      );
+      if (stopResp.stale_ignored) {
+        logCallDiagnostic({
+          callId: callIdNum,
+          side: 'system',
+          event: 'SCREEN_SHARE_STOP_API_STALE_IGNORED',
+          detail: { lockGeneration: capturedBackendGen ?? null },
+        });
+        return false;
+      }
       setActiveCall((prev) => {
-        if (!prev || (prev.backendCallId ?? Number(prev.callId)) !== callIdNum) {
+        if (
+          sessionInstanceRef.current !== capturedSessionGen ||
+          !prev ||
+          (prev.backendCallId ?? Number(prev.callId)) !== callIdNum
+        ) {
           return prev;
         }
+        const prevCurrentGen =
+          typeof prev.remoteScreenLockGeneration === 'number'
+            ? prev.remoteScreenLockGeneration
+            : undefined;
+        const prevHighest =
+          typeof prev.highestStoppedScreenLockGeneration === 'number'
+            ? prev.highestStoppedScreenLockGeneration
+            : undefined;
+        // Never let a delayed normal HTTP 200 clear a newer generation or a different presenter
+        if (
+          capturedBackendGen !== undefined &&
+          prevCurrentGen !== undefined &&
+          prevCurrentGen > capturedBackendGen
+        ) {
+          return prev;
+        }
+        if (
+          capturedBackendGen === undefined &&
+          capturedPresenterId &&
+          prev.remoteScreenPresenterId &&
+          prev.remoteScreenPresenterId !== capturedPresenterId
+        ) {
+          return prev;
+        }
+        // Already marked stopped by an authoritative socket event — avoid double cleanup
+        if (
+          capturedBackendGen !== undefined &&
+          prevHighest !== undefined &&
+          prevHighest >= capturedBackendGen &&
+          !prev.remoteScreenPresenterId &&
+          !prev.remoteScreenShare
+        ) {
+          return prev;
+        }
+        const nextHighest =
+          capturedBackendGen !== undefined
+            ? prevHighest !== undefined
+              ? Math.max(prevHighest, capturedBackendGen)
+              : capturedBackendGen
+            : prev.highestStoppedScreenLockGeneration ?? null;
         const next: CallSession = {
           ...prev,
           remoteScreenPresenterId: null,
           remoteScreenPresenterName: null,
           remoteScreenShare: null,
+          highestStoppedScreenLockGeneration: nextHighest,
         };
         activeCallRef.current = next;
         return next;

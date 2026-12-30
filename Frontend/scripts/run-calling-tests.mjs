@@ -125,6 +125,11 @@ const CALLING_SUITES = [
     label: 'Phase 8G.2A/8G.2A.1 Legacy call-event-* Compatibility (10 tests)',
     entry: 'src/services/chat/__tests__/chatPhase8G2A.test.ts',
   },
+  {
+    name: 'phase8g2b',
+    label: 'Phase 8G.2B/8G.2B.1 Backend Screen Share Lock Generation (23 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8G2B.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

@@ -6,6 +6,10 @@ import {
   isPlaceholderDisplayName,
 } from './participantResolution';
 import { logCallDiagnostic } from './callDiagnostics';
+import {
+  inspectScreenShareLockGeneration,
+  parseActiveScreenShareLockGeneration,
+} from './screenShareLockCoordinator';
 import type {
   CallHistoryBulkDeleteResponse,
   CallHistoryDeleteEligibility,
@@ -989,7 +993,19 @@ class CallApiService {
       throw new Error('Missing is_sharing status in screen-share response.');
     }
 
+    const rawMessage = readString(raw, ['message']);
+    const stale_ignored =
+      options.expectedIsSharing === false &&
+      Boolean(rawMessage) &&
+      /stale\s+screen\s+share\s+stop\s+ignored/i.test(rawMessage);
+
+    const genInspection = inspectScreenShareLockGeneration(raw);
+    const lock_generation =
+      genInspection.state === 'valid' ? genInspection.value : undefined;
+    const lock_generation_invalid = genInspection.state === 'invalid';
+
     if (
+      !stale_ignored &&
       options.expectedIsSharing !== undefined &&
       raw.is_sharing !== options.expectedIsSharing
     ) {
@@ -1001,7 +1017,7 @@ class CallApiService {
     }
 
     const message =
-      readString(raw, ['message']) ||
+      rawMessage ||
       (raw.is_sharing ? 'Screen share lock acquired.' : 'Screen share lock released.');
 
     return {
@@ -1009,6 +1025,9 @@ class CallApiService {
       presenter_user_id,
       is_sharing: raw.is_sharing,
       message,
+      ...(lock_generation !== undefined ? { lock_generation } : {}),
+      ...(lock_generation_invalid ? { lock_generation_invalid: true } : {}),
+      ...(stale_ignored ? { stale_ignored: true } : {}),
     };
   }
 
@@ -1030,12 +1049,25 @@ class CallApiService {
   async stopScreenShare(
     callId: number,
     signal?: AbortSignal,
+    lockGeneration?: number,
   ): Promise<CallScreenShareResponse> {
     if (!Number.isFinite(callId) || callId <= 0) {
       throw new Error('Invalid numeric call ID for stopping screen share.');
     }
-    logCallDiagnostic({ callId, side: 'system', event: 'API POST /calls/{id}/screen-share/stop' });
-    const raw = await apiService.stopScreenShare(callId, signal);
+    let validLockGen: number | undefined;
+    if (lockGeneration !== undefined) {
+      validLockGen = parseActiveScreenShareLockGeneration(lockGeneration);
+      if (validLockGen === undefined) {
+        throw new Error('Invalid active screen-share lock generation for stop request.');
+      }
+    }
+    logCallDiagnostic({
+      callId,
+      side: 'system',
+      event: 'API POST /calls/{id}/screen-share/stop',
+      detail: { lockGeneration: validLockGen ?? null },
+    });
+    const raw = await apiService.stopScreenShare(callId, signal, validLockGen);
     return this.normalizeScreenShareResponse(raw, callId, {
       requirePresenterId: false,
       expectedIsSharing: false,
