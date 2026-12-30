@@ -113,11 +113,37 @@ function getStableMediaStream(
   return nextStream;
 }
 
+/**
+ * Derives microphone muted state from a LiveKit `Track.Source.Microphone` publication.
+ *
+ * - For the **local** participant, stays conservative: `!micPub || micPub.isMuted || !micPub.track`
+ *   so we never claim the local mic is live without an active local track.
+ * - For **remote** participants, prefers the authoritative publication `micPub.isMuted` flag
+ *   when boolean so an unsubscribed or temporarily missing local `track` is NOT falsely
+ *   reported as the remote user muting their microphone.
+ */
+export function resolveMicrophoneMutedState(
+  micPub: { isMuted?: boolean; track?: unknown } | null | undefined,
+  options: { isLocal: boolean },
+): boolean {
+  if (!micPub) {
+    return true;
+  }
+  if (options.isLocal) {
+    return Boolean(micPub.isMuted || !micPub.track);
+  }
+  if (typeof micPub.isMuted === 'boolean') {
+    return micPub.isMuted;
+  }
+  return !micPub.track;
+}
+
 function buildParticipantAVState(
   participant: Participant,
   cacheKey: string,
   avStreamCache: Map<string, CachedMediaStream>,
   screenStreamCache: Map<string, CachedMediaStream>,
+  isLocal: boolean,
 ): {
   avStream: MediaStream | null;
   videoStream: MediaStream | null;
@@ -168,7 +194,7 @@ function buildParticipantAVState(
     avStream: getStableMediaStream(avStreamCache, cacheKey, [...audioTracks, ...videoTracks]),
     videoStream,
     audioStream,
-    isMuted: !micPub || micPub.isMuted || !micPub.track,
+    isMuted: resolveMicrophoneMutedState(micPub, { isLocal }),
     isCameraOn: Boolean(camPub?.track && !camPub.isMuted),
     isScreenSharing: Boolean(screenPub?.track && !screenPub.isMuted),
     screenStream: getStableMediaStream(screenStreamCache, `${cacheKey}:screen`, screenTracks),
@@ -1195,6 +1221,7 @@ class LiveKitRoomService {
       'local',
       this.avStreamCache,
       this.screenStreamCache,
+      true,
     );
     const remoteParticipants: LiveKitRemoteParticipantSnapshot[] = [];
     let remoteScreenShare: RemoteScreenShareInfo | null = null;
@@ -1205,6 +1232,7 @@ class LiveKitRoomService {
         `remote:${remote.identity}`,
         this.avStreamCache,
         this.screenStreamCache,
+        false,
       );
       const cleanRemoteName =
         remote.name && remote.name.trim() && remote.name.trim() !== remote.identity

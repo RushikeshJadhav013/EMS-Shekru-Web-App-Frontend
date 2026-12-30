@@ -115,6 +115,11 @@ const CALLING_SUITES = [
     label: 'Phase 8C.2/8C.3 Chat Call System Cards (18 tests)',
     entry: 'src/services/chat/__tests__/chatPhase8C2.test.ts',
   },
+  {
+    name: 'phase8d2',
+    label: 'Phase 8D.2 Moderation Prep & Mic State (12 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8D2.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));
