@@ -4,6 +4,7 @@ import { parseISTInstant, toISTDateTimeISO } from '@/utils/istCalendar';
 import { getSyncedNowDate } from '@/services/serverTime';
 import { formatCallDuration } from '@/hooks/calling/useCallTimer';
 import { extractNumericUserIdFromIdentity, isPlaceholderDisplayName } from '@/services/calling/participantResolution';
+import { isBackendCallEventMessageId } from '@/utils/chatMessagePermissions';
 import { isNotFoundError, isUnauthorizedError } from '@/utils/safeUserError';
 
 const CHAT_REQUEST_TIMEOUT_MS = 15_000;
@@ -467,15 +468,134 @@ export function normalizeChatUserRecord(rawUser: unknown): User | null {
   };
 }
 
+function parseStrictDurationToken(raw: string): number | undefined {
+  const parts = raw.trim().split(':');
+  if (parts.length === 2) {
+    const [mStr, sStr] = parts;
+    if (!/^\d{1,3}$/.test(mStr) || !/^\d{2}$/.test(sStr)) return undefined;
+    const mins = Number(mStr);
+    const secs = Number(sStr);
+    if (!Number.isInteger(mins) || !Number.isInteger(secs) || secs < 0 || secs >= 60) {
+      return undefined;
+    }
+    return mins * 60 + secs;
+  }
+  if (parts.length === 3) {
+    const [hStr, mStr, sStr] = parts;
+    if (!/^\d{1,3}$/.test(hStr) || !/^\d{2}$/.test(mStr) || !/^\d{2}$/.test(sStr)) {
+      return undefined;
+    }
+    const hrs = Number(hStr);
+    const mins = Number(mStr);
+    const secs = Number(sStr);
+    if (
+      !Number.isInteger(hrs) ||
+      !Number.isInteger(mins) ||
+      !Number.isInteger(secs) ||
+      mins < 0 ||
+      mins >= 60 ||
+      secs < 0 ||
+      secs >= 60
+    ) {
+      return undefined;
+    }
+    return hrs * 3600 + mins * 60 + secs;
+  }
+  return undefined;
+}
+
+/**
+ * Disabled-by-default compatibility setting for promoting legacy `call-event-<n>`
+ * messages (lacking `message_type` / `call_log`) to official `CallSystemCard` UI.
+ *
+ * Activation requirement: flip to `true` ONLY after backend confirms `call-event-*`
+ * is an exclusively reserved server-generated ID namespace that clients cannot supply.
+ * Note: edit denial (`isEditable: false`) for matching `call-event-<n>` IDs remains
+ * active regardless of this setting, matching the confirmed HTTP 403 server rule.
+ */
+export const LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED = false;
+
+/**
+ * Narrow backward-compatible adapter for confirmed backend-issued legacy
+ * `call-event-<positive-int>` messages that currently lack structured
+ * `message_type` / `call_log` fields (e.g. `"Video call ended • 02:15"`).
+ *
+ * - NEVER activates on plain text, JSON content, or normal message IDs.
+ * - NEVER converts the message ID to a number or assumes the suffix is `call_id`.
+ * - NEVER fabricates missing call type, outcome, mode, direction, or duration.
+ */
+export function normalizeLegacyCallEventMessage(
+  rawMsg: Record<string, unknown>,
+  options: { enabled?: boolean } = {},
+): ChatCallLogPayload | undefined {
+  const isEnabled = options.enabled ?? LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED;
+  if (!isEnabled) {
+    return undefined;
+  }
+  const rawId = rawMsg.id ?? rawMsg.msg_id ?? rawMsg.message_id;
+  if (!isBackendCallEventMessageId(rawId)) {
+    return undefined;
+  }
+
+  const rawContent = typeof rawMsg.content === 'string' ? rawMsg.content.trim() : '';
+  const isSafePlainSummary = rawContent.length > 0 && !rawContent.startsWith('{');
+
+  let callType: ChatCallLogPayload['callType'] = 'unknown';
+  let outcome: ChatCallLogPayload['outcome'] = 'unknown';
+  let eventKind: ChatCallLogPayload['eventKind'];
+  let durationSeconds: number | undefined;
+
+  if (isSafePlainSummary) {
+    const confirmedEndedMatch = rawContent.match(
+      /^(audio|video)\s+call\s+ended(?:\s*[•·]\s*(\d{1,3}:\d{2}(?::\d{2})?))?$/i,
+    );
+    if (confirmedEndedMatch) {
+      callType = confirmedEndedMatch[1].toLowerCase() === 'video' ? 'video' : 'audio';
+      outcome = 'ended';
+      eventKind = 'ended';
+      if (confirmedEndedMatch[2]) {
+        durationSeconds = parseStrictDurationToken(confirmedEndedMatch[2]);
+      }
+    }
+  }
+
+  const summaryText = (() => {
+    if (outcome === 'ended') {
+      const labelType = callType === 'video' ? 'Video Call' : callType === 'audio' ? 'Audio Call' : 'Call';
+      return typeof durationSeconds === 'number'
+        ? `${labelType} Ended • ${formatCallDuration(durationSeconds)}`
+        : `${labelType} Ended`;
+    }
+    return isSafePlainSummary ? rawContent : 'Call summary';
+  })();
+
+  return {
+    callType,
+    outcome,
+    eventKind,
+    durationSeconds,
+    summaryText,
+  };
+}
+
 export function normalizeChatMessageRecord(
   rawMsg: unknown,
   fallbackChatId: string,
   currentUserId?: string,
+  options?: { enableLegacyCallEventCards?: boolean },
 ): ChatMessage {
   const msg = isRecord(rawMsg) ? rawMsg : {};
   const chatId = readString(msg, ['chat_id', 'chatId']) || fallbackChatId;
 
-  const callLog = normalizeCallChatLogPayload(msg, { currentUserId });
+  const structuredCallLog = normalizeCallChatLogPayload(msg, { currentUserId });
+  const legacyCallLog = !structuredCallLog
+    ? normalizeLegacyCallEventMessage(msg, {
+        enabled: options?.enableLegacyCallEventCards,
+      })
+    : undefined;
+  const callLog = structuredCallLog ?? legacyCallLog;
+  const rawIdForEditGuard = readString(msg, ['id', 'msg_id', 'message_id']);
+  const isLegacyCallEventId = isBackendCallEventMessageId(rawIdForEditGuard);
   const rawType = (readString(msg, ['message_type', 'type']) || '').toLowerCase();
 
   const fileUrl = readString(msg, ['file_url', 'fileUrl']);
@@ -566,7 +686,8 @@ export function normalizeChatMessageRecord(
   ]);
   const rawIsEditable = readStrictEditPermission(msg);
   const isSystemMessage = callLog ? true : rawIsSystem;
-  const isEditable = callLog ? false : rawIsSystem === true ? false : rawIsEditable;
+  const isEditable =
+    callLog || isLegacyCallEventId ? false : rawIsSystem === true ? false : rawIsEditable;
 
   return {
     id:

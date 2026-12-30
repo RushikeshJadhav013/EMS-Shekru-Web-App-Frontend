@@ -18,17 +18,37 @@ export interface CanEditChatMessageResult {
   reason?: ChatEditDenyReason;
 }
 
+const BACKEND_CALL_EVENT_ID_PATTERN = /^call-event-[1-9]\d*$/;
+
 /**
- * Returns true ONLY when the message is a verified structured call log.
+ * Validates whether a message identifier matches the confirmed backend-issued
+ * persisted call-event ID format (e.g. `call-event-42`).
+ * Rejects empty, zero, malformed, whitespace, and optimistic local IDs.
+ * Never infers `call_id` from the numeric suffix.
+ */
+export function isBackendCallEventMessageId(rawId: unknown): boolean {
+  if (typeof rawId !== 'string') {
+    return false;
+  }
+  return BACKEND_CALL_EVENT_ID_PATTERN.test(rawId);
+}
+
+/**
+ * Returns true ONLY when the message is a verified structured call log or a
+ * backend-issued persisted `call-event-<positive-int>` record.
  * Never infers call-log identity from plain message text content.
  */
 export function isSystemCallMessage(
-  message: Pick<ChatMessage, 'messageType' | 'callLog'> | null | undefined,
+  message: Pick<ChatMessage, 'id' | 'messageType' | 'callLog'> | null | undefined,
 ): boolean {
   if (!message) {
     return false;
   }
-  return message.messageType === 'call_log' || Boolean(message.callLog);
+  return (
+    message.messageType === 'call_log' ||
+    Boolean(message.callLog) ||
+    isBackendCallEventMessageId(message.id)
+  );
 }
 
 /**
@@ -40,6 +60,7 @@ export function canEditChatMessage(
   message:
     | Pick<
         ChatMessage,
+        | 'id'
         | 'messageType'
         | 'callLog'
         | 'isSystemMessage'

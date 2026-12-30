@@ -120,6 +120,11 @@ const CALLING_SUITES = [
     label: 'Phase 8D.2 Moderation Prep & Mic State (12 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8D2.test.ts',
   },
+  {
+    name: 'phase8g2a',
+    label: 'Phase 8G.2A/8G.2A.1 Legacy call-event-* Compatibility (10 tests)',
+    entry: 'src/services/chat/__tests__/chatPhase8G2A.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

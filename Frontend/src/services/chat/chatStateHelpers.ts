@@ -72,12 +72,57 @@ const TERMINAL_CALL_OUTCOMES = new Set([
   'failed',
 ]);
 
+function isRichStructuredCallLog(log: ChatMessage['callLog']): boolean {
+  if (!log) return false;
+  return (
+    log.callId !== undefined ||
+    log.callMode !== undefined ||
+    log.initiatedBy !== undefined ||
+    log.participantStatus !== undefined ||
+    log.startedAt !== undefined ||
+    log.connectedAt !== undefined ||
+    log.endedAt !== undefined
+  );
+}
+
 function mergeCallLogMetadata(
   prev: ChatMessage['callLog'],
   incoming: ChatMessage['callLog'],
 ): ChatMessage['callLog'] {
   if (!prev) return incoming;
   if (!incoming) return prev;
+  const prevIsRich = isRichStructuredCallLog(prev);
+  const incomingIsRich = isRichStructuredCallLog(incoming);
+  // A weaker legacy call-event-* record must NEVER overwrite authoritative
+  // rich structured fields in either arrival order (REST->Socket or Socket->REST).
+  if (prevIsRich && !incomingIsRich) {
+    return {
+      ...incoming,
+      ...prev,
+      callId: prev.callId ?? incoming.callId,
+      callType: prev.callType !== 'unknown' ? prev.callType : incoming.callType,
+      callMode: prev.callMode ?? incoming.callMode,
+      outcome: prev.outcome !== 'unknown' ? prev.outcome : incoming.outcome,
+      eventKind: prev.eventKind ?? incoming.eventKind,
+      durationSeconds:
+        prev.durationSeconds !== undefined ? prev.durationSeconds : incoming.durationSeconds,
+      summaryText: prev.summaryText || incoming.summaryText,
+    };
+  }
+  if (!prevIsRich && incomingIsRich) {
+    return {
+      ...prev,
+      ...incoming,
+      callId: incoming.callId ?? prev.callId,
+      callType: incoming.callType !== 'unknown' ? incoming.callType : prev.callType,
+      callMode: incoming.callMode ?? prev.callMode,
+      outcome: incoming.outcome !== 'unknown' ? incoming.outcome : prev.outcome,
+      eventKind: incoming.eventKind ?? prev.eventKind,
+      durationSeconds:
+        incoming.durationSeconds !== undefined ? incoming.durationSeconds : prev.durationSeconds,
+      summaryText: incoming.summaryText || prev.summaryText,
+    };
+  }
   const prevIsTerminal = TERMINAL_CALL_OUTCOMES.has(prev.outcome);
   const incomingIsNonTerminal = incoming.outcome === 'ongoing' || incoming.outcome === 'unknown';
   const keepPrevOutcome = prevIsTerminal && incomingIsNonTerminal;
