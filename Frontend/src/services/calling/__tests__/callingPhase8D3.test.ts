@@ -492,7 +492,7 @@ async function main() {
     assert.equal(wrongScope.reason, 'wrong_scope');
 
     // Cache was not poisoned by invalid/wrong-scope events
-    assert.deepEqual(coordinator.getCacheSizes(), { pending: 0, seenEvents: 0, orderEntries: 0 });
+    assert.deepEqual(coordinator.getCacheSizes(), { pending: 0, pendingBulk: 0, seenEvents: 0, orderEntries: 0 });
   });
 
   // 10. Sequence ordering wins over clock skew; equal sequence rejected
