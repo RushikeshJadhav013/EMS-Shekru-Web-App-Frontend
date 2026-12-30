@@ -97,6 +97,7 @@ import {
 } from '@/services/calling/screenShareLockCoordinator';
 import {
   isAbortedRequestError,
+  isStartActiveCallConflictError,
   isTerminatedCallError,
   mapCallErrorMessage,
   classifyCallHistoryDeleteError,
@@ -4404,6 +4405,43 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
 
+        if (startedCallId === undefined && isStartActiveCallConflictError(err)) {
+          logCallDiagnostic({
+            callId: pendingCallId,
+            side: 'caller',
+            event: 'START_ACTIVE_CALL_CONFLICT',
+            detail: { reason: sanitizeErrorForDiagnostic(err) },
+          });
+          logCallDiagnostic({
+            callId: pendingCallId,
+            side: 'caller',
+            event: 'START_CONFLICT_CLEANUP',
+          });
+          // Non-destructive cleanup: evaluate matching provisional session synchronously from
+          // authoritative refs BEFORE calling a strictly pure React functional state updater.
+          // Never disconnect LiveKit, clear timers, drop recovery metadata, or call leave/end.
+          const isMatchingProvisional =
+            sessionInstanceRef.current === sessionGen &&
+            activeCallRef.current?.callId === pendingCallId;
+          if (isMatchingProvisional) {
+            activeCallRef.current = null;
+            setActiveCall((prev) => (prev && prev.callId === pendingCallId ? null : prev));
+          }
+          logCallDiagnostic({
+            callId: pendingCallId,
+            side: 'caller',
+            event: isMatchingProvisional
+              ? 'START_CONFLICT_CLEANUP_COMPLETED'
+              : 'START_CONFLICT_STALE_RESPONSE_IGNORED',
+          });
+          showDedupedToast('start-active-call-conflict', {
+            title: 'Active Call In Progress',
+            description: SAFE_ERROR_MESSAGES.CALL_ACTIVE_CONFLICT,
+            variant: 'destructive',
+          });
+          return;
+        }
+
         const msg = mapCallErrorMessage(err, 'start');
         logCallDiagnostic({
           callId: startedCallId ?? pendingCallId,
@@ -4446,8 +4484,8 @@ export const CallProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } finally {
         if (attemptAbortControllerRef.current === attemptController) {
           attemptAbortControllerRef.current = null;
+          startCallInFlightRef.current = false;
         }
-        startCallInFlightRef.current = false;
       }
     },
     [

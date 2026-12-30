@@ -135,6 +135,11 @@ const CALLING_SUITES = [
     label: 'Phase 8G.2C/8G.2C-V/8G.2C-V.1 Active Call API & Auto Refresh Recovery (33 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8G2C.test.ts',
   },
+  {
+    name: 'phase8g2c1',
+    label: 'Phase 8G.2C.1 Duplicate Active Call HTTP 409 Integration (12 tests)',
+    entry: 'src/services/calling/__tests__/callingPhase8G2C1.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

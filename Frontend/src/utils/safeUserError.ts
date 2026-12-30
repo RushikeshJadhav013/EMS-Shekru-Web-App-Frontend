@@ -29,6 +29,8 @@ export const SAFE_ERROR_MESSAGES = {
   CALL_ALREADY_JOINED: 'You have already joined this call.',
   CALL_BUSY: 'User is currently busy on another call.',
   CALL_CONFLICT: 'Unable to complete the call action right now. Please try again.',
+  CALL_ACTIVE_CONFLICT:
+    'You are already in an active call. Leave or end your current call before starting another call.',
   CALL_END_FORBIDDEN: 'Only the call creator can end the call for everyone.',
   CALL_GENERIC_ACTION: 'Unable to complete the call action. Please try again.',
   CALL_ACTIVE_IN_OTHER_TAB: 'You already have an active call in another tab.',
@@ -301,6 +303,22 @@ export function classifyCallHttpError(error: unknown): CallHttpErrorCategory {
   return 'UNKNOWN';
 }
 
+export const CONFIRMED_START_ACTIVE_CALL_CONFLICT_DETAIL =
+  'you are already in an active call. leave or end it before starting a new call.';
+
+/**
+ * Endpoint-specific matcher for the confirmed POST /calls/start HTTP 409 conflict:
+ * `{ detail: "You are already in an active call. Leave or end it before starting a new call." }`.
+ * Never matches screen-share 409, join 409, end 409, or unknown 409 responses.
+ */
+export function isStartActiveCallConflictError(error: unknown): boolean {
+  if (extractErrorStatus(error) !== 409) {
+    return false;
+  }
+  const normalized = extractErrorMessage(error).trim().toLowerCase();
+  return normalized === CONFIRMED_START_ACTIVE_CALL_CONFLICT_DETAIL;
+}
+
 export function isTerminatedCallError(error: unknown): boolean {
   return classifyCallHttpError(error) === 'ALREADY_ENDED';
 }
@@ -376,6 +394,10 @@ export function mapCallErrorMessage(error: unknown, context: CallErrorContext = 
 
   if (category === 'ALREADY_ENDED') {
     return SAFE_ERROR_MESSAGES.CALL_ALREADY_ENDED;
+  }
+
+  if (context === 'start' && isStartActiveCallConflictError(error)) {
+    return SAFE_ERROR_MESSAGES.CALL_ACTIVE_CONFLICT;
   }
 
   if (category === 'EMPLOYEE_BUSY') {
