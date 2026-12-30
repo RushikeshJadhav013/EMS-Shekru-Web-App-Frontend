@@ -512,8 +512,11 @@ async function main() {
       chatType: 'group',
       message: groupMsg,
     });
-    assert.equal(updated[0].lastMessage, undefined);
-    assert.equal(updated[1].lastMessage?.id, 'call-event-3');
+    const updatedPriv = updated.find((c) => c.type === 'individual');
+    const updatedGrp = updated.find((c) => c.type === 'group');
+    assert.equal(updatedPriv?.lastMessage, undefined);
+    assert.equal(updatedGrp?.lastMessage?.id, 'call-event-3');
+    assert.equal(updated[0].type, 'group');
   });
 
   // 16. Intra-payload message ID alias conflict rejection

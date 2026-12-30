@@ -12,9 +12,16 @@ import {
   applyPresenceListToMap,
   applyPresenceTransitionToMap,
   BoundedChatKeyCache,
+  buildScopedChatMessageKey,
+  evaluateIncomingChatNotificationDecision,
+  executeIncomingChatNotificationEffects,
+  hasScopedChatMessageKey,
   mergeChatsPreservingFreshState,
   mergeOrDeduplicateMessages,
+  reconcileLoadedMessagesWithLocal,
   resolveUserOnlineStatus,
+  shouldApplyLoadedMessagesResponse,
+  SilentRefreshFlightCoordinator,
   upsertChatSession,
 } from '@/services/chat/chatStateHelpers';
 import { callRingtoneService } from '@/services/calling/callRingtoneService';
@@ -85,8 +92,15 @@ interface ChatContextType {
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
-function isActiveChatWindowFocused(targetChatId?: string | null, activeChat?: Chat | null): boolean {
+function isActiveChatWindowFocused(
+  targetChatId?: string | null,
+  activeChat?: Chat | null,
+  targetChatType?: 'individual' | 'group',
+): boolean {
   if (!targetChatId || !activeChat || String(activeChat.id) !== String(targetChatId)) {
+    return false;
+  }
+  if (targetChatType && activeChat.type !== targetChatType) {
     return false;
   }
   if (typeof document === 'undefined') return false;
@@ -167,13 +181,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const chatsLoadStatusRef = useRef<ChatLoadStatus>(chatsLoadStatus);
   const chatsErrorRef = useRef<string | null>(chatsError);
   const scopeKeyRef = useRef<string>(currentScopeKey);
+  const scopeGenRef = useRef<number>(0);
   const companySlugRef = useRef<string>(effectiveScope.companySlug || '');
   const hasChatBaselineRef = useRef<boolean>(false);
   const seenChatMsgIdsRef = useRef<BoundedChatKeyCache>(new BoundedChatKeyCache({ maxSize: 600 }));
   const recentlyReadMsgIdsRef = useRef<BoundedChatKeyCache>(new BoundedChatKeyCache({ maxSize: 600, ttlMs: 120_000 }));
+  const recentlyDeletedMsgIdsRef = useRef<BoundedChatKeyCache>(new BoundedChatKeyCache({ maxSize: 600, ttlMs: 120_000 }));
+  const messagesRequestGenRef = useRef<Map<string, number>>(new Map());
   const chatsAbortRef = useRef<AbortController | null>(null);
   const chatsRequestGenRef = useRef<number>(0);
-  const chatsInFlightRef = useRef<{ scopeKey: string; promise: Promise<void> } | null>(null);
+  const chatsFlightCoordinatorRef = useRef<SilentRefreshFlightCoordinator>(new SilentRefreshFlightCoordinator());
   const usersInFlightRef = useRef<{ scopeKey: string; promise: Promise<void> } | null>(null);
   const messagesInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const privateChatInFlightRef = useRef<Map<string, Promise<Chat>>>(new Map());
@@ -218,28 +235,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const msgIdStr = String(msg.id).trim();
       if (!chatId || !msgIdStr) return;
 
-      const scopedDedupKey = `${targetScopeKey}:${chatId}:${msgIdStr}`;
-      if (seenChatMsgIdsRef.current.has(scopedDedupKey)) return;
-      seenChatMsgIdsRef.current.add(scopedDedupKey);
+      const decision = evaluateIncomingChatNotificationDecision({
+        scopeKey: targetScopeKey,
+        chatId,
+        chatType: chat?.type,
+        msg,
+        currentUserId: targetUser.id,
+        isSameChatFocused: isActiveChatWindowFocused(chatId, activeChatRef.current, chat?.type),
+        notificationsEnabled: areAppNotificationsEnabled(),
+        isRingingActive: callRingtoneService.isRingingActive(),
+        seenCache: seenChatMsgIdsRef.current,
+        recentlyReadCache: recentlyReadMsgIdsRef.current,
+        recentlyDeletedCache: recentlyDeletedMsgIdsRef.current,
+        commitSeen: true,
+      });
 
-      if (!areAppNotificationsEnabled()) return;
-
-      // Never alert for messages sent by the currently logged-in user
-      if (
-        msg.senderId &&
-        normalizePresenceUserId(msg.senderId) === normalizePresenceUserId(targetUser.id)
-      ) {
+      if (!decision.shouldNotify) {
         return;
-      }
-
-      // Never alert or play duplicate sound if already genuinely visible in focused active chat
-      if (isActiveChatWindowFocused(chatId, activeChatRef.current)) {
-        return;
-      }
-
-      // Never disturb an active incoming call ringtone
-      if (!callRingtoneService.isRingingActive()) {
-        playNotificationChime();
       }
 
       const senderName = msg.senderName || chat?.name || 'Teammate';
@@ -262,15 +274,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         msg.senderId,
         companySlugRef.current || undefined,
       );
-      showNativeDesktopNotification({
-        title,
-        body,
-        tag: `staffly-chat-msg-${msgIdStr}`,
-        url,
-        state,
-        type: 'chat',
-        userId: String(targetUser.id),
-        companySlug: companySlugRef.current || undefined,
+      executeIncomingChatNotificationEffects({
+        decision,
+        playSound: playNotificationChime,
+        showDesktop: () =>
+          showNativeDesktopNotification({
+            title,
+            body,
+            tag: `staffly-chat-msg-${msgIdStr}`,
+            url,
+            state,
+            type: 'chat',
+            userId: String(targetUser.id),
+            companySlug: companySlugRef.current || undefined,
+          }),
       });
     },
     [],
@@ -288,8 +305,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    if (silent && chatsInFlightRef.current?.scopeKey === activeScopeKey) {
-      return chatsInFlightRef.current.promise;
+    const existingFlight = silent ? chatsFlightCoordinatorRef.current.getActive(activeScopeKey) : null;
+    if (existingFlight) {
+      return existingFlight;
     }
 
     const requestGen = ++chatsRequestGenRef.current;
@@ -305,7 +323,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setChatsError(null);
     }
 
-    const run = (async () => {
+    return chatsFlightCoordinatorRef.current.run(activeScopeKey, silent, async () => {
       try {
         const fetchedChats = await chatService.getChats({
           signal: controller.signal,
@@ -334,20 +352,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           hasChatBaselineRef.current = true;
           fetchedChats.forEach((fc) => {
             if (fc.lastMessage?.id) {
-              seenChatMsgIdsRef.current.add(`${activeScopeKey}:${fc.id}:${fc.lastMessage.id}`);
+              seenChatMsgIdsRef.current.add(
+                buildScopedChatMessageKey(activeScopeKey, fc.id, fc.lastMessage.id, fc.type),
+              );
             }
           });
         } else {
           fetchedChats.forEach((fc) => {
             const lastMsg = fc.lastMessage;
             if (!lastMsg?.id || !lastMsg.content) return;
-            const prevMatch = prevChats.find((p) => String(p.id) === String(fc.id));
+            const prevMatch = prevChats.find((p) => String(p.id) === String(fc.id) && p.type === fc.type);
             const prevMsgId = prevMatch?.lastMessage?.id ? String(prevMatch.lastMessage.id) : null;
             const isNewerMsg = prevMsgId ? String(lastMsg.id) !== prevMsgId : fc.unreadCount > 0;
             if (isNewerMsg && (fc.unreadCount > 0 || prevMatch !== undefined)) {
               notifyIncomingChatMessage(fc, lastMsg, activeScopeKey, activeUser);
             } else {
-              seenChatMsgIdsRef.current.add(`${activeScopeKey}:${fc.id}:${lastMsg.id}`);
+              seenChatMsgIdsRef.current.add(
+                buildScopedChatMessageKey(activeScopeKey, fc.id, lastMsg.id, fc.type),
+              );
             }
           });
         }
@@ -356,12 +378,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           activeChatRef.current && isActiveChatWindowFocused(activeChatRef.current.id, activeChatRef.current)
             ? String(activeChatRef.current.id)
             : null;
+        const mergeNowMs = getSyncedNowMs();
 
         setChats((prev) =>
           mergeChatsPreservingFreshState(prev, fetchedChats, {
             recentlyReadChatMsgs: recentlyReadMsgIdsRef.current,
+            recentlyDeletedChatMsgs: recentlyDeletedMsgIdsRef.current,
             scopeKey: activeScopeKey,
             activeVisibleChatId: focusedChatId,
+            nowMs: mergeNowMs,
           }),
         );
 
@@ -400,7 +425,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     notifyIncomingChatMessage(chat, actualLatestMessage, activeScopeKey, activeUser);
                   } else if (actualLatestMessage?.id) {
                     seenChatMsgIdsRef.current.add(
-                      `${activeScopeKey}:${chat.id}:${actualLatestMessage.id}`,
+                      buildScopedChatMessageKey(activeScopeKey, chat.id, actualLatestMessage.id, chat.type),
                     );
                   }
                   setChats((prev) =>
@@ -444,9 +469,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setChatsLoadStatus(isUnauthorizedError(error) ? 'UNAUTHORIZED' : 'NETWORK_ERROR');
         }
       } finally {
-        if (chatsInFlightRef.current?.promise === run) {
-          chatsInFlightRef.current = null;
-        }
         if (chatsAbortRef.current === controller) {
           chatsAbortRef.current = null;
         }
@@ -454,44 +476,53 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsLoading(false);
         }
       }
-    })();
-
-    chatsInFlightRef.current = { scopeKey: activeScopeKey, promise: run };
-    return run;
+    });
   }, [authLoading, notifyIncomingChatMessage, user]);
 
   // Load messages for a specific chat (with per-chat in-flight coalescing)
   const loadMessages = useCallback(
     async (chatId: string, type?: 'individual' | 'group', silent = false) => {
       const scopeAtStart = scopeKeyRef.current;
+      const scopeGenAtStart = scopeGenRef.current;
       const cleanChatId = String(chatId || '').trim();
       if (!scopeAtStart || !cleanChatId) return;
 
-      const flightKey = `${scopeAtStart}:${cleanChatId}`;
+      const resolvedChatType =
+        type ||
+        chatsRef.current.find((c) => String(c.id) === cleanChatId)?.type ||
+        (cleanChatId.includes('_') ? 'individual' : 'group');
+      const flightKey = `${scopeAtStart}:${resolvedChatType}:${cleanChatId}`;
       const existingFlight = messagesInFlightRef.current.get(flightKey);
       if (silent && existingFlight) {
         return existingFlight;
       }
+
+      const requestGen = (messagesRequestGenRef.current.get(flightKey) ?? 0) + 1;
+      messagesRequestGenRef.current.set(flightKey, requestGen);
 
       const hasMessages = messagesRef.current.some((m) => String(m.chatId) === cleanChatId);
       if (!silent && !hasMessages) setIsLoading(true);
 
       const run = (async () => {
         try {
-          let chatType = type;
-          if (!chatType) {
-            const chat = chatsRef.current.find((c) => String(c.id) === cleanChatId);
-            chatType = chat?.type || (cleanChatId.includes('_') ? 'individual' : 'group');
-          }
+          const chatType = resolvedChatType;
 
           const fetchedMessages = await chatService.getChatMessages(cleanChatId, chatType, 1, 50, {
             currentUserId: user?.id ? String(user.id) : undefined,
           });
 
           if (
-            scopeKeyRef.current !== scopeAtStart ||
-            !activeChatRef.current ||
-            String(activeChatRef.current.id) !== cleanChatId
+            !shouldApplyLoadedMessagesResponse({
+              expectedRequestGen: requestGen,
+              currentRequestGen: messagesRequestGenRef.current.get(flightKey),
+              expectedScopeKey: scopeAtStart,
+              currentScopeKey: scopeKeyRef.current,
+              expectedScopeGen: scopeGenAtStart,
+              currentScopeGen: scopeGenRef.current,
+              expectedChatId: cleanChatId,
+              expectedChatType: chatType,
+              activeChat: activeChatRef.current,
+            })
           ) {
             return;
           }
@@ -499,49 +530,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const serverMessages = [...fetchedMessages].reverse();
           serverMessages.forEach((sm) => {
             if (sm.id) {
-              seenChatMsgIdsRef.current.add(`${scopeAtStart}:${cleanChatId}:${sm.id}`);
+              seenChatMsgIdsRef.current.add(
+                buildScopedChatMessageKey(scopeAtStart, cleanChatId, sm.id, chatType),
+              );
             }
           });
+          const reconcileNowMs = getSyncedNowMs();
 
-          setMessages((prev) => {
-            const sameChatPrev = prev.filter((m) => String(m.chatId) === cleanChatId);
-            let mergedList: ChatMessage[] = serverMessages.map((sm) => {
-              const localMatch = sameChatPrev.find((pm) => pm.id === sm.id);
-              const isLocallyRead =
-                Boolean(sm.id) &&
-                recentlyReadMsgIdsRef.current.has(`${scopeAtStart}:${cleanChatId}:${sm.id}`);
-              const base =
-                localMatch && localMatch.content.length > sm.content.length
-                  ? { ...sm, content: localMatch.content, messageType: localMatch.messageType }
-                  : sm;
-              return isLocallyRead && !base.isRead ? { ...base, isRead: true } : base;
-            });
-
-            // Reconcile unsent optimistic messages and recent socket messages not yet reflected in REST
-            const localAndRecent = sameChatPrev.filter((m) => {
-              if (typeof m.id === 'string' && m.id.startsWith('local_')) {
-                const lmMs = parseISTInstant(m.timestamp)?.getTime() ?? 0;
-                return !mergedList.some((sm) => {
-                  if (sm.senderId !== m.senderId || sm.messageType !== m.messageType) return false;
-                  const sameContent = m.messageType === 'text' ? sm.content === m.content : true;
-                  if (!sameContent) return false;
-                  const smMs = parseISTInstant(sm.timestamp)?.getTime();
-                  return smMs !== undefined ? Math.abs(smMs - lmMs) < 120_000 : true;
-                });
-              }
-              if (m.id && !mergedList.some((sm) => String(sm.id) === String(m.id))) {
-                const msgMs = parseISTInstant(m.timestamp)?.getTime();
-                return msgMs !== undefined && Math.abs(getSyncedNowMs() - msgMs) < 30_000;
-              }
-              return false;
-            });
-
-            for (const extra of localAndRecent) {
-              mergedList = mergeOrDeduplicateMessages(mergedList, extra);
-            }
-
-            return mergedList;
-          });
+          setMessages((prev) =>
+            reconcileLoadedMessagesWithLocal({
+              existingMessages: prev,
+              serverMessages,
+              chatId: cleanChatId,
+              chatType,
+              scopeKey: scopeAtStart,
+              nowMs: reconcileNowMs,
+              recentlyReadCache: recentlyReadMsgIdsRef.current,
+              recentlyDeletedCache: recentlyDeletedMsgIdsRef.current,
+            }),
+          );
 
           if (serverMessages.length > 0) {
             const latest = serverMessages[serverMessages.length - 1];
@@ -935,7 +942,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     messageIds.forEach((msgId) => {
       if (activeScopeKey && msgId) {
-        recentlyReadMsgIdsRef.current.add(`${activeScopeKey}:${cleanChatId}:${msgId}`);
+        recentlyReadMsgIdsRef.current.add(
+          buildScopedChatMessageKey(activeScopeKey, cleanChatId, msgId, chatType),
+        );
       }
     });
 
@@ -972,15 +981,49 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
-  // Delete message
+  // Delete message (revalidates scope + generation, records tombstone, and avoids stale state/toast updates)
   const deleteMessage = useCallback(
     async (messageId: string) => {
       if (!activeChat) return;
+      const targetChatId = activeChat.id;
+      const targetChatType = activeChat.type;
+      const capturedScopeKey = scopeKeyRef.current;
+      const capturedScopeGen = scopeGenRef.current;
+      if (!capturedScopeKey || !messageId) return;
       try {
-        await chatService.deleteMessage(activeChat.id, activeChat.type, messageId);
-        setMessages((prev) => prev.filter((message) => message.id !== messageId));
+        await chatService.deleteMessage(targetChatId, targetChatType, messageId);
+        if (
+          scopeKeyRef.current !== capturedScopeKey ||
+          scopeGenRef.current !== capturedScopeGen
+        ) {
+          return;
+        }
+        recentlyDeletedMsgIdsRef.current.add(
+          buildScopedChatMessageKey(capturedScopeKey, targetChatId, messageId, targetChatType),
+        );
+        if (
+          activeChatRef.current &&
+          String(activeChatRef.current.id) === String(targetChatId) &&
+          activeChatRef.current.type === targetChatType
+        ) {
+          setMessages((prev) =>
+            prev.filter(
+              (message) =>
+                !(
+                  String(message.chatId) === String(targetChatId) &&
+                  String(message.id) === String(messageId)
+                ),
+            ),
+          );
+        }
         toast({ title: 'Success', description: 'Message deleted' });
       } catch (error) {
+        if (
+          scopeKeyRef.current !== capturedScopeKey ||
+          scopeGenRef.current !== capturedScopeGen
+        ) {
+          return;
+        }
         console.error('Failed to delete message:', error);
         toast({ title: 'Error', description: 'Failed to delete message', variant: 'destructive' });
       }
@@ -1372,6 +1415,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const targetChatType = event.chatType;
           const incomingMsg = event.message;
           if (
+            incomingMsg.id &&
+            hasScopedChatMessageKey(
+              recentlyDeletedMsgIdsRef.current,
+              capturedScopeKey,
+              targetChatId,
+              String(incomingMsg.id),
+              targetChatType,
+            )
+          ) {
+            return;
+          }
+          if (
             activeChatRef.current &&
             String(activeChatRef.current.id) === String(targetChatId) &&
             (!targetChatType || activeChatRef.current.type === targetChatType)
@@ -1400,27 +1455,58 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (event.type === 'chat:notification') {
           const targetChatId = event.chatId || event.message?.chatId;
+          const targetChatType = event.chatType;
           const incomingMsg = event.message;
-          const sameChatFocused = isActiveChatWindowFocused(targetChatId, activeChatRef.current);
+          const sameChatFocused = isActiveChatWindowFocused(
+            targetChatId,
+            activeChatRef.current,
+            targetChatType,
+          );
 
           if (incomingMsg && targetChatId) {
             const msgIdStr = String(incomingMsg.id || '');
-            const dedupKey = msgIdStr ? `${capturedScopeKey}:${targetChatId}:${msgIdStr}` : '';
+            if (
+              msgIdStr &&
+              hasScopedChatMessageKey(
+                recentlyDeletedMsgIdsRef.current,
+                capturedScopeKey,
+                targetChatId,
+                msgIdStr,
+                targetChatType,
+              )
+            ) {
+              return;
+            }
+            const dedupKey = msgIdStr
+              ? buildScopedChatMessageKey(capturedScopeKey, targetChatId, msgIdStr, targetChatType)
+              : '';
             const isDuplicate = Boolean(dedupKey && seenChatMsgIdsRef.current.has(dedupKey));
 
-            const chatSnap = chatsRef.current.find((c) => String(c.id) === String(targetChatId)) || {
+            const chatSnap = chatsRef.current.find(
+              (c) =>
+                String(c.id) === String(targetChatId) &&
+                (!targetChatType || c.type === targetChatType),
+            ) || {
               id: targetChatId,
               name: event.groupName || event.senderName || 'Chat',
-              type: event.chatType || (targetChatId.includes('_') ? 'individual' : 'group'),
+              type: targetChatType || (targetChatId.includes('_') ? 'individual' : 'group'),
             };
 
             notifyIncomingChatMessage(chatSnap, incomingMsg, capturedScopeKey, user);
 
-            if (activeChatRef.current && String(activeChatRef.current.id) === String(targetChatId)) {
+            if (
+              activeChatRef.current &&
+              String(activeChatRef.current.id) === String(targetChatId) &&
+              (!targetChatType || activeChatRef.current.type === targetChatType)
+            ) {
               setMessages((prev) => mergeOrDeduplicateMessages(prev, incomingMsg));
             }
 
-            const hasExistingChat = chatsRef.current.some((c) => String(c.id) === String(targetChatId));
+            const hasExistingChat = chatsRef.current.some(
+              (c) =>
+                String(c.id) === String(targetChatId) &&
+                (!targetChatType || c.type === targetChatType),
+            );
             if (hasExistingChat) {
               setChats((prev) =>
                 applyIncomingChatNotificationToChats({
@@ -1441,7 +1527,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (
               targetChatId &&
               activeChatRef.current &&
-              String(activeChatRef.current.id) === String(targetChatId)
+              String(activeChatRef.current.id) === String(targetChatId) &&
+              (!targetChatType || activeChatRef.current.type === targetChatType)
             ) {
               void loadMessagesRef.current(targetChatId, activeChatRef.current.type, true);
             }
@@ -1467,17 +1554,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Reset chat state immediately on auth/company scope changes and run initial scoped load + backup polling
   useEffect(() => {
+    scopeGenRef.current += 1;
     chatsRequestGenRef.current += 1;
     resolveRequestGenRef.current += 1;
     chatsAbortRef.current?.abort();
     resolveAbortRef.current?.abort();
-    chatsInFlightRef.current = null;
+    chatsFlightCoordinatorRef.current.reset();
     usersInFlightRef.current = null;
     messagesInFlightRef.current.clear();
+    messagesRequestGenRef.current.clear();
     privateChatInFlightRef.current.clear();
     hasChatBaselineRef.current = false;
     seenChatMsgIdsRef.current.clear();
     recentlyReadMsgIdsRef.current.clear();
+    recentlyDeletedMsgIdsRef.current.clear();
     verifiedKeyCacheRef.current = null;
 
     activeChatRef.current = null;

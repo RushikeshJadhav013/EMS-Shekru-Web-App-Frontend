@@ -1,4 +1,5 @@
 import { parseISTInstant } from '@/utils/istCalendar';
+import { formatCallDuration } from '@/hooks/calling/useCallTimer';
 import { normalizePresenceUserId } from '@/services/chat/chatRealtimeService';
 import type { ParsedChatNotificationEvent, ParsedPresenceListEvent } from '@/services/chat/chatRealtimeService';
 import type { Chat, ChatMessage, ChatParticipant, User } from '@/types';
@@ -38,6 +39,16 @@ export class BoundedChatKeyCache {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Non-mutating lookup safe for use inside pure React state updaters.
+   * Never deletes expired entries or mutates internal map state.
+   */
+  hasReadOnly(key: string, nowMs: number = Date.now()): boolean {
+    const ts = this.entries.get(key);
+    if (ts === undefined) return false;
+    return nowMs - ts < this.ttlMs;
   }
 
   add(key: string, nowMs: number = Date.now()): void {
@@ -128,21 +139,48 @@ function mergeCallLogMetadata(
   const prevIsNegativePersonalized =
     keepPrevPersonalized && (prev.outcome === 'missed' || prev.outcome === 'rejected');
   const keepPrevOutcome = (prevIsTerminal && incomingIsNonTerminal) || keepPrevPersonalized;
+  const resolvedOutcome = keepPrevOutcome
+    ? prev.outcome
+    : incoming.outcome !== 'unknown'
+      ? incoming.outcome
+      : prev.outcome;
+  const incomingIsNegativePersonalized =
+    incoming.outcome === 'missed' || incoming.outcome === 'rejected';
+  const resolvedDuration = prevIsNegativePersonalized
+    ? prev.durationSeconds
+    : incomingIsNegativePersonalized
+      ? null
+      : incoming.durationSeconds !== undefined && incoming.durationSeconds !== null
+        ? incoming.durationSeconds
+        : prev.durationSeconds;
+  const gainedValidDuration =
+    !prevIsNegativePersonalized &&
+    (prev.durationSeconds === undefined || prev.durationSeconds === null) &&
+    typeof resolvedDuration === 'number' &&
+    Number.isFinite(resolvedDuration) &&
+    resolvedDuration >= 0;
+  let resolvedSummaryText = keepPrevOutcome
+    ? (prev.summaryText || incoming.summaryText)
+    : (incoming.summaryText || prev.summaryText);
+  if (
+    gainedValidDuration &&
+    resolvedSummaryText &&
+    !/\b\d{1,3}:\d{2}(?::\d{2})?\b/.test(resolvedSummaryText) &&
+    (resolvedOutcome === 'ended' || resolvedOutcome === 'completed')
+  ) {
+    resolvedSummaryText = `${resolvedSummaryText} • ${formatCallDuration(resolvedDuration)}`;
+  }
   return {
     ...prev,
     ...incoming,
     callId: incoming.callId ?? prev.callId,
     callType: incoming.callType !== 'unknown' ? incoming.callType : prev.callType,
     callMode: incoming.callMode ?? prev.callMode,
-    outcome: keepPrevOutcome ? prev.outcome : incoming.outcome !== 'unknown' ? incoming.outcome : prev.outcome,
+    outcome: resolvedOutcome,
     eventKind: keepPrevOutcome ? prev.eventKind : incoming.eventKind ?? prev.eventKind,
     participantStatus: incoming.participantStatus ?? prev.participantStatus,
     direction: incoming.direction ?? prev.direction,
-    durationSeconds: prevIsNegativePersonalized
-      ? prev.durationSeconds
-      : incoming.durationSeconds !== undefined
-        ? incoming.durationSeconds
-        : prev.durationSeconds,
+    durationSeconds: resolvedDuration,
     initiatedBy: incoming.initiatedBy ?? prev.initiatedBy,
     initiatorName: incoming.initiatorName ?? prev.initiatorName,
     groupName: incoming.groupName ?? prev.groupName,
@@ -150,8 +188,424 @@ function mergeCallLogMetadata(
     connectedAt: incoming.connectedAt ?? prev.connectedAt,
     endedAt: incoming.endedAt ?? prev.endedAt,
     canRejoin: incoming.canRejoin ?? prev.canRejoin,
-    summaryText: keepPrevOutcome ? (prev.summaryText || incoming.summaryText) : (incoming.summaryText || prev.summaryText),
+    summaryText: resolvedSummaryText,
   };
+}
+
+/**
+ * Builds a scope- and chat-type-isolated deduplication key so identical chat or message
+ * IDs across companies, employees, or private/group chat types cannot collide.
+ */
+export function buildScopedChatMessageKey(
+  scopeKey: string,
+  chatId: string,
+  msgId: string,
+  chatType?: 'individual' | 'group',
+): string {
+  const cleanScope = String(scopeKey || '').trim();
+  const cleanChat = String(chatId || '').trim();
+  const cleanMsg = String(msgId || '').trim();
+  if (!cleanScope || !cleanChat || !cleanMsg) return '';
+  return chatType ? `${cleanScope}:${chatType}:${cleanChat}:${cleanMsg}` : `${cleanScope}:${cleanChat}:${cleanMsg}`;
+}
+
+/**
+ * Non-mutating scope- and chat-type-isolated lookup across typed and legacy keys.
+ */
+export function hasScopedChatMessageKey(
+  cache: BoundedChatKeyCache | undefined,
+  scopeKey: string,
+  chatId: string,
+  msgId: string,
+  chatType?: 'individual' | 'group',
+  nowMs?: number,
+): boolean {
+  if (!cache || !scopeKey || !chatId || !msgId) return false;
+  const typedKey = buildScopedChatMessageKey(scopeKey, chatId, msgId, chatType);
+  if (typedKey && cache.hasReadOnly(typedKey, nowMs)) return true;
+  if (chatType) {
+    const legacyKey = buildScopedChatMessageKey(scopeKey, chatId, msgId);
+    if (legacyKey && cache.hasReadOnly(legacyKey, nowMs)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure production guard determining whether an asynchronously resolved
+ * `loadMessages()` response is still valid for the active session and chat.
+ */
+export function shouldApplyLoadedMessagesResponse(params: {
+  expectedRequestGen: number;
+  currentRequestGen: number | undefined;
+  expectedScopeKey: string;
+  currentScopeKey: string;
+  expectedChatId: string;
+  expectedChatType?: 'individual' | 'group';
+  activeChat: Pick<Chat, 'id' | 'type'> | null | undefined;
+  expectedScopeGen?: number;
+  currentScopeGen?: number;
+}): boolean {
+  const {
+    expectedRequestGen,
+    currentRequestGen,
+    expectedScopeKey,
+    currentScopeKey,
+    expectedChatId,
+    expectedChatType,
+    activeChat,
+    expectedScopeGen,
+    currentScopeGen,
+  } = params;
+  if (
+    expectedScopeGen !== undefined &&
+    currentScopeGen !== undefined &&
+    currentScopeGen !== expectedScopeGen
+  ) {
+    return false;
+  }
+  if (!expectedScopeKey || currentScopeKey !== expectedScopeKey) {
+    return false;
+  }
+  if (currentRequestGen !== expectedRequestGen) {
+    return false;
+  }
+  if (!activeChat || String(activeChat.id) !== String(expectedChatId)) {
+    return false;
+  }
+  if (expectedChatType && activeChat.type !== expectedChatType) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Coalesces concurrent silent refresh requests per scope while allowing
+ * retries after failure and preventing stale completions from clearing a
+ * newer flight.
+ */
+export class SilentRefreshFlightCoordinator {
+  private current: { scopeKey: string; promise: Promise<void> } | null = null;
+
+  getActive(scopeKey: string): Promise<void> | null {
+    return this.current && this.current.scopeKey === scopeKey ? this.current.promise : null;
+  }
+
+  run(scopeKey: string, silent: boolean, task: () => Promise<void>): Promise<void> {
+    if (silent && this.current?.scopeKey === scopeKey) {
+      return this.current.promise;
+    }
+    let inner: Promise<void>;
+    try {
+      inner = task();
+    } catch (err) {
+      inner = Promise.reject(err);
+    }
+    const flight = inner.finally(() => {
+      if (this.current?.promise === flight) {
+        this.current = null;
+      }
+    });
+    this.current = { scopeKey, promise: flight };
+    return flight;
+  }
+
+  reset(): void {
+    this.current = null;
+  }
+}
+
+/**
+ * Executes the evaluated notification decision against injected side-effect
+ * callbacks so unit tests can assert real callback invocations directly.
+ */
+export function executeIncomingChatNotificationEffects(params: {
+  decision: IncomingNotificationDecision;
+  playSound: () => void;
+  showDesktop: () => void | Promise<unknown>;
+}): { soundInvoked: boolean; desktopInvoked: boolean } {
+  const { decision, playSound, showDesktop } = params;
+  if (!decision.shouldNotify) {
+    return { soundInvoked: false, desktopInvoked: false };
+  }
+  let soundInvoked = false;
+  let desktopInvoked = false;
+  if (decision.shouldPlaySound) {
+    playSound();
+    soundInvoked = true;
+  }
+  if (decision.shouldShowDesktop) {
+    void showDesktop();
+    desktopInvoked = true;
+  }
+  return { soundInvoked, desktopInvoked };
+}
+
+/**
+ * Single authoritative recency sort used by both state helpers and `ChatList.tsx`.
+ * Sorts by `updatedAt || createdAt` descending; invalid timestamps fall back to `0`
+ * and preserve original relative order (ES2019+ stable sort).
+ */
+export function sortChatsByRecency(chats: Chat[]): Chat[] {
+  return [...chats].sort((a, b) => {
+    const dateA = getTimestampMsSafe(a.updatedAt || a.createdAt) ?? 0;
+    const dateB = getTimestampMsSafe(b.updatedAt || b.createdAt) ?? 0;
+    return dateB - dateA;
+  });
+}
+
+export interface IncomingNotificationDecision {
+  dedupKey: string;
+  isDuplicateMessage: boolean;
+  shouldRecordSeen: boolean;
+  shouldNotify: boolean;
+  shouldPlaySound: boolean;
+  shouldShowDesktop: boolean;
+  suppressedReason?:
+    | 'invalid'
+    | 'duplicate'
+    | 'notifications_disabled'
+    | 'already_read'
+    | 'deleted'
+    | 'own_message'
+    | 'focused_chat';
+}
+
+/**
+ * Evaluates duplicate classification and user-visible notification side effects
+ * using the actual bounded caches before any downstream helper or alert runs.
+ */
+export function evaluateIncomingChatNotificationDecision(params: {
+  scopeKey: string;
+  chatId?: string | null;
+  chatType?: 'individual' | 'group';
+  msg?: Pick<ChatMessage, 'id' | 'chatId' | 'senderId' | 'isRead' | 'deletedAt'> | null;
+  currentUserId?: string | number | null;
+  isSameChatFocused: boolean;
+  notificationsEnabled: boolean;
+  isRingingActive: boolean;
+  seenCache: BoundedChatKeyCache;
+  recentlyReadCache?: BoundedChatKeyCache;
+  recentlyDeletedCache?: BoundedChatKeyCache;
+  commitSeen?: boolean;
+}): IncomingNotificationDecision {
+  const {
+    scopeKey,
+    msg,
+    currentUserId,
+    isSameChatFocused,
+    notificationsEnabled,
+    isRingingActive,
+    seenCache,
+    recentlyReadCache,
+    recentlyDeletedCache,
+    commitSeen = true,
+  } = params;
+  const chatId = String(params.chatId || msg?.chatId || '').trim();
+  const msgId = String(msg?.id || '').trim();
+  const dedupKey = buildScopedChatMessageKey(scopeKey, chatId, msgId, params.chatType);
+  const legacyKey = params.chatType
+    ? buildScopedChatMessageKey(scopeKey, chatId, msgId)
+    : '';
+
+  if (!currentUserId || !msg || !dedupKey) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: false,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'invalid',
+    };
+  }
+
+  const isDuplicate =
+    seenCache.has(dedupKey) || (legacyKey ? seenCache.has(legacyKey) : false);
+  if (isDuplicate) {
+    return {
+      dedupKey,
+      isDuplicateMessage: true,
+      shouldRecordSeen: false,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'duplicate',
+    };
+  }
+
+  if (commitSeen) {
+    seenCache.add(dedupKey);
+  }
+
+  if (!notificationsEnabled) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: true,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'notifications_disabled',
+    };
+  }
+
+  const isDeleted = Boolean(
+    msg.deletedAt ||
+      recentlyDeletedCache?.has(dedupKey) ||
+      (legacyKey && recentlyDeletedCache?.has(legacyKey)),
+  );
+  if (isDeleted) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: true,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'deleted',
+    };
+  }
+
+  const isAlreadyRead = Boolean(
+    msg.isRead ||
+      recentlyReadCache?.has(dedupKey) ||
+      (legacyKey && recentlyReadCache?.has(legacyKey)),
+  );
+  if (isAlreadyRead) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: true,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'already_read',
+    };
+  }
+
+  const isOwn =
+    Boolean(msg.senderId) &&
+    normalizePresenceUserId(msg.senderId) === normalizePresenceUserId(currentUserId);
+  if (isOwn) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: true,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'own_message',
+    };
+  }
+
+  if (isSameChatFocused) {
+    return {
+      dedupKey,
+      isDuplicateMessage: false,
+      shouldRecordSeen: true,
+      shouldNotify: false,
+      shouldPlaySound: false,
+      shouldShowDesktop: false,
+      suppressedReason: 'focused_chat',
+    };
+  }
+
+  return {
+    dedupKey,
+    isDuplicateMessage: false,
+    shouldRecordSeen: true,
+    shouldNotify: true,
+    shouldPlaySound: !isRingingActive,
+    shouldShowDesktop: true,
+  };
+}
+
+/**
+ * Reconciles REST-fetched message history with existing local state while:
+ * - Preserving stronger personalized `callLog` metadata (e.g. `missed`/`rejected`/`left`).
+ * - Never resurrecting messages explicitly deleted locally while REST was in flight.
+ * - Retaining unsent optimistic messages and recent socket messages not yet reflected in REST.
+ * - Preserving local read-state guards against stale REST polls.
+ */
+export function reconcileLoadedMessagesWithLocal(params: {
+  existingMessages: ChatMessage[];
+  serverMessages: ChatMessage[];
+  chatId: string;
+  chatType?: 'individual' | 'group';
+  scopeKey: string;
+  nowMs: number;
+  recentlyReadCache?: BoundedChatKeyCache;
+  recentlyDeletedCache?: BoundedChatKeyCache;
+}): ChatMessage[] {
+  const {
+    existingMessages,
+    serverMessages,
+    chatId,
+    chatType,
+    scopeKey,
+    nowMs,
+    recentlyReadCache,
+    recentlyDeletedCache,
+  } = params;
+  const cleanChatId = String(chatId || '').trim();
+  const sameChatPrev = existingMessages.filter((m) => String(m.chatId) === cleanChatId);
+
+  const isRecentlyDeleted = (msgId: string): boolean =>
+    hasScopedChatMessageKey(recentlyDeletedCache, scopeKey, cleanChatId, msgId, chatType, nowMs);
+
+  const isRecentlyRead = (msgId: string): boolean =>
+    hasScopedChatMessageKey(recentlyReadCache, scopeKey, cleanChatId, msgId, chatType, nowMs);
+
+  let mergedList: ChatMessage[] = serverMessages
+    .filter((sm) => !isRecentlyDeleted(String(sm.id || '').trim()))
+    .map((sm) => {
+      const localMatch = sameChatPrev.find((pm) => String(pm.id) === String(sm.id));
+      let base: ChatMessage = sm;
+      if (localMatch) {
+        const mergedWithCallLog =
+          localMatch.messageType === 'call_log' || sm.messageType === 'call_log'
+            ? (mergeOrDeduplicateMessages([localMatch], sm)[0] ?? sm)
+            : sm;
+        base =
+          localMatch.content.length > mergedWithCallLog.content.length &&
+          mergedWithCallLog.messageType !== 'call_log'
+            ? {
+                ...mergedWithCallLog,
+                content: localMatch.content,
+                messageType: localMatch.messageType,
+              }
+            : mergedWithCallLog;
+      }
+      return isRecentlyRead(String(sm.id || '').trim()) && !base.isRead
+        ? { ...base, isRead: true }
+        : base;
+    });
+
+  const localAndRecent = sameChatPrev.filter((m) => {
+    const idStr = String(m.id || '').trim();
+    if (isRecentlyDeleted(idStr)) return false;
+    if (typeof m.id === 'string' && m.id.startsWith('local_')) {
+      const lmMs = getTimestampMsSafe(m.timestamp) ?? 0;
+      return !mergedList.some((sm) => {
+        if (sm.senderId !== m.senderId || sm.messageType !== m.messageType) return false;
+        const sameContent = m.messageType === 'text' ? sm.content === m.content : true;
+        if (!sameContent) return false;
+        const smMs = getTimestampMsSafe(sm.timestamp);
+        return smMs !== null ? Math.abs(smMs - lmMs) < 120_000 : true;
+      });
+    }
+    if (idStr && !mergedList.some((sm) => String(sm.id) === idStr)) {
+      const msgMs = getTimestampMsSafe(m.timestamp);
+      return msgMs !== null && Math.abs(nowMs - msgMs) < 30_000;
+    }
+    return false;
+  });
+
+  for (const extra of localAndRecent) {
+    mergedList = mergeOrDeduplicateMessages(mergedList, extra);
+  }
+
+  return mergedList;
 }
 
 /**
@@ -351,12 +805,14 @@ export function mergeChatsPreservingFreshState(
   fetchedChats: Chat[],
   options: {
     recentlyReadChatMsgs?: BoundedChatKeyCache;
+    recentlyDeletedChatMsgs?: BoundedChatKeyCache;
     scopeKey?: string;
     activeVisibleChatId?: string | null;
+    nowMs?: number;
   } = {},
 ): Chat[] {
   return fetchedChats.map((fc) => {
-    const localMatch = prevChats.find((p) => String(p.id) === String(fc.id));
+    const localMatch = prevChats.find((p) => String(p.id) === String(fc.id) && p.type === fc.type);
     if (!localMatch) return fc;
 
     const mergedParticipants =
@@ -378,12 +834,33 @@ export function mergeChatsPreservingFreshState(
     const fetchedTime = getTimestampMsSafe(fc.lastMessage?.timestamp) ?? 0;
     const keepLocalMsg = Boolean(localMatch.lastMessage && localTime > fetchedTime);
 
-    const effectiveLastMsg = keepLocalMsg ? localMatch.lastMessage : fc.lastMessage;
+    const rawEffectiveLastMsg = keepLocalMsg ? localMatch.lastMessage : fc.lastMessage;
+    const isEffectiveDeleted = Boolean(
+      rawEffectiveLastMsg?.id &&
+        options.recentlyDeletedChatMsgs &&
+        options.scopeKey &&
+        hasScopedChatMessageKey(
+          options.recentlyDeletedChatMsgs,
+          options.scopeKey,
+          fc.id,
+          rawEffectiveLastMsg.id,
+          fc.type,
+          options.nowMs,
+        ),
+    );
+    const effectiveLastMsg = isEffectiveDeleted ? undefined : rawEffectiveLastMsg;
     const isLocallyMarkedRead = Boolean(
       effectiveLastMsg?.id &&
         options.recentlyReadChatMsgs &&
         options.scopeKey &&
-        options.recentlyReadChatMsgs.has(`${options.scopeKey}:${fc.id}:${effectiveLastMsg.id}`),
+        hasScopedChatMessageKey(
+          options.recentlyReadChatMsgs,
+          options.scopeKey,
+          fc.id,
+          effectiveLastMsg.id,
+          fc.type,
+          options.nowMs,
+        ),
     );
     const isActivelyOpenAndVisible = Boolean(
       options.activeVisibleChatId && String(options.activeVisibleChatId) === String(fc.id),
@@ -465,14 +942,17 @@ export function applyIncomingChatNotificationToChats(params: {
     inPlace[existingIdx] = updatedChat;
     return inPlace;
   }
-  const remaining = chats.filter((_, idx) => idx !== existingIdx);
-  return [updatedChat, ...remaining];
+  const next = [...chats];
+  next[existingIdx] = updatedChat;
+  return sortChatsByRecency(next);
 }
 
 /**
  * Reconciles a shared room `chat:new_message` call log event into the chat sidebar
  * without incrementing unread counts, triggering notifications, or downgrading an
  * existing personalized `missed`/`rejected` preview.
+ * Moves the chat to its chronological recency position when a genuinely newer
+ * call log advances `updatedAt`, and updates in place for same-ID enrichment.
  */
 export function applyIncomingCallLogToChats(params: {
   chats: Chat[];
@@ -507,5 +987,5 @@ export function applyIncomingCallLogToChats(params: {
   };
   const next = [...chats];
   next[existingIdx] = updatedChat;
-  return next;
+  return isSameLastMessage ? next : sortChatsByRecency(next);
 }
