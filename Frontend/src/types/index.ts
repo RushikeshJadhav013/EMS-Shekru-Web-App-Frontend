@@ -187,6 +187,7 @@ export interface ChatCallLogPayload {
   startedAt?: string;
   connectedAt?: string;
   endedAt?: string;
+  canRejoin?: boolean;
   summaryText?: string;
 }
 

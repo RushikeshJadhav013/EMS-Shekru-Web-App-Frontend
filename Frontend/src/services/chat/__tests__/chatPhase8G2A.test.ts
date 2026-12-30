@@ -27,8 +27,8 @@ function run(name: string, fn: () => void | Promise<void>) {
 }
 
 async function main() {
-  await run('legacy card classification is disabled by default while edit denial remains enforced', () => {
-    assert.equal(LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED, false);
+  await run('legacy card classification is enabled by default following backend confirmation', () => {
+    assert.equal(LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED, true);
     const defaultMsg = normalizeChatMessageRecord(
       {
         id: 'call-event-42',
@@ -43,10 +43,13 @@ async function main() {
       '1',
     );
     assert.equal(defaultMsg.id, 'call-event-42');
-    assert.equal(defaultMsg.messageType, 'text');
+    assert.equal(defaultMsg.messageType, 'call_log');
     assert.equal(defaultMsg.isEditable, false);
     assert.equal(canEditChatMessage(defaultMsg, { currentUserId: '1' }).allowed, false);
-    assert.equal(normalizeLegacyCallEventMessage({ id: 'call-event-42', content: 'Video call ended • 02:15' }), undefined);
+    assert.equal(
+      normalizeLegacyCallEventMessage({ id: 'call-event-42', content: 'Video call ended • 02:15' })?.callId,
+      42,
+    );
   });
 
   await run('when explicitly enabled, normalizes exact confirmed backend legacy call-event-42 payload without fabricating fields', () => {
@@ -69,7 +72,7 @@ async function main() {
     assert.equal(msg.messageType, 'call_log');
     assert.equal(msg.isSystemMessage, true);
     assert.equal(msg.isEditable, false);
-    assert.equal(msg.callLog?.callId, undefined);
+    assert.equal(msg.callLog?.callId, 42);
     assert.equal(msg.callLog?.callType, 'video');
     assert.equal(msg.callLog?.outcome, 'ended');
     assert.equal(msg.callLog?.durationSeconds, 135);
@@ -217,7 +220,7 @@ async function main() {
   await run('rich structured metadata wins over weaker legacy summary in BOTH arrival orders', () => {
     const rich = normalizeChatMessageRecord(
       {
-        id: 'call-event-90',
+        id: 'call-event-42',
         sender_id: 1,
         message_type: 'call_log',
         content: 'Video call ended • 03:00',
@@ -235,7 +238,7 @@ async function main() {
     );
     const weakerLegacy = normalizeChatMessageRecord(
       {
-        id: 'call-event-90',
+        id: 'call-event-42',
         sender_id: 1,
         content: 'Video call ended • 02:15',
         timestamp_ist: '2026-12-30T00:07:25+05:30',

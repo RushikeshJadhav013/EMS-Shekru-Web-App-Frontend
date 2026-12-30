@@ -75,7 +75,6 @@ const TERMINAL_CALL_OUTCOMES = new Set([
 function isRichStructuredCallLog(log: ChatMessage['callLog']): boolean {
   if (!log) return false;
   return (
-    log.callId !== undefined ||
     log.callMode !== undefined ||
     log.initiatedBy !== undefined ||
     log.participantStatus !== undefined ||
@@ -125,7 +124,8 @@ function mergeCallLogMetadata(
   }
   const prevIsTerminal = TERMINAL_CALL_OUTCOMES.has(prev.outcome);
   const incomingIsNonTerminal = incoming.outcome === 'ongoing' || incoming.outcome === 'unknown';
-  const keepPrevOutcome = prevIsTerminal && incomingIsNonTerminal;
+  const keepPrevPersonalized = Boolean(prev.participantStatus) && !incoming.participantStatus;
+  const keepPrevOutcome = (prevIsTerminal && incomingIsNonTerminal) || keepPrevPersonalized;
   return {
     ...prev,
     ...incoming,
@@ -136,14 +136,18 @@ function mergeCallLogMetadata(
     eventKind: keepPrevOutcome ? prev.eventKind : incoming.eventKind ?? prev.eventKind,
     participantStatus: incoming.participantStatus ?? prev.participantStatus,
     direction: incoming.direction ?? prev.direction,
-    durationSeconds:
-      incoming.durationSeconds !== undefined ? incoming.durationSeconds : prev.durationSeconds,
+    durationSeconds: keepPrevPersonalized
+      ? prev.durationSeconds
+      : incoming.durationSeconds !== undefined
+        ? incoming.durationSeconds
+        : prev.durationSeconds,
     initiatedBy: incoming.initiatedBy ?? prev.initiatedBy,
     initiatorName: incoming.initiatorName ?? prev.initiatorName,
     groupName: incoming.groupName ?? prev.groupName,
     startedAt: incoming.startedAt ?? prev.startedAt,
     connectedAt: incoming.connectedAt ?? prev.connectedAt,
     endedAt: incoming.endedAt ?? prev.endedAt,
+    canRejoin: incoming.canRejoin ?? prev.canRejoin,
     summaryText: keepPrevOutcome ? (prev.summaryText || incoming.summaryText) : (incoming.summaryText || prev.summaryText),
   };
 }

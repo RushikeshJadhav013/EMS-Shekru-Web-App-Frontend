@@ -140,6 +140,11 @@ const CALLING_SUITES = [
     label: 'Phase 8G.2C.1 Duplicate Active Call HTTP 409 Integration (12 tests)',
     entry: 'src/services/calling/__tests__/callingPhase8G2C1.test.ts',
   },
+  {
+    name: 'phase8g2d1',
+    label: 'Phase 8G.2D.1 Structured Backend Call Log Integration (12 tests)',
+    entry: 'src/services/chat/__tests__/chatPhase8G2D1.test.ts',
+  },
 ];
 
 const suiteFilterArg = process.argv.find((arg) => arg.startsWith('--suite='));

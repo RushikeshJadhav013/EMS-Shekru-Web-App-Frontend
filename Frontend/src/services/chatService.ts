@@ -170,6 +170,30 @@ function isNonEmptyCallObject(obj: unknown): obj is Record<string, unknown> {
 }
 
 /**
+ * Extracts the validated positive safe integer `call_id` suffix from a backend-reserved
+ * `call-event-<positive-int>` message ID. Returns `undefined` for malformed or unsafe IDs.
+ */
+export function extractBackendCallEventCallId(rawId: unknown): number | undefined {
+  if (!isBackendCallEventMessageId(rawId)) {
+    return undefined;
+  }
+  const numStr = (rawId as string).slice('call-event-'.length);
+  const parsed = Number(numStr);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function normalizeOutcomeToken(raw: string): ChatCallLogPayload['outcome'] {
+  if (raw === 'missed' || raw === 'no_answer' || raw === 'unanswered') return 'missed';
+  if (raw === 'rejected' || raw === 'declined') return 'rejected';
+  if (raw === 'cancelled' || raw === 'canceled') return 'cancelled';
+  if (raw === 'failed' || raw === 'error') return 'failed';
+  if (raw === 'ongoing' || raw === 'active' || raw === 'in_progress') return 'ongoing';
+  if (raw === 'ended') return 'ended';
+  if (raw === 'completed' || raw === 'answered') return 'completed';
+  return 'unknown';
+}
+
+/**
  * Defensively parses backend persistent `call_chat_log` message payloads
  * without exposing raw JSON, spoofing from plain user text, or fabricating
  * missing call types, outcomes, or durations.
@@ -232,25 +256,36 @@ export function normalizeCallChatLogPayload(
         : undefined;
 
   const participantStatus = readString(src, ['participant_status', 'participantStatus']);
-  const statusRaw = (
-    readString(src, ['call_status', 'status', 'outcome', 'participant_status', 'participantStatus']) || ''
+  const pStatusLower = participantStatus ? participantStatus.toLowerCase() : '';
+  const globalStatusRaw = (
+    readString(src, ['call_status', 'status', 'outcome']) || ''
   ).toLowerCase();
+  const globalOutcome = normalizeOutcomeToken(globalStatusRaw);
 
-  let outcome: ChatCallLogPayload['outcome'] = 'unknown';
-  if (statusRaw === 'missed' || statusRaw === 'no_answer' || statusRaw === 'unanswered') {
+  // Personalized participant outcome resolution:
+  // Global call lifecycle status and viewer-specific participant_status are distinct.
+  let outcome: ChatCallLogPayload['outcome'] = globalOutcome;
+  let personalizedOverride = false;
+  if (pStatusLower === 'missed' || pStatusLower === 'no_answer' || pStatusLower === 'unanswered') {
     outcome = 'missed';
-  } else if (statusRaw === 'rejected' || statusRaw === 'declined') {
+    personalizedOverride = globalOutcome !== 'missed';
+  } else if (pStatusLower === 'rejected' || pStatusLower === 'declined') {
     outcome = 'rejected';
-  } else if (statusRaw === 'cancelled' || statusRaw === 'canceled') {
-    outcome = 'cancelled';
-  } else if (statusRaw === 'failed' || statusRaw === 'error') {
-    outcome = 'failed';
-  } else if (statusRaw === 'ongoing' || statusRaw === 'active' || statusRaw === 'in_progress') {
-    outcome = 'ongoing';
-  } else if (statusRaw === 'ended') {
-    outcome = 'ended';
-  } else if (statusRaw === 'completed' || statusRaw === 'answered') {
-    outcome = 'completed';
+    personalizedOverride = globalOutcome !== 'rejected';
+  } else if (
+    pStatusLower === 'left' ||
+    pStatusLower === 'joined' ||
+    pStatusLower === 'completed' ||
+    pStatusLower === 'answered'
+  ) {
+    if (globalOutcome === 'missed') {
+      outcome = 'completed';
+      personalizedOverride = true;
+    } else if (globalOutcome === 'unknown') {
+      outcome = 'completed';
+    }
+  } else if (!pStatusLower && globalOutcome === 'unknown') {
+    outcome = 'unknown';
   }
 
   const rawEventKind = (readString(src, ['event_kind', 'eventKind', 'event']) || '').toLowerCase();
@@ -293,7 +328,22 @@ export function normalizeCallChatLogPayload(
             : 'incoming'
           : undefined;
 
-  const callId = readNumber(src, ['call_id', 'callId']);
+  const rawMsgId = rawMsg.id ?? rawMsg.msg_id ?? rawMsg.message_id;
+  const reservedCallId = extractBackendCallEventCallId(rawMsgId);
+  const explicitCallIdRaw = readNumber(src, ['call_id', 'callId']);
+  const validExplicitCallId =
+    explicitCallIdRaw !== undefined &&
+    Number.isSafeInteger(explicitCallIdRaw) &&
+    explicitCallIdRaw > 0
+      ? explicitCallIdRaw
+      : undefined;
+  // Prefer valid explicit call_id; fall back to reserved backend call-event-<id> suffix.
+  // If explicit call_id contradicts the reserved suffix, treat conservatively as undefined.
+  const callId =
+    validExplicitCallId !== undefined && reservedCallId !== undefined && validExplicitCallId !== reservedCallId
+      ? undefined
+      : (validExplicitCallId ?? reservedCallId);
+  const canRejoin = readBoolean(src, ['can_rejoin', 'canRejoin']);
   const rawDuration = readNumber(src, ['duration_seconds', 'duration', 'durationSeconds']);
   const startedAt = normalizeChatTimestamp({
     timestamp_ist: src.started_at as string | undefined,
@@ -334,7 +384,7 @@ export function normalizeCallChatLogPayload(
       ? rawContent.trim()
       : undefined;
 
-  let summaryText = plainFallback;
+  let summaryText = personalizedOverride ? undefined : plainFallback;
   if (!summaryText) {
     if (outcome === 'missed') {
       summaryText = callMode === 'group' && !participantStatus ? `${groupPrefix}${labelType} Ended` : `Missed ${groupPrefix}${labelType}`;
@@ -362,7 +412,7 @@ export function normalizeCallChatLogPayload(
   }
 
   return {
-    callId: callId !== undefined && callId > 0 ? Math.trunc(callId) : undefined,
+    callId,
     callType,
     callMode,
     outcome,
@@ -376,6 +426,7 @@ export function normalizeCallChatLogPayload(
     startedAt,
     connectedAt,
     endedAt,
+    ...(canRejoin !== undefined ? { canRejoin } : {}),
     summaryText,
   };
 }
@@ -513,7 +564,7 @@ function parseStrictDurationToken(raw: string): number | undefined {
  * Note: edit denial (`isEditable: false`) for matching `call-event-<n>` IDs remains
  * active regardless of this setting, matching the confirmed HTTP 403 server rule.
  */
-export const LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED = false;
+export const LEGACY_CALL_EVENT_CARD_COMPAT_ENABLED = true;
 
 /**
  * Narrow backward-compatible adapter for confirmed backend-issued legacy
@@ -570,6 +621,7 @@ export function normalizeLegacyCallEventMessage(
   })();
 
   return {
+    callId: extractBackendCallEventCallId(rawId),
     callType,
     outcome,
     eventKind,
