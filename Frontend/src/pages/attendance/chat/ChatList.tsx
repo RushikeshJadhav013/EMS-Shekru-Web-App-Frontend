@@ -1,30 +1,48 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Plus, Search, Users, MessageCircle, Settings2 } from 'lucide-react';
+import { Plus, Search, Users, MessageCircle, Settings2, Phone, AlertCircle, RefreshCw } from 'lucide-react';
 import { useChat } from '@/contexts/ChatContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTheme } from '@/contexts/ThemeContext';
+import { useCall } from '@/contexts/CallContext';
+import { CallHistory } from '@/components/chat/calling/CallHistory';
 import { chatService } from '@/services/chatService';
+import { resolveSafeProfilePhotoUrl } from '@/lib/api';
+import { SAFE_ERROR_MESSAGES } from '@/utils/safeUserError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
-import { formatChatTimestampIST } from '@/utils/timezone';
+import { formatISTChatSummaryTimestamp } from '@/utils/istCalendar';
+import { sortChatsByRecency } from '@/services/chat/chatStateHelpers';
 import { cn } from '@/lib/utils';
-import AddChatModal from '../../components/chat/AddChatModal';
-import ChatTypeSelectorModal from '../../components/chat/ChatTypeSelectorModal';
+import { getChatNavigationUrl } from '@/utils/navigation';
+import AddChatModal from '@/components/chat/AddChatModal';
+import ChatTypeSelectorModal from '@/components/chat/ChatTypeSelectorModal';
 
 const ChatList: React.FC = () => {
   const navigate = useNavigate();
   const { chatId: activeChatId } = useParams();
-  const { chats, isLoading, setActiveChat, availableUsers } = useChat();
+  const {
+    chats,
+    isLoading,
+    chatsLoadStatus,
+    chatsError,
+    retryLoadChats,
+    setActiveChat,
+    activeChat,
+    availableUsers,
+    getUserPresence,
+  } = useChat();
   const { user } = useAuth();
   const { themeMode } = useTheme();
+  const { callHistory } = useCall();
   const [searchTerm, setSearchTerm] = useState('');
   const [showAddChatModal, setShowAddChatModal] = useState(false);
   const [showTypeSelector, setShowTypeSelector] = useState(false);
   const [selectedType, setSelectedType] = useState<'individual' | 'group'>('individual');
-  const [filter, setFilter] = useState<'all' | 'individual' | 'group'>('all');
+  const [filter, setFilter] = useState<'all' | 'individual' | 'group' | 'calls'>('all');
+
 
   const permissions = user ? chatService.getChatPermissions(user.role) : null;
   const isDark = themeMode === 'dark' || (themeMode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -61,24 +79,20 @@ const ChatList: React.FC = () => {
   };
 
   const getChatAvatar = (chat: any) => {
-    if (chat.type === 'group') return chat.groupAvatar || '';
+    if (chat.type === 'group') return resolveSafeProfilePhotoUrl(chat.groupAvatar) || '';
     const currentUserId = user?.id?.toString();
     const otherParticipant = chat.participants?.find((p: any) => p.userId?.toString() !== currentUserId);
     if (otherParticipant && availableUsers) {
       const userData = availableUsers.find(u => u.id?.toString() === otherParticipant.userId?.toString());
-      return userData?.profilePhoto || '';
+      return resolveSafeProfilePhotoUrl(userData?.profilePhoto || otherParticipant.profilePhoto) || '';
     }
     return '';
   };
 
   // Show all chats from API without de-duplication - sorted by most recent
   const filteredChats = useMemo(() => {
-    // Sort chats by updatedAt (most recent first)
-    const sortedChats = [...chats].sort((a, b) => {
-      const dateA = new Date(a.updatedAt || a.createdAt).getTime();
-      const dateB = new Date(b.updatedAt || b.createdAt).getTime();
-      return dateB - dateA;
-    });
+    // Sort chats by updatedAt (most recent first) using the shared recency helper
+    const sortedChats = sortChatsByRecency(chats);
 
     return sortedChats.filter(chat => {
       // Type filter
@@ -112,15 +126,19 @@ const ChatList: React.FC = () => {
 
   const handleChatClick = (chat: any) => {
     setActiveChat(chat);
-    const slug = localStorage.getItem('company_slug');
-    const basePath = slug && user?.role === 'admin' ? `/${slug}/${user?.role}/chat` : `/${user?.role}/chat`;
-    navigate(`${basePath}/${chat.id}`);
+    const { url, state } = getChatNavigationUrl(user?.role, chat.id);
+    navigate(url, state ? { state } : undefined);
   };
 
   const getLastMessagePreview = (chat: any) => {
     if (!chat || !chat.lastMessage) {
       if (chat?.unreadCount > 0) return 'New message received';
       return 'No messages yet';
+    }
+
+    if (typeof chat.lastMessage !== 'string' && chat.lastMessage.messageType === 'call_log') {
+      const summary = chat.lastMessage.callLog?.summaryText || chat.lastMessage.content || 'Call summary';
+      return summary.trim().startsWith('{') ? '📞 Call summary' : summary;
     }
 
     // Try to extract content flexibly, in case backend sends it directly as a string or inside an object
@@ -167,7 +185,11 @@ const ChatList: React.FC = () => {
     return fullPreview.length > 65 ? `${fullPreview.substring(0, 65)}...` : fullPreview;
   };
 
-  if (isLoading && chats.length === 0) {
+  const showInitialSkeleton =
+    chats.length === 0 &&
+    (isLoading || chatsLoadStatus === 'INITIALIZING' || chatsLoadStatus === 'LOADING');
+
+  if (showInitialSkeleton) {
     return (
       <div className="flex flex-col h-full bg-inherit">
         <div className="p-6 space-y-4">
@@ -192,67 +214,68 @@ const ChatList: React.FC = () => {
   return (
     <div className={cn("flex flex-col h-full overflow-hidden", themeClasses.background)}>
       {/* Header Area */}
-      <div className={cn("p-4 lg:p-5 border-b", themeClasses.headerBg, themeClasses.border)}>
-        <div className="flex items-center justify-between mb-5">
+      <div className={cn("p-4 border-b", themeClasses.headerBg, themeClasses.border)}>
+        <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex items-center justify-center h-9 w-9 rounded-xl bg-green-500 shadow-lg shadow-green-500/20">
-              <MessageCircle className="h-4.5 w-4.5 text-white" />
+            <div className="flex items-center justify-center h-9 w-9 rounded-xl bg-emerald-500 shadow-md shadow-emerald-500/20">
+              <MessageCircle className="h-[18px] w-[18px] text-white" />
             </div>
-            <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>Messages</h1>
+            <h1 className={cn("text-base font-bold tracking-tight", themeClasses.text)}>Messages</h1>
           </div>
           <Button
             variant="ghost"
             size="icon"
             onClick={() => setShowTypeSelector(true)}
-            className="h-9 w-9 rounded-full hover:bg-green-500/10 hover:text-green-500 transition-colors"
+            className="h-9 w-9 rounded-full hover:bg-emerald-500/10 hover:text-emerald-500 transition-colors"
           >
-            <Plus className="h-4.5 w-4.5" />
+            <Plus className="h-[18px] w-[18px]" />
           </Button>
         </div>
 
         <div className="relative group">
           <Search className={cn("absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 transition-colors",
-            searchTerm ? "text-green-500" : themeClasses.textSecondary)} />
+            searchTerm ? "text-emerald-500" : themeClasses.textSecondary)} />
           <Input
-            placeholder="Search team..." style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+            placeholder="Search team or messages..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className={cn(
-              "pl-9 pr-3 py-4.5 rounded-xl border-0 shadow-inner text-xs font-semibold focus-visible:ring-1 focus-visible:ring-green-500/30 transition-all",
+              "pl-9 pr-3 py-2 h-9 rounded-xl border-0 shadow-inner text-xs font-medium focus-visible:ring-1 focus-visible:ring-emerald-500/30 transition-all",
               themeClasses.inputBg,
               themeClasses.text
             )}
           />
         </div>
 
-        <div className="flex gap-2 mt-4 overflow-x-auto pb-1 custom-scrollbar-hide no-scrollbar">
+        <div className="flex flex-wrap items-center gap-1 mt-3.5 w-full">
           {[
             { id: 'all', label: 'All', icon: MessageCircle, count: chatCounts.all },
             { id: 'individual', label: 'Direct', icon: MessageCircle, count: chatCounts.individual },
             { id: 'group', label: 'Groups', icon: Users, count: chatCounts.group },
+            { id: 'calls', label: 'Calls', icon: Phone, count: callHistory.length },
           ].map((type) => {
             const Icon = type.icon;
             const isSelected = filter === type.id;
             return (
               <button
                 key={type.id}
+                type="button"
                 onClick={() => setFilter(type.id as any)}
                 className={cn(
-                  "flex items-center gap-2 px-3.5 py-2 rounded-xl uppercase tracking-wider transition-all duration-300 border flex-shrink-0 animate-in fade-in slide-in-from-left-2",
+                  "flex-auto inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-full text-[10px] font-semibold uppercase tracking-tight transition-all duration-200 border animate-in fade-in whitespace-nowrap",
                   isSelected
-                    ? "bg-green-500 border-green-500 text-white shadow-lg shadow-green-500/20"
+                    ? "bg-emerald-500 border-emerald-500 text-white shadow-sm shadow-emerald-500/20"
                     : isDark
                       ? "bg-slate-800/40 border-slate-700/50 text-slate-400 hover:border-slate-600 hover:bg-slate-800/60"
-                      : "bg-white border-slate-200 text-slate-500 hover:border-slate-300 hover:bg-gray-50"
+                      : "bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-gray-50"
                 )}
-                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: isSelected ? "#FFFFFF" : "#000000", fontSize: "14px", fontWeight: "bold" }}
               >
-                <Icon className={cn("h-3 w-3", isSelected ? "text-white" : "text-green-500")} />
-                <span>{type.label}</span>
+                <Icon className={cn("h-3 w-3 shrink-0", isSelected ? "text-white" : "text-emerald-500")} />
+                <span className="whitespace-nowrap font-bold">{type.label}</span>
                 {type.count > 0 && (
                   <span className={cn(
-                    "ml-1 px-1.5 py-0.5 rounded-md text-[9px] font-black",
-                    isSelected ? "bg-white/20 text-white" : "bg-green-500/10 text-green-500"
+                    "px-1 py-0.5 rounded-md text-[9px] font-extrabold shrink-0 leading-none",
+                    isSelected ? "bg-white/20 text-white" : "bg-emerald-500/10 text-emerald-500"
                   )}>
                     {type.count}
                   </span>
@@ -263,9 +286,66 @@ const ChatList: React.FC = () => {
         </div>
       </div>
 
-      {/* Conversations List */}
-      <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
-        {filteredChats.length === 0 ? (
+      {/* Conversations List or Call History */}
+      {filter === 'calls' ? (
+        <CallHistory
+          isDark={isDark}
+          onSelectChat={(cid) => {
+            const found = chats.find((c) => String(c.id) === String(cid));
+            if (found) handleChatClick(found);
+          }}
+        />
+      ) : (
+        <div className="flex-1 overflow-y-auto px-4 py-2 space-y-1 custom-scrollbar">
+        {chatsError && chats.length > 0 && (
+          <div
+            className={cn(
+              "mb-2 rounded-xl border px-3 py-2 text-[11px] flex items-center justify-between gap-2",
+              isDark
+                ? "bg-amber-950/30 border-amber-800/50 text-amber-200"
+                : "bg-amber-50 border-amber-200 text-amber-800"
+            )}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{chatsError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void retryLoadChats();
+              }}
+              className="text-[11px] font-semibold underline shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+        {(chatsLoadStatus === 'NETWORK_ERROR' || chatsLoadStatus === 'UNAUTHORIZED') && chats.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-64 text-center px-4">
+            <div className="p-4 rounded-2xl bg-rose-500/10 mb-4">
+              <AlertCircle className="h-9 w-9 text-rose-500" />
+            </div>
+            <p className={cn("text-sm font-semibold mb-1", themeClasses.text)}>
+              {chatsLoadStatus === 'UNAUTHORIZED' ? 'Access Restricted' : 'Unable to Load Chats'}
+            </p>
+            <p className={cn("text-xs leading-relaxed mb-4 max-w-[240px]", themeClasses.textSecondary)}>
+              {chatsError || SAFE_ERROR_MESSAGES.CHAT_LOAD}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                void retryLoadChats();
+              }}
+              className="h-8 px-3 text-xs font-semibold rounded-xl gap-1.5"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          </div>
+        ) : filteredChats.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-64 text-center px-4">
             <div className="p-5 rounded-2xl bg-slate-100 dark:bg-slate-800/50 mb-4">
               <Users className="h-10 w-10 text-slate-400" />
@@ -277,11 +357,12 @@ const ChatList: React.FC = () => {
           </div>
         ) : (
           filteredChats.map((chat) => {
-            const isActive = activeChatId === chat.id?.toString();
+            const isActive = (activeChat?.id && String(activeChat.id) === String(chat.id)) || (activeChatId && String(activeChatId) === String(chat.id));
             const otherParticipant = chat.type === 'individual'
               ? chat.participants?.find((p: any) => p.userId?.toString() !== user?.id?.toString())
               : null;
-            const isOnline = otherParticipant?.isOnline === true;
+            const livePresence = otherParticipant ? getUserPresence(otherParticipant.userId) : undefined;
+            const isOnline = livePresence ?? otherParticipant?.isOnline;
 
             return (
               <div
@@ -305,42 +386,60 @@ const ChatList: React.FC = () => {
                   )}>
                     <AvatarImage src={getChatAvatar(chat)} />
                     <AvatarFallback className="bg-gradient-to-br from-green-500 to-green-600 text-white font-black text-xs">
-                      {getChatName(chat).charAt(0).toUpperCase()}
+                      {getChatName(chat).trim().charAt(0).toUpperCase() || 'C'}
                     </AvatarFallback>
                   </Avatar>
-                  <div className={cn(
-                    "absolute -bottom-0.5 -right-0.5 h-3 w-3 border rounded-full",
-                    isDark ? "border-[#0a1628]" : "border-white",
-                    chat.type === 'group' ? "bg-indigo-500" : isOnline ? "bg-green-500" : "bg-slate-300 dark:bg-slate-600"
-                  )}>
+                  <div
+                    title={
+                      chat.type === 'group'
+                        ? 'Group chat'
+                        : isOnline === true
+                          ? 'Online'
+                          : isOnline === false
+                            ? 'Offline'
+                            : 'Presence unknown'
+                    }
+                    className={cn(
+                      "absolute -bottom-0.5 -right-0.5 h-3 w-3 border rounded-full",
+                      isDark ? "border-[#0a1628]" : "border-white",
+                      chat.type === 'group'
+                        ? "bg-indigo-500"
+                        : isOnline === true
+                          ? "bg-green-500"
+                          : "bg-slate-300 dark:bg-slate-600"
+                    )}
+                  >
                     {chat.type === 'group' && <Users className="h-1.5 w-1.5 text-white absolute inset-0 m-auto" />}
                   </div>
                 </div>
 
                 <div className="flex-1 ml-3 min-w-0">
                   <div className="flex items-center justify-between mb-0.5">
-                    <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: isActive ? "#22C55E" : "#000000", fontSize: "14px", fontWeight: "bold" }} className="truncate tracking-tight transition-colors">
+                    <h3 className={cn("truncate tracking-tight transition-colors text-sm font-semibold", isActive ? "text-emerald-600 dark:text-emerald-400 font-bold" : themeClasses.text)}>
                       {getChatName(chat)}
                     </h3>
                     {chat.lastMessage ? (
-                      <span className={cn("text-[10px] font-medium", themeClasses.textSecondary)}>
-                        {formatChatTimestampIST(chat.lastMessage.timestamp)}
+                      <span className={cn("text-[10px] font-medium flex-shrink-0 ml-1.5", themeClasses.textSecondary)}>
+                        {formatISTChatSummaryTimestamp(chat.lastMessage.timestamp, { fallback: '' })}
                       </span>
                     ) : (
-                      <span className="text-[10px] opacity-0">Hidden</span>
+                      <span className="text-[10px] opacity-0 flex-shrink-0">Hidden</span>
                     )}
                   </div>
                   <div className="flex items-center justify-between">
-                    <p className={cn("truncate text-xs font-medium max-w-[200px] lg:max-w-[280px]", themeClasses.textSecondary)}>
+                    <p className={cn("truncate text-xs font-normal flex-1 min-w-0 mr-2", themeClasses.textSecondary)}>
                       {chat.type === 'group'
                         ? (chat.participants?.map((p: any) => {
+                          if (String(p.userId) === String(user?.id)) {
+                            return user?.name || p.userName || 'You';
+                          }
                           const userDetails = availableUsers?.find((u: any) => u.id?.toString() === p.userId?.toString());
                           return userDetails?.name || p.userName || 'Member';
                         }).join(', ') || 'No members')
                         : getLastMessagePreview(chat)}
                     </p>
                     {chat.unreadCount > 0 && (
-                      <Badge className="h-4 min-w-[16px] px-1 bg-green-500 hover:bg-green-600 text-[9px] font-black pointer-events-none">
+                      <Badge className="h-4 min-w-[18px] px-1.5 bg-[#25d366] hover:bg-[#25d366] text-white text-[10px] font-bold rounded-full pointer-events-none flex-shrink-0 flex items-center justify-center">
                         {chat.unreadCount}
                       </Badge>
                     )}
@@ -350,7 +449,8 @@ const ChatList: React.FC = () => {
             );
           })
         )}
-      </div>
+        </div>
+      )}
 
       <ChatTypeSelectorModal
         isOpen={showTypeSelector}

@@ -14,7 +14,7 @@ function Calendar({ className, classNames, showOutsideDays = false, ...props }: 
       className={cn("p-0", className)}
       firstWeekContainsDate={1}
       classNames={{
-        months: "flex flex-col sm:flex-row",
+        months: "flex flex-col sm:flex-row w-full",
         month: "space-y-2 w-full",
         caption: "flex justify-between items-center pt-1 relative mb-3 px-1",
         caption_label: "text-xs font-medium text-slate-600 dark:text-slate-300",
@@ -28,19 +28,19 @@ function Calendar({ className, classNames, showOutsideDays = false, ...props }: 
         table: "w-full border-collapse space-y-0.5",
         head_row: "grid grid-cols-7 gap-0.5 w-full mb-1",
         head_cell: "text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider py-1 text-center h-6 flex items-center justify-center",
-        row: "grid grid-cols-7 gap-0.5 w-full",
-        cell: "relative p-0 text-center text-xs focus-within:relative focus-within:z-20 h-8 w-full [&:has([aria-selected])]:bg-gradient-to-r [&:has([aria-selected])]:from-blue-50 [&:has([aria-selected])]:to-indigo-50 dark:[&:has([aria-selected])]:from-blue-950/30 dark:[&:has([aria-selected])]:to-indigo-950/30",
+        row: "grid grid-cols-7 gap-0.5 w-full mt-1",
+        cell: "relative p-0 text-center text-xs focus-within:relative focus-within:z-20 h-9 w-full flex items-center justify-center",
         day: cn(
           buttonVariants({ variant: "ghost" }),
-          "h-8 w-full p-0 font-normal rounded-md transition-all duration-200 hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 hover:shadow-sm text-xs"
+          "relative h-8 w-8 p-0 font-normal rounded-lg transition-all duration-200 hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 hover:shadow-sm text-xs flex items-center justify-center"
         ),
         day_range_end: "day-range-end rounded-r-md",
         day_selected:
-          "bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-semibold shadow-md hover:from-blue-700 hover:to-indigo-700 hover:shadow-lg",
+          "bg-gradient-to-br from-blue-600 to-indigo-600 !text-white font-semibold shadow-md hover:from-blue-700 hover:to-indigo-700 hover:text-white hover:shadow-lg focus:bg-blue-600 focus:text-white",
         day_today: "bg-gradient-to-br from-amber-100 to-orange-100 dark:from-amber-900/40 dark:to-orange-900/40 text-amber-900 dark:text-amber-100 font-bold ring-1 ring-amber-400 dark:ring-amber-600 shadow-sm",
         day_outside:
-          "day-outside text-slate-300 dark:text-slate-700 opacity-30",
-        day_disabled: "text-slate-200 dark:text-slate-800 opacity-30 cursor-not-allowed",
+          "day-outside text-slate-400 dark:text-slate-600 opacity-45",
+        day_disabled: "text-slate-400 dark:text-slate-500 opacity-50 cursor-not-allowed hover:bg-transparent hover:shadow-none",
         day_range_middle: "aria-selected:bg-gradient-to-r aria-selected:from-blue-100 aria-selected:to-indigo-100 dark:aria-selected:from-blue-900/30 dark:aria-selected:to-indigo-900/30 aria-selected:text-blue-700 dark:aria-selected:text-blue-300 rounded-none",
         day_hidden: "invisible",
         ...classNames,

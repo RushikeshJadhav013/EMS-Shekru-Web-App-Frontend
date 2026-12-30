@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { useLocation } from "react-router-dom";
@@ -36,6 +36,12 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Table,
   TableBody,
   TableCell,
@@ -55,6 +61,7 @@ import {
   Pause,
   PlayCircle,
   Calendar,
+  CalendarDays,
   User,
   Filter,
   Search,
@@ -84,17 +91,231 @@ import {
   ClipboardList,
   LayoutGrid,
   Eye,
+  Users,
+  Check,
+  X,
+  Sparkles,
+  Layers,
 } from "lucide-react";
 import { format } from "date-fns";
+import { jsPDF } from "jspdf";
 import {
-  formatIST,
-  formatDateTimeIST,
-  formatDateIST,
-  todayIST,
-  parseToIST,
-  nowIST,
-} from "@/utils/timezone";
-import { apiService, API_BASE_URL } from "@/lib/api";
+  addCalendarDaysYMD,
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatInstantInIST,
+  getISTDateGroupLabel,
+  getISTTodayAsLocalPickerDate,
+  getISTYearMonthDay,
+  getTodayISTYMD,
+} from "@/utils/istCalendar";
+import { useISTTodayYMD } from "@/hooks/useServerTime";
+import {
+  extractTaskBackendOverdue,
+  resolveEffectiveTaskStatus,
+  resolveTaskOverdue,
+} from "@/utils/taskOverdue";
+import { getSyncedNowDate } from "@/services/serverTime";
+import { apiService, TaskAttachmentOut, TaskCommentOut } from "@/lib/api";
+import { ExportTaskReportModal } from "@/components/tasks/ExportTaskReportModal";
+import {
+  buildExportEmployeeOptions,
+  buildExportProjectOptions,
+} from "@/utils/taskReportExport";
+import { TaskCommentAttachment } from "@/components/tasks/TaskCommentAttachment";
+import {
+  getEmployeeLookupScopeKey,
+  isValidNumericEmployeeId,
+  shouldResolveHistoryUserField,
+} from "@/utils/employeeLookup";
+import {
+  buildEditAttachmentSavePlan,
+  classifyAttachmentHttpError,
+  computeMissingFilesForRetry,
+  extractUniqueValidTaskIds,
+  mapDedicatedAttachmentToItem,
+  mergeDedicatedAndLegacyAttachments,
+  runWithConcurrency,
+} from "@/utils/taskAttachments";
+import {
+  ALLOWED_TASK_IMAGE_ACCEPT,
+  downloadTaskAttachment,
+  formatFileSize,
+  getTaskImageValidationError,
+  MAX_TASK_ATTACHMENTS_PER_REQUEST,
+  revokeTaskImages,
+  TaskAttachmentItem,
+  TaskDetailsImagesSection,
+  TaskImagePreviewDialog,
+  TaskImageUploadSection,
+  TemporaryTaskImage,
+  toTaskAttachmentItem,
+  validateTaskImageFiles,
+} from "@/components/tasks/TaskImageAttachments";
+
+const TASK_ATTACHMENT_MARKER = "[Task Attachment]";
+
+const isImageAttachmentRecord = (
+  comment: TaskCommentOut | Record<string, unknown> | null | undefined,
+): boolean => {
+  if (!comment) return false;
+  const rec = comment as Record<string, unknown>;
+  if (!rec.file_url && !rec.file_name) return false;
+  const mime = String(rec.file_type || "").toLowerCase();
+  if (["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(mime)) return true;
+  const target = String(rec.file_name || rec.file_url || "").toLowerCase();
+  return [".jpg", ".jpeg", ".png", ".webp"].some((ext) =>
+    target.endsWith(ext),
+  );
+};
+
+const areTaskCommentsEqual = (a: TaskCommentOut, b: TaskCommentOut): boolean =>
+  a.id === b.id &&
+  (a.comment ?? null) === (b.comment ?? null) &&
+  (a.file_url ?? null) === (b.file_url ?? null) &&
+  (a.file_name ?? null) === (b.file_name ?? null) &&
+  (a.file_type ?? null) === (b.file_type ?? null) &&
+  (a.file_size ?? null) === (b.file_size ?? null) &&
+  (a.updated_at ?? null) === (b.updated_at ?? null) &&
+  a.created_at === b.created_at;
+
+const mergeCreatedComments = (
+  prev: TaskCommentOut[],
+  created: TaskCommentOut[],
+): TaskCommentOut[] => {
+  if (!Array.isArray(created) || created.length === 0) return prev;
+  const existingIds = new Set(prev.map((c) => c.id));
+  const additions = created.filter((c) => !existingIds.has(c.id));
+  return additions.length > 0 ? [...prev, ...additions] : prev;
+};
+
+const isCommentEdited = (comment: TaskCommentOut): boolean => {
+  if (!comment.updated_at || !comment.created_at) return false;
+  if (comment.updated_at === comment.created_at) return false;
+  const createdMs = new Date(comment.created_at).getTime();
+  const updatedMs = new Date(comment.updated_at).getTime();
+  if (Number.isNaN(createdMs) || Number.isNaN(updatedMs)) {
+    return comment.updated_at !== comment.created_at;
+  }
+  return Math.abs(updatedMs - createdMs) > 1000;
+};
+
+const validateTaskImageSelection = (
+  incomingFiles: FileList | File[],
+  existingPending: TemporaryTaskImage[],
+): { accepted: TemporaryTaskImage[]; errors: string[] } => {
+  const { validFiles, errors } = validateTaskImageFiles(
+    incomingFiles,
+    existingPending.map((existing) => existing.file),
+  );
+
+  const accepted: TemporaryTaskImage[] = validFiles.map((file) => ({
+    id: `temp-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    file,
+    previewUrl: URL.createObjectURL(file),
+    name: file.name,
+    size: file.size,
+  }));
+
+  return { accepted, errors };
+};
+
+const buildTaskAttachmentsFromRecords = (
+  task: Pick<TaskWithPassMeta, "id" | "attachments">,
+  commentRecords: Array<TaskCommentOut | Record<string, unknown>>,
+  currentUserId?: string | number | null,
+): TaskAttachmentItem[] => {
+  const numericTaskId = Number(task.id);
+  const validTaskId = Number.isFinite(numericTaskId) && numericTaskId > 0 ? numericTaskId : undefined;
+  const items: TaskAttachmentItem[] = [];
+
+  commentRecords.forEach((rawComment) => {
+    const comment = rawComment as Record<string, unknown>;
+    if (comment.comment !== TASK_ATTACHMENT_MARKER || !isImageAttachmentRecord(comment)) {
+      return;
+    }
+    const rawUrl = String(comment.file_url || "").trim();
+    const isDeadBlob = rawUrl.startsWith("blob:");
+    const hasFileName = typeof comment.file_name === "string" && comment.file_name.trim().length > 0;
+    items.push({
+      id: `comment-att-${String(comment.id)}`,
+      taskId: validTaskId,
+      commentId: Number(comment.id),
+      name: hasFileName
+        ? String(comment.file_name)
+        : `attachment-${String(comment.id)}.png`,
+      size: typeof comment.file_size === "number" ? comment.file_size : null,
+      mimeType: typeof comment.file_type === "string" ? comment.file_type : null,
+      previewUrl: rawUrl,
+      source: "backend",
+      storageType: "comment",
+      uploadedBy: typeof comment.user_name === "string" ? comment.user_name : undefined,
+      uploadedAt: typeof comment.created_at === "string" ? comment.created_at : undefined,
+      cacheVersion:
+        typeof comment.updated_at === "string"
+          ? comment.updated_at
+          : typeof comment.created_at === "string"
+            ? comment.created_at
+            : undefined,
+      canDelete:
+        Boolean(currentUserId) &&
+        String(comment.user_id) === String(currentUserId),
+      isUnavailable: isDeadBlob || (!rawUrl && !hasFileName),
+      unavailableReason: isDeadBlob
+        ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
+        : !rawUrl && !hasFileName
+          ? "Attachment file path is missing on the server."
+          : undefined,
+    });
+  });
+
+  if (Array.isArray(task.attachments)) {
+    task.attachments.forEach((rawAtt, idx) => {
+      if (typeof rawAtt === "string") {
+        const url = rawAtt.trim();
+        if (!url) return;
+        const isDeadBlob = url.startsWith("blob:");
+        const derivedName = url.split("/").pop()?.split("?")[0] || `Attachment ${idx + 1}`;
+        items.push({
+          id: `task-att-${task.id}-${idx}`,
+          name: derivedName,
+          previewUrl: url,
+          source: "backend",
+          storageType: "legacy",
+          isUnavailable: isDeadBlob,
+          unavailableReason: isDeadBlob
+            ? "Original image was stored only in the creator's browser. Ask the task creator to re-upload it."
+            : undefined,
+        });
+      } else if (rawAtt && typeof rawAtt === "object") {
+        const obj = rawAtt as Record<string, unknown>;
+        const url = String(obj.file_url || obj.url || obj.previewUrl || "").trim();
+        const name = String(obj.file_name || obj.name || `Attachment ${idx + 1}`);
+        const isDeadBlob = !url || url.startsWith("blob:");
+        items.push({
+          id: `task-att-${task.id}-${String(obj.id ?? idx)}`,
+          name,
+          size: typeof obj.file_size === "number" ? obj.file_size : typeof obj.size === "number" ? obj.size : null,
+          mimeType:
+            typeof obj.file_type === "string"
+              ? obj.file_type
+              : typeof obj.mimeType === "string"
+                ? obj.mimeType
+                : null,
+          previewUrl: url,
+          source: "backend",
+          storageType: "legacy",
+          isUnavailable: isDeadBlob,
+          unavailableReason: isDeadBlob
+            ? "Original image was stored only in the creator's browser and is no longer accessible. Ask the task creator to re-upload it."
+            : undefined,
+        });
+      }
+    });
+  }
+
+  return items;
+};
 
 const ROLE_ORDER: UserRole[] = [
   "admin",
@@ -125,9 +346,12 @@ type BackendTask = {
   assigned_to_role?: string | null;
   assigned_by_role?: string | null;
   project_id?: number | null;
+  is_overdue?: boolean | null;
+  isOverdue?: boolean | null;
 };
 
 type TaskWithPassMeta = Omit<BaseTask, "projectId"> & {
+  rawStatus?: BaseTask["status"];
   lastPassedBy?: string;
   lastPassedTo?: string;
   lastPassNote?: string;
@@ -137,6 +361,7 @@ type TaskWithPassMeta = Omit<BaseTask, "projectId"> & {
   assignedToRole?: UserRole;
   assignedByRole?: UserRole;
   projectId?: number | null;
+  attachments?: unknown[];
 };
 
 type BackendEmployee = {
@@ -227,26 +452,23 @@ const frontendToBackendStatus: Record<BaseTask["status"], string> = {
 };
 
 const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
-  const nowIso = new Date().toISOString();
+  const nowIso = getSyncedNowDate().toISOString();
   const createdAt = task.created_at ?? nowIso;
   const updatedAt = task.updated_at ?? createdAt;
-  const deadlineIso = task.due_date
-    ? new Date(task.due_date).toISOString()
-    : "";
+  const deadlineYmd = extractCalendarYMD(task.due_date) ?? "";
+  const startYmd = extractCalendarYMD(task.start_date) ?? createdAt;
   const priority =
     backendToFrontendPriority[task.priority ?? "Medium"] ?? "medium";
   const statusRaw = backendToFrontendStatus[task.status ?? "Pending"] ?? "todo";
+  const backendIsOverdue = extractTaskBackendOverdue(task);
 
-  // Automatically determine if task is overdue based on deadline
-  let status = statusRaw;
-  if (statusRaw !== "completed" && statusRaw !== "cancelled" && task.due_date) {
-    const deadlineDate = new Date(task.due_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (deadlineDate < today) {
-      status = "overdue";
-    }
-  }
+  // Respect backend `is_overdue` as authoritative truth, falling back to Asia/Kolkata calendar date when null/missing.
+  const status = resolveEffectiveTaskStatus({
+    is_overdue: backendIsOverdue,
+    status: task.status ?? "Pending",
+    rawStatus: statusRaw,
+    due_date: deadlineYmd,
+  });
 
   const assignedTo =
     task.assigned_to !== undefined && task.assigned_to !== null
@@ -275,10 +497,13 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
     assignedTo,
     assignedBy,
     priority,
+    rawStatus: statusRaw,
     status,
-    deadline: deadlineIso,
-    startDate: task.start_date ? new Date(task.start_date).toISOString() : createdAt,
+    deadline: deadlineYmd,
+    startDate: startYmd,
     completedDate: status === "completed" ? updatedAt : undefined,
+    isOverdue: backendIsOverdue,
+    is_overdue: backendIsOverdue,
     tags: [],
     progress: 0,
     createdAt,
@@ -296,14 +521,103 @@ const mapBackendTaskToFrontend = (task: BackendTask): TaskWithPassMeta => {
       ? normalizeRole(task.assigned_by_role)
       : undefined,
     projectId: task.project_id ?? (task as any).projectId ?? (task as any).project?.project_id ?? (task as any).project?._id ?? null,
+    attachments: Array.isArray((task as any).attachments) ? (task as any).attachments : undefined,
   };
+};
+
+export const normalizeProjectIdValue = (value: unknown): string => {
+  if (value === undefined || value === null || value === "") return "";
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === "undefined" || trimmed === "null" || trimmed === "none") {
+    return "";
+  }
+  return trimmed;
+};
+
+/**
+ * Strictly checks whether a task belongs to the selected project by projectId
+ * (never matching by project name or unrelated fields).
+ */
+export const matchesSelectedProjectId = (
+  task: Pick<TaskWithPassMeta, "projectId"> & Record<string, any>,
+  projectId: string | number | null | undefined,
+): boolean => {
+  const targetPid = normalizeProjectIdValue(projectId);
+  if (!targetPid) return false;
+  const taskPid = normalizeProjectIdValue(
+    task?.projectId ?? task?.project_id ?? task?.project?.project_id ?? task?.project?._id,
+  );
+  return Boolean(taskPid && taskPid === targetPid);
+};
+
+/**
+ * Normalizes and strictly filters project tasks returned by GET /tasks/projects/{projectId}
+ * so tasks explicitly belonging to other projects are excluded and missing project_id fields
+ * are backfilled with the requested projectId.
+ */
+export const normalizeTasksForProject = (
+  rawTasks: BackendTask[],
+  projectId: string | number,
+): TaskWithPassMeta[] => {
+  if (!Array.isArray(rawTasks)) return [];
+  const targetPid = normalizeProjectIdValue(projectId);
+  const seen = new Set<string>();
+  const result: TaskWithPassMeta[] = [];
+
+  for (const raw of rawTasks) {
+    if (!raw || typeof raw !== "object") continue;
+    const mapped = mapBackendTaskToFrontend(raw);
+    const mappedPid = normalizeProjectIdValue(mapped.projectId);
+    if (mappedPid && targetPid && mappedPid !== targetPid) {
+      continue;
+    }
+    const taskKey = String(mapped.id);
+    if (seen.has(taskKey)) continue;
+    seen.add(taskKey);
+    const resolvedPid =
+      mapped.projectId !== null && mapped.projectId !== undefined
+        ? mapped.projectId
+        : !Number.isNaN(Number(projectId))
+          ? Number(projectId)
+          : null;
+    result.push({ ...mapped, projectId: resolvedPid });
+  }
+
+  return result;
+};
+
+/**
+ * Deduplicates and merges task arrays by task ID while preserving resolved projectId metadata.
+ */
+export const mergeTasksPreservingProject = (
+  primaryTasks: TaskWithPassMeta[],
+  supplementaryTasks: TaskWithPassMeta[],
+): TaskWithPassMeta[] => {
+  const byId = new Map<string, TaskWithPassMeta>();
+  for (const t of supplementaryTasks) {
+    if (!t) continue;
+    byId.set(String(t.id), t);
+  }
+  for (const t of primaryTasks) {
+    if (!t) continue;
+    const key = String(t.id);
+    const existing = byId.get(key);
+    byId.set(key, {
+      ...(existing || {}),
+      ...t,
+      projectId: t.projectId ?? existing?.projectId ?? null,
+    });
+  }
+  return Array.from(byId.values()).sort((a: any, b: any) => {
+    const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+    const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+    return dateB - dateA;
+  });
 };
 
 const formatDisplayDate = (date?: string | null) => {
   if (!date) return "No deadline";
-  const parsed = parseToIST(date);
-  if (!parsed) return "No deadline";
-  return formatDateIST(parsed, "MMM dd, yyyy");
+  return formatCalendarYMD(date, "MMM dd, yyyy", "No deadline");
 };
 
 const getStatusBadge = (status: BaseTask["status"] | string) => {
@@ -350,12 +664,7 @@ const getStatusBadge = (status: BaseTask["status"] | string) => {
 
 const formatDateForInput = (date?: string | null) => {
   if (!date) return "";
-  const parsed = new Date(date);
-  if (Number.isNaN(parsed.getTime())) return "";
-  const year = parsed.getFullYear();
-  const month = `${parsed.getMonth() + 1}`.padStart(2, "0");
-  const day = `${parsed.getDate()}`.padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return extractCalendarYMD(date) || "";
 };
 
 const formatRoleLabel = (role?: UserRole) => {
@@ -379,70 +688,35 @@ const formatRoleLabel = (role?: UserRole) => {
 const getCommentTimeDisplay = (createdAt?: string): string => {
   if (!createdAt) return "";
 
-  const commentDate = parseToIST(createdAt);
-  if (!commentDate) return "";
+  const commentYmd = formatInstantInIST(createdAt, "yyyy-MM-dd", "", { assumeNaiveIST: true });
+  if (!commentYmd) return "";
 
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const commentDateOnly = new Date(
-    commentDate.getFullYear(),
-    commentDate.getMonth(),
-    commentDate.getDate(),
-  );
+  const todayYmd = getTodayISTYMD();
+  const yesterdayYmd = addCalendarDaysYMD(todayYmd, -1);
 
   // If today, show time only
-  if (commentDateOnly.getTime() === today.getTime()) {
-    return formatDateTimeIST(commentDate, "hh:mm a");
+  if (commentYmd === todayYmd) {
+    return formatInstantInIST(createdAt, "hh:mm a", "", { assumeNaiveIST: true });
   }
 
   // If yesterday, show "Yesterday"
-  if (commentDateOnly.getTime() === yesterday.getTime()) {
+  if (yesterdayYmd && commentYmd === yesterdayYmd) {
     return "Yesterday";
   }
 
   // If within last 7 days, show day name
-  const daysDiff = Math.floor(
-    (today.getTime() - commentDateOnly.getTime()) / (1000 * 60 * 60 * 24),
-  );
-  if (daysDiff < 7) {
-    return formatDateTimeIST(commentDate, "EEEE");
+  const weekCutoffYmd = addCalendarDaysYMD(todayYmd, -6);
+  if (weekCutoffYmd && commentYmd > weekCutoffYmd && commentYmd <= todayYmd) {
+    return formatInstantInIST(createdAt, "EEEE", "", { assumeNaiveIST: true });
   }
 
   // Otherwise show date
-  return formatDateTimeIST(commentDate, "MMM dd, yyyy");
+  return formatInstantInIST(createdAt, "MMM dd, yyyy", "", { assumeNaiveIST: true });
 };
 
 // Get date separator for WhatsApp-style grouping
 const getDateSeparator = (createdAt?: string): string | null => {
-  if (!createdAt) return null;
-
-  const commentDate = parseToIST(createdAt);
-  if (!commentDate) return null;
-
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const commentDateOnly = new Date(
-    commentDate.getFullYear(),
-    commentDate.getMonth(),
-    commentDate.getDate(),
-  );
-
-  // If today
-  if (commentDateOnly.getTime() === today.getTime()) {
-    return "Today";
-  }
-
-  // If yesterday
-  if (commentDateOnly.getTime() === yesterday.getTime()) {
-    return "Yesterday";
-  }
-
-  // Otherwise show date
-  return formatDateTimeIST(commentDate, "MMM dd, yyyy");
+  return getISTDateGroupLabel(createdAt, { olderPattern: "MMM dd, yyyy", assumeNaiveIST: true });
 };
 
 const TaskManagement: React.FC = () => {
@@ -451,22 +725,59 @@ const TaskManagement: React.FC = () => {
   const { toast } = useToast();
   const location = useLocation();
   const { addNotification } = useNotifications();
+  const syncedTodayYMD = useISTTodayYMD();
+  const lastISTDateRef = useRef<string>(syncedTodayYMD);
   const [tasks, setTasks] = useState<TaskWithPassMeta[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [isOverdueFilterActive, setIsOverdueFilterActive] = useState(false);
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
+  const [createTaskImages, setCreateTaskImages] = useState<TemporaryTaskImage[]>([]);
+  const [createTaskImageError, setCreateTaskImageError] = useState<string | null>(null);
+  const [createUploadProgress, setCreateUploadProgress] = useState<{
+    completed: number;
+    total: number;
+    phaseLabel?: string;
+  } | null>(null);
+  const [pendingCreateRetryState, setPendingCreateRetryState] = useState<{
+    failedTaskIds: number[];
+    files: File[];
+    errorMessage: string;
+  } | null>(null);
+  const [isRetryingCreateUploads, setIsRetryingCreateUploads] = useState(false);
+  const [failedTaskAttachmentRetries, setFailedTaskAttachmentRetries] = useState<
+    Record<string, { files: File[]; message: string; isRetrying?: boolean }>
+  >({});
+  const [selectedTaskDedicatedAttachments, setSelectedTaskDedicatedAttachments] =
+    useState<TaskAttachmentOut[]>([]);
+  const [isLoadingDedicatedAttachments, setIsLoadingDedicatedAttachments] =
+    useState(false);
+  const [taskAttachmentsError, setTaskAttachmentsError] = useState<string | null>(null);
+  const [isUploadingTaskImages, setIsUploadingTaskImages] = useState(false);
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<string | null>(null);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [previewTaskImage, setPreviewTaskImage] = useState<TaskAttachmentItem | null>(null);
+  const createTaskImagesRef = useRef<TemporaryTaskImage[]>([]);
+  const taskAttachmentAbortRef = useRef<AbortController | null>(null);
+  const taskAttachmentReqRef = useRef(0);
+  const attachmentBlockedScopesRef = useRef<Map<string, 401 | 403 | 404>>(new Map());
   const [selectedTask, setSelectedTask] = useState<TaskWithPassMeta | null>(
     null,
   );
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"list" | "grid">("list");
+  const [projectViewMode, setProjectViewMode] = useState<"list" | "grid">("list");
+
   const [taskOwnershipFilter, setTaskOwnershipFilter] = useState<
     "all" | "received" | "created"
   >("received");
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] =
     useState<string>("all");
+  const [selectedProjectFilter, setSelectedProjectFilter] =
+    useState<string>("all");
+  const [isLoadingSelectedProjectTasks, setIsLoadingSelectedProjectTasks] =
+    useState<boolean>(false);
   const [activeViewTab, setActiveViewTab] = useState<"all" | "project">("all");
   const [newTask, setNewTask] = useState({
     title: "",
@@ -511,8 +822,15 @@ const TaskManagement: React.FC = () => {
   const userCacheRef = React.useRef<Map<string, EmployeeSummary>>(new Map());
   const [isLoadingTasks, setIsLoadingTasks] = useState(false);
   const [isProjectsLoading, setIsProjectsLoading] = useState(false);
+  const projectsRef = React.useRef<any[]>([]);
+  const selectedProjectRequestRef = React.useRef<number>(0);
+
+  useEffect(() => {
+    projectsRef.current = projects;
+  }, [projects]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const createTaskInFlightRef = React.useRef(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskWithPassMeta | null>(null);
@@ -526,6 +844,25 @@ const TaskManagement: React.FC = () => {
     projectId: "",
   });
   const [isUpdatingTask, setIsUpdatingTask] = useState(false);
+  const updateTaskInFlightRef = useRef(false);
+  const [editExistingAttachments, setEditExistingAttachments] = useState<TaskAttachmentItem[]>([]);
+  const [editOriginalDedicatedIds, setEditOriginalDedicatedIds] = useState<number[]>([]);
+  const [editAttachmentsLoadSucceeded, setEditAttachmentsLoadSucceeded] = useState(false);
+  const [isLoadingEditAttachments, setIsLoadingEditAttachments] = useState(false);
+  const [editNewImages, setEditNewImages] = useState<TemporaryTaskImage[]>([]);
+  const editNewImagesRef = useRef<TemporaryTaskImage[]>([]);
+  const [editPendingDeleteIds, setEditPendingDeleteIds] = useState<string[]>([]);
+  const [editAttachmentError, setEditAttachmentError] = useState<string | null>(null);
+  const [editUploadProgress, setEditUploadProgress] = useState<{
+    completed: number;
+    total: number;
+    phaseLabel?: string;
+  } | null>(null);
+  const [confirmDeleteEditAttachment, setConfirmDeleteEditAttachment] =
+    useState<TaskAttachmentItem | null>(null);
+  const [confirmRemoveAllEditAttachmentsOpen, setConfirmRemoveAllEditAttachmentsOpen] =
+    useState(false);
+  const editAttachmentRequestRef = useRef(0);
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [isPassDialogOpen, setIsPassDialogOpen] = useState(false);
   const [passTaskTarget, setPassTaskTarget] = useState<TaskWithPassMeta | null>(
@@ -564,10 +901,30 @@ const TaskManagement: React.FC = () => {
   const [isReassigning, setIsReassigning] = useState(false);
 
   // Task Comments State
-  const [taskComments, setTaskComments] = useState<any[]>([]);
+  const [taskComments, setTaskComments] = useState<TaskCommentOut[]>([]);
   const [newComment, setNewComment] = useState("");
   const [isLoadingComments, setIsLoadingComments] = useState(false);
   const [isPostingComment, setIsPostingComment] = useState(false);
+  const postingCommentInFlightRef = React.useRef(false);
+  const uploadingTaskImagesInFlightRef = React.useRef(false);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [editingCommentFile, setEditingCommentFile] = useState<File | null>(null);
+  const [isSavingCommentEdit, setIsSavingCommentEdit] = useState(false);
+  const editingCommentIdRef = React.useRef<number | null>(null);
+  const commentMutationSeqRef = React.useRef(0);
+  const activeTaskCommentsIdRef = React.useRef<number | null>(null);
+  const commentSyncInFlightRef = React.useRef(false);
+  const commentPollAbortRef = React.useRef<AbortController | null>(null);
+  const commentPollTimerRef = React.useRef<number | null>(null);
+  const commentBlockedScopesRef = React.useRef<Map<string, 403 | 404>>(new Map());
+  const commentConsecutiveFailuresRef = React.useRef(0);
+  const editAttachmentAbortRef = React.useRef<AbortController | null>(null);
+  const editCommentFileInputRef = React.useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    editingCommentIdRef.current = editingCommentId;
+  }, [editingCommentId]);
 
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -580,11 +937,11 @@ const TaskManagement: React.FC = () => {
     "all" | "monthly" | "quarterly" | "custom"
   >("all");
   const [exportMonth, setExportMonth] = useState<string>(
-    String(new Date().getMonth() + 1),
+    String(getISTYearMonthDay().month),
   );
   const [exportQuarter, setExportQuarter] = useState<string>("1");
   const [exportYear, setExportYear] = useState<string>(
-    String(new Date().getFullYear()),
+    String(getISTYearMonthDay().year),
   );
   const [exportStartDate, setExportStartDate] = useState("");
   const [exportEndDate, setExportEndDate] = useState("");
@@ -592,28 +949,213 @@ const TaskManagement: React.FC = () => {
   const [exportDepartmentFilter, setExportDepartmentFilter] =
     useState<string>("all");
   const [isExporting, setIsExporting] = useState(false);
+  const [isProjectExporting, setIsProjectExporting] = useState(false);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isTaskReportExportOpen, setIsTaskReportExportOpen] = useState(false);
+  const [isEmployeesLoading, setIsEmployeesLoading] = useState(false);
+  const [employeeLoadError, setEmployeeLoadError] = useState<string | null>(null);
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   // Pagination states
   const [taskCurrentPage, setTaskCurrentPage] = useState(1);
   const [taskItemsPerPage, setTaskItemsPerPage] = useState(10);
   const [projectCurrentPage, setProjectCurrentPage] = useState(1);
   const [projectItemsPerPage, setProjectItemsPerPage] = useState(10);
+  const [projectTaskPages, setProjectTaskPages] = useState<Record<string, number>>({});
   const [activeScopeError, setActiveScopeError] = useState(false);
   const [debugBranchId, setDebugBranchId] = useState(localStorage.getItem('branchId') || '');
   const [debugCompanyId, setDebugCompanyId] = useState(localStorage.getItem('companyId') || '');
 
-  const toggleProject = useCallback((projectId: string) => {
+  const toggleProject = useCallback((projectId: string | number) => {
+    const targetPid = String(projectId);
     setProjects((prevProjects) =>
       prevProjects.map((p) =>
-        p.project_id === projectId || p.id === projectId
+        String(p.project_id ?? p.id) === targetPid
           ? { ...p, isExpanded: !p.isExpanded }
           : p
       )
     );
+    setProjectTaskPages((pages) => ({ ...pages, [targetPid]: 1 }));
+  }, []);
+
+  const handleProjectFilterChange = useCallback(async (projectIdValue: string) => {
+    const normalized = projectIdValue && projectIdValue !== "all" ? String(projectIdValue) : "all";
+    setSelectedProjectFilter(normalized);
+    setTaskCurrentPage(1);
+    setProjectCurrentPage(1);
+    setProjectTaskPages(normalized !== "all" ? { [normalized]: 1 } : {});
+
+    if (normalized === "all") {
+      setIsLoadingSelectedProjectTasks(false);
+      return;
+    }
+
+    // Automatically expand the selected project card in Project Tasks view
+    setProjects((prev) =>
+      prev.map((p) =>
+        String(p.project_id ?? p.id) === normalized
+          ? { ...p, isExpanded: true }
+          : p
+      )
+    );
+
+    const numericPid = Number(normalized);
+    if (!Number.isFinite(numericPid) || numericPid <= 0) return;
+
+    const reqId = ++selectedProjectRequestRef.current;
+    setIsLoadingSelectedProjectTasks(true);
+    try {
+      const tasksData = await apiService.getProjectTasks(numericPid);
+      if (selectedProjectRequestRef.current !== reqId) return;
+
+      const rawList = Array.isArray(tasksData)
+        ? tasksData
+        : (tasksData as any)?.tasks || (tasksData as any)?.data || [];
+      const projectTasks = normalizeTasksForProject(rawList, numericPid);
+
+      setProjects((prev) =>
+        prev.map((p) =>
+          String(p.project_id ?? p.id) === normalized
+            ? { ...p, tasks: projectTasks, task_count: projectTasks.length, isExpanded: true }
+            : p
+        )
+      );
+
+      setTasks((prev) => mergeTasksPreservingProject(projectTasks, prev));
+    } catch (err) {
+      console.error(`Failed to fetch tasks for project ${normalized}`, err);
+    } finally {
+      if (selectedProjectRequestRef.current === reqId) {
+        setIsLoadingSelectedProjectTasks(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    createTaskImagesRef.current = createTaskImages;
+  }, [createTaskImages]);
+
+  useEffect(() => {
+    editNewImagesRef.current = editNewImages;
+  }, [editNewImages]);
+
+  useEffect(() => {
+    return () => {
+      revokeTaskImages(createTaskImagesRef.current);
+      revokeTaskImages(editNewImagesRef.current);
+    };
+  }, []);
+
+  const clearCreateTaskImages = useCallback(() => {
+    const toRevoke = createTaskImagesRef.current;
+    createTaskImagesRef.current = [];
+    setCreateTaskImages([]);
+    revokeTaskImages(toRevoke);
+    setCreateTaskImageError(null);
+    setPreviewTaskImage((prevPreview) => {
+      if (!prevPreview) return null;
+      const isCreatePreview = toRevoke.some(
+        (img) => img.id === prevPreview.id,
+      );
+      return isCreatePreview ? null : prevPreview;
+    });
+  }, []);
+
+  const handleCreateDialogOpenChange = useCallback(
+    (open: boolean) => {
+      setIsCreateDialogOpen(open);
+      if (!open) {
+        clearCreateTaskImages();
+        setCreateUploadProgress(null);
+        setPendingCreateRetryState(null);
+        setIsRetryingCreateUploads(false);
+      }
+    },
+    [clearCreateTaskImages],
+  );
+
+  const handleAddCreateTaskImages = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const { accepted, errors } = validateTaskImageSelection(
+        incomingFiles,
+        createTaskImagesRef.current,
+      );
+
+      if (accepted.length > 0) {
+        setCreateTaskImages((prev) => [...prev, ...accepted]);
+      }
+
+      if (errors.length > 0) {
+        const errorText = errors.join(" ");
+        setCreateTaskImageError(errorText);
+        toast({
+          title: "Image Upload Validation",
+          description: errorText,
+          variant: "destructive",
+        });
+      } else {
+        setCreateTaskImageError(null);
+      }
+    },
+    [toast],
+  );
+
+  const handleAddEditTaskNewImages = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const { accepted, errors } = validateTaskImageSelection(
+        incomingFiles,
+        editNewImagesRef.current,
+      );
+
+      if (accepted.length > 0) {
+        setEditNewImages((prev) => [...prev, ...accepted]);
+      }
+
+      if (errors.length > 0) {
+        const errorText = errors.join(" ");
+        setEditAttachmentError(errorText);
+        toast({
+          title: "Image Upload Validation",
+          description: errorText,
+          variant: "destructive",
+        });
+      } else {
+        setEditAttachmentError(null);
+      }
+    },
+    [toast],
+  );
+
+  const handleRemoveEditTaskNewImage = useCallback((imageId: string) => {
+    const target = editNewImagesRef.current.find((img) => img.id === imageId);
+    setEditNewImages((prev) => prev.filter((img) => img.id !== imageId));
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+    }
+    setPreviewTaskImage((prevPreview) =>
+      prevPreview?.id === imageId ? null : prevPreview,
+    );
+    setEditAttachmentError(null);
+  }, []);
+
+  const handleRemoveCreateTaskImage = useCallback((imageId: string) => {
+    const target = createTaskImagesRef.current.find((img) => img.id === imageId);
+    setCreateTaskImages((prev) => prev.filter((img) => img.id !== imageId));
+    if (target?.previewUrl) {
+      URL.revokeObjectURL(target.previewUrl);
+    }
+    setPreviewTaskImage((prevPreview) =>
+      prevPreview?.id === imageId ? null : prevPreview,
+    );
+    setCreateTaskImageError(null);
   }, []);
 
   const isCreateDisabled =
-    !newTask.title.trim() || !newTask.description.trim() || isSubmitting;
+    !newTask.title.trim() ||
+    !newTask.description.trim() ||
+    !newTask.deadline ||
+    newTask.assignedTo.length === 0 ||
+    isSubmitting;
 
   const userId = useMemo(() => {
     if (user?.id === undefined || user?.id === null) return null;
@@ -702,15 +1244,35 @@ const TaskManagement: React.FC = () => {
             const d = entry.details;
             if (!d) return;
 
-            const candidates = [
-              { id: entry.user_id, name: d.actor_name || d.user_name },
-              { id: d.from, name: d.from_name },
-              { id: d.to, name: d.to_name }
+            const candidates: Array<{
+              id: unknown;
+              name: unknown;
+              role: unknown;
+              allowed: boolean;
+            }> = [
+              {
+                id: entry.user_id,
+                name: d.actor_name || d.user_name,
+                role: d.actor_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "actor", entry.user_id),
+              },
+              {
+                id: d.from,
+                name: d.from_name,
+                role: d.from_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "from", d.from),
+              },
+              {
+                id: d.to,
+                name: d.to_name,
+                role: d.to_role,
+                allowed: shouldResolveHistoryUserField(entry.action, "to", d.to),
+              },
             ];
 
-            candidates.forEach(({ id, name }) => {
-              if (id && name && isNaN(Number(name))) {
-                const sid = String(id);
+            candidates.forEach(({ id, name, role, allowed }) => {
+              if (allowed && id && name && isNaN(Number(name))) {
+                const sid = String(id).trim();
                 const existing = next.get(sid);
                 if (!existing || (existing.name !== name && (existing.name.includes('#') || existing.name === sid))) {
                   next.set(sid, {
@@ -718,7 +1280,10 @@ const TaskManagement: React.FC = () => {
                     employeeId: existing?.employeeId || "",
                     name: String(name),
                     email: existing?.email || "",
-                    role: (d.actor_role || d.from_role || d.to_role) ? normalizeRole(d.actor_role || d.from_role || d.to_role) : (existing?.role || "employee")
+                    role:
+                      typeof role === "string" && role.trim().length > 0
+                        ? normalizeRole(role)
+                        : (existing?.role || "employee")
                   });
                   changed = true;
                 }
@@ -728,12 +1293,22 @@ const TaskManagement: React.FC = () => {
           return changed ? next : prev;
         });
 
-        // Also fetch details for any still-unresolved IDs that appear in history
+        // Also fetch details only for genuinely unresolved numeric employee IDs in history
         const unresolvedIds = new Set<string>();
         data.forEach((entry: any) => {
-          [entry.user_id, entry.details?.from, entry.details?.to].forEach(id => {
-            if (id && !userCacheRef.current.has(String(id))) {
-              unresolvedIds.add(String(id));
+          const checkFields: Array<{ field: 'actor' | 'from' | 'to'; val: unknown }> = [
+            { field: 'actor', val: entry.user_id },
+            { field: 'from', val: entry.details?.from },
+            { field: 'to', val: entry.details?.to },
+          ];
+          checkFields.forEach(({ field, val }) => {
+            if (!shouldResolveHistoryUserField(entry.action, field, val)) {
+              return;
+            }
+            const sid = String(val).trim();
+            const knownInEmployees = employeesRef.current.some((e) => e.userId === sid);
+            if (!knownInEmployees && !userCacheRef.current.has(sid)) {
+              unresolvedIds.add(sid);
             }
           });
         });
@@ -755,8 +1330,8 @@ const TaskManagement: React.FC = () => {
                   return next;
                 });
               }
-            } catch (err) {
-              console.warn(`Could not resolve user name for ID ${id}`);
+            } catch {
+              // Permanently unavailable or unauthorized IDs are cached in apiService to prevent retry loops
             }
           });
         }
@@ -789,6 +1364,8 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
+    setIsEmployeesLoading(true);
+    setEmployeeLoadError(null);
     try {
       // Now all roles including employee can fetch (at least their own list or filtered list if required)
       // Removed role check to allow employee role to load necessary data for task creation
@@ -825,6 +1402,7 @@ const TaskManagement: React.FC = () => {
       console.error("Failed to fetch employees", error);
 
       const errorMessage = error.message || "";
+      setEmployeeLoadError(errorMessage || "Unable to load employees from server.");
       if (error.status === 409 || errorMessage.includes("409") || errorMessage.includes("Scope conflict") || errorMessage.includes("Multiple company")) {
         setActiveScopeError(true);
       }
@@ -836,6 +1414,8 @@ const TaskManagement: React.FC = () => {
           variant: "destructive",
         });
       }
+    } finally {
+      setIsEmployeesLoading(false);
     }
   }, [
     authToken,
@@ -951,81 +1531,22 @@ const TaskManagement: React.FC = () => {
 
       const converted = data.map(mapBackendTaskToFrontend);
 
-      // Check and update overdue tasks
-      // Check and update overdue tasks
-      const tasksToUpdate: TaskWithPassMeta[] = [];
-      const updatedConverted = converted.map((task) => {
-        // If task is not completed/cancelled and deadline has passed, mark as overdue
-        // Fix: Compare dates only, allowing the entire deadline day to pass before marking as overdue
-        if (
-          task.status !== "completed" &&
-          task.status !== "cancelled" &&
-          task.deadline &&
-          task.status !== "overdue"
-        ) {
-          const deadlineDate = new Date(task.deadline);
-          const now = new Date();
-
-          // Reset check to midnight so we compare purely based on the calendar date
-          const dMidnight = new Date(
-            deadlineDate.getFullYear(),
-            deadlineDate.getMonth(),
-            deadlineDate.getDate(),
-          );
-          const nMidnight = new Date(
-            now.getFullYear(),
-            now.getMonth(),
-            now.getDate(),
-          );
-
-          // Only overdue if today's date is strictly AFTER the deadline date
-          if (nMidnight > dMidnight) {
-            tasksToUpdate.push(task);
-            return { ...task, status: "overdue" as BaseTask["status"] };
-          }
-        }
-        return task;
+      const sortedTasks = [...converted].sort((a: any, b: any) => {
+        const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+        const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+        return dateB - dateA;
       });
 
-      // Update overdue tasks on the backend using the proper endpoints
-      for (const task of tasksToUpdate) {
-        try {
-          // Use formatted status for backend
-          const backendStatus = frontendToBackendStatus["overdue"];
-          await apiService.updateTaskStatus(task.id, backendStatus, {
-            title: task.title,
-            assigned_to: task.assignedTo[0]
-          });
-        } catch (error) {
-          console.error(
-            `Failed to update task ${task.id} to overdue status`,
-            error,
-          );
-        }
-      }
+      const existingProjectTasks = projectsRef.current.flatMap((p) =>
+        Array.isArray(p?.tasks) ? p.tasks : [],
+      );
+      setTasks((prev) =>
+        mergeTasksPreservingProject(sortedTasks, [
+          ...prev.filter((t) => t.projectId !== null && t.projectId !== undefined),
+          ...existingProjectTasks,
+        ]),
+      );
 
-      // Sort tasks by status priority first, then by deadline within each status
-      const sortedTasks = updatedConverted.sort((a, b) => {
-        // Define status priority order: todo -> in-progress -> overdue -> completed -> cancelled
-        const statusOrder = {
-          todo: 0,
-          "in-progress": 1,
-          overdue: 2,
-          completed: 3,
-          cancelled: 4,
-        };
-        const aStatusPriority = statusOrder[a.status] ?? 999;
-        const bStatusPriority = statusOrder[b.status] ?? 999;
-
-        // First sort by status priority
-        if (aStatusPriority !== bStatusPriority) {
-          return aStatusPriority - bStatusPriority;
-        }
-
-        // Within same status, sort by ID (latest first) to show newest tasks at the top
-        return Number(b.id) - Number(a.id);
-      });
-      setTasks(sortedTasks);
       setTaskHistory({});
       await Promise.all(
         sortedTasks.map((task) => fetchAndStoreHistory(task.id)),
@@ -1051,6 +1572,7 @@ const TaskManagement: React.FC = () => {
   useEffect(() => {
     fetchEmployees();
     setIsProjectsLoading(true);
+    setProjectLoadError(null);
     apiService.getProjects().then(async data => {
       const projectList = Array.isArray(data) ? data : (data as any)?.projects || (data as any)?.data || [];
       const normalizedProjects = await Promise.all(projectList.map(async (p: any) => {
@@ -1066,7 +1588,10 @@ const TaskManagement: React.FC = () => {
             }
             // Fetch tasks specifically linked to this project
             const tasksData = await apiService.getProjectTasks(pid);
-            projectTasks = Array.isArray(tasksData) ? tasksData : (tasksData as any)?.tasks || [];
+            const rawProjectTasks = Array.isArray(tasksData)
+              ? tasksData
+              : (tasksData as any)?.tasks || (tasksData as any)?.data || [];
+            projectTasks = normalizeTasksForProject(rawProjectTasks, pid);
           } catch (e) {
             console.error(`Failed to fetch supplementary data for project ${pid}`, e);
           }
@@ -1076,9 +1601,9 @@ const TaskManagement: React.FC = () => {
           ...p,
           project_id: pid,
           name: p.name || "Untitled Project",
-          task_count: p.task_count || projectTasks.length || 0,
+          task_count: projectTasks.length || p.task_count || 0,
           members: Array.isArray(members) ? members : [],
-          tasks: projectTasks.map(mapBackendTaskToFrontend),
+          tasks: projectTasks,
           isExpanded: false,
         };
       }));
@@ -1129,26 +1654,30 @@ const TaskManagement: React.FC = () => {
         });
       }
 
-      // Also merge all project tasks into the main tasks state to ensure they show up in stats and global list if visible
-      const allProjectTasks = normalizedProjects.flatMap(p => p.tasks || []);
+      // Also merge all project tasks into the main tasks state preserving projectId attribution
+      const allProjectTasks = normalizedProjects.flatMap((p) => p.tasks || []);
       if (allProjectTasks.length > 0) {
-        setTasks(prev => {
-          const combined = [...prev];
-          allProjectTasks.forEach(pt => {
-            if (!combined.some(t => t.id === pt.id)) {
-              combined.push(pt);
-            }
-          });
-          return combined;
-        });
+        setTasks((prev) => mergeTasksPreservingProject(prev, allProjectTasks));
       }
-    }).catch(err => console.error("Failed to fetch projects", err))
+    }).catch((err: unknown) => {
+      console.error("Failed to fetch projects", err);
+      setProjectLoadError(err instanceof Error ? err.message : "Unable to load projects from server.");
+    })
       .finally(() => setIsProjectsLoading(false));
   }, [fetchEmployees]);
 
   useEffect(() => {
     fetchTasks();
   }, [fetchTasks]);
+
+  useEffect(() => {
+    if (!syncedTodayYMD || syncedTodayYMD === lastISTDateRef.current) {
+      return;
+    }
+    lastISTDateRef.current = syncedTodayYMD;
+    if (!userId || !authToken) return;
+    void fetchTasks();
+  }, [syncedTodayYMD, userId, authToken, fetchTasks]);
 
   // Check if user can assign tasks to others
   const canAssignTasks = () => {
@@ -1373,6 +1902,95 @@ const TaskManagement: React.FC = () => {
     }
     return map;
   }, [employees, user, userId, userCache, normalizedUserRole]);
+
+  const isAdminUser = normalizedUserRole === "admin";
+
+  const taskReportCompanyContextKey = useMemo(() => {
+    const companySlug = localStorage.getItem("company_slug") || "";
+    const companyId = String(
+      user?.company_id ?? localStorage.getItem("companyId") ?? debugCompanyId ?? "",
+    );
+    const branchId = String(
+      user?.branch_id ?? localStorage.getItem("branchId") ?? debugBranchId ?? "",
+    );
+    return `${userId ?? "anon"}|${normalizedUserRole ?? "none"}|${companySlug}|${companyId}|${branchId}`;
+  }, [
+    userId,
+    normalizedUserRole,
+    user?.company_id,
+    user?.branch_id,
+    debugCompanyId,
+    debugBranchId,
+  ]);
+
+  const exportEmployeeOptions = useMemo(() => {
+    if (!isAdminUser) return [];
+    const mergedSources = [
+      ...extendedEmployees,
+      ...Array.from(userCache.values()),
+      ...(user && userId
+        ? [
+            {
+              userId,
+              name: user.name,
+              email: user.email,
+              role: normalizedUserRole,
+              department: user.department,
+            },
+          ]
+        : []),
+    ];
+    return buildExportEmployeeOptions(mergedSources);
+  }, [
+    isAdminUser,
+    extendedEmployees,
+    userCache,
+    user,
+    userId,
+    normalizedUserRole,
+  ]);
+
+  const exportProjectOptions = useMemo(() => {
+    if (!isAdminUser) return [];
+    return buildExportProjectOptions(projects);
+  }, [isAdminUser, projects]);
+
+  useEffect(() => {
+    if (!isAdminUser && isTaskReportExportOpen) {
+      setIsTaskReportExportOpen(false);
+    }
+  }, [isAdminUser, isTaskReportExportOpen]);
+
+  const handleOpenTaskReportModal = useCallback(() => {
+    if (!isAdminUser) {
+      toast({
+        title: "Access Denied",
+        description: "Only Admin users are authorized to export task reports.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setIsExportMenuOpen(false);
+    if (employees.length === 0 && !isEmployeesLoading) {
+      fetchEmployees();
+    }
+    window.setTimeout(() => {
+      setIsTaskReportExportOpen(true);
+    }, 0);
+  }, [
+    isAdminUser,
+    toast,
+    employees.length,
+    isEmployeesLoading,
+    fetchEmployees,
+  ]);
+
+  const handleOpenLegacyExportDialog = useCallback(() => {
+    setIsExportMenuOpen(false);
+    window.setTimeout(() => {
+      setIsExportDialogOpen(true);
+    }, 0);
+  }, []);
 
   const getAssigneeLabel = useCallback(
     (assigneeId: string) => {
@@ -1606,8 +2224,9 @@ const TaskManagement: React.FC = () => {
     const unresolvedIds = new Set<string>();
     projects.forEach((p) => {
       (p.members || []).forEach((m: any) => {
-        const id = String(m.user_id || m.userId || m.id || "");
-        if (!id || id === "undefined") return;
+        const rawMemberId = m.user_id ?? m.userId ?? m.id;
+        if (!isValidNumericEmployeeId(rawMemberId)) return;
+        const id = String(rawMemberId).trim();
         const fromEmp = employeesRef.current.find((e) => e.userId === id);
         const fromCache = userCacheRef.current.get(id);
         // Only fetch if we have no name or have a placeholder fallback name
@@ -1802,14 +2421,53 @@ const TaskManagement: React.FC = () => {
     [getAssignedByInfo, getAssignedToInfo, employeesById],
   );
 
+  // Re-evaluate overdue status reactively against syncedTodayYMD (while strictly honoring backend boolean `is_overdue`)
+  const resolvedTasks = useMemo(() => {
+    return tasks.map((task) => {
+      const effectiveStatus = resolveEffectiveTaskStatus(task, {
+        todayISTOverride: syncedTodayYMD,
+      });
+      if (effectiveStatus === task.status) {
+        return task;
+      }
+      return {
+        ...task,
+        status: effectiveStatus,
+      };
+    });
+  }, [tasks, syncedTodayYMD]);
+
+  useEffect(() => {
+    setSelectedTask((prev) => {
+      if (!prev) return null;
+      const matched = resolvedTasks.find((t) => t.id === prev.id);
+      if (matched) {
+        if (
+          matched.status === prev.status &&
+          matched.is_overdue === prev.is_overdue &&
+          matched.isOverdue === prev.isOverdue &&
+          matched.deadline === prev.deadline &&
+          matched.updatedAt === prev.updatedAt
+        ) {
+          return prev;
+        }
+        return matched;
+      }
+      const nextStatus = resolveEffectiveTaskStatus(prev, {
+        todayISTOverride: syncedTodayYMD,
+      });
+      return nextStatus === prev.status ? prev : { ...prev, status: nextStatus };
+    });
+  }, [resolvedTasks, syncedTodayYMD]);
+
   // 1. Base Visibility & Search Filter (Status-independent)
   const baseVisibleTasks = useMemo(() => {
-    return tasks.filter((task) => {
+    return resolvedTasks.filter((task) => {
       const matchesSearch = checkTaskMatchesSearch(task, searchQuery);
 
       return matchesSearch && isTaskVisible(task);
     });
-  }, [searchQuery, tasks, isTaskVisible, checkTaskMatchesSearch]);
+  }, [searchQuery, resolvedTasks, isTaskVisible, checkTaskMatchesSearch]);
 
   // 2. Ownership & Department Scoped Filter (Status-independent)
   const scopedTasks = useMemo(() => {
@@ -1820,6 +2478,11 @@ const TaskManagement: React.FC = () => {
       base = base.filter((task) => String(task.assignedBy) === String(userId));
     } else if (taskOwnershipFilter === "received") {
       base = base.filter((task) => task.assignedTo.some(id => String(id) === String(userId)));
+    }
+
+    // Project filter (strictly by projectId)
+    if (selectedProjectFilter !== "all") {
+      base = base.filter((task) => matchesSelectedProjectId(task, selectedProjectFilter));
     }
 
     // Department filter
@@ -1853,7 +2516,7 @@ const TaskManagement: React.FC = () => {
     }
 
     return base;
-  }, [baseVisibleTasks, taskOwnershipFilter, selectedDepartmentFilter, userId, normalizedUserRole, employees]);
+  }, [baseVisibleTasks, taskOwnershipFilter, selectedProjectFilter, selectedDepartmentFilter, userId, normalizedUserRole, employees]);
 
   // 3. Stats derived from scoped tasks
   const taskCountsByStatus = useMemo(() => {
@@ -1878,7 +2541,9 @@ const TaskManagement: React.FC = () => {
 
     // Explicit Overdue filter
     if (isOverdueFilterActive) {
-      base = base.filter((t) => t.status === "overdue");
+      base = base.filter((t) =>
+        resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD }),
+      );
     }
 
     // Sort tasks
@@ -1900,7 +2565,7 @@ const TaskManagement: React.FC = () => {
       // Within same status, sort by deadline
       return Number(b.id) - Number(a.id);
     });
-  }, [scopedTasks, filterStatus, isOverdueFilterActive]);
+  }, [scopedTasks, filterStatus, isOverdueFilterActive, syncedTodayYMD]);
 
   // Paginated tasks
   const paginatedTasks = useMemo(() => {
@@ -1917,9 +2582,19 @@ const TaskManagement: React.FC = () => {
   }, [
     taskOwnershipFilter,
     filterStatus,
+    isOverdueFilterActive,
     searchQuery,
     selectedDepartmentFilter,
+    selectedProjectFilter,
   ]);
+
+  // Keep page within valid range when visible task count shrinks
+  useEffect(() => {
+    const safeMaxPage = Math.max(1, taskTotalPages);
+    if (taskCurrentPage > safeMaxPage) {
+      setTaskCurrentPage(safeMaxPage);
+    }
+  }, [taskCurrentPage, taskTotalPages]);
 
   // 6. Selected Task Info Helpers
   const selectedTaskAssignerInfo = useMemo(() => {
@@ -1942,15 +2617,44 @@ const TaskManagement: React.FC = () => {
 
   const filteredProjects = useMemo(() => {
     const query = searchQuery.toLowerCase();
+    const targetProjectId =
+      selectedProjectFilter !== "all" ? normalizeProjectIdValue(selectedProjectFilter) : "";
 
-    return projects
+    const scopedProjects = targetProjectId
+      ? projects.filter(
+        (p) => normalizeProjectIdValue(p.project_id ?? p.id) === targetProjectId,
+      )
+      : projects;
+
+    return scopedProjects
       .map((p) => {
+        const pid = p.project_id ?? p.id;
         const projectMatchesSearch =
           (p.name || "").toLowerCase().includes(query) ||
           (p.description || "").toLowerCase().includes(query);
 
-        // Filter tasks within this project based on current filters AND visibility
-        const projectTasksFromMain = tasks.filter(t => t.projectId && String(t.projectId) === String(p.project_id || p.id));
+        // Combine tasks from main state and project-scoped cache, strictly filtered by projectId
+        const rawProjectTasks = Array.isArray(p.tasks) ? p.tasks : [];
+        const combinedProjectTasksMap = new Map<string, any>();
+        rawProjectTasks.forEach((t: any) => {
+          if (t && matchesSelectedProjectId(t, pid)) {
+            const effectiveStatus = resolveEffectiveTaskStatus(t, {
+              todayISTOverride: syncedTodayYMD,
+            });
+            combinedProjectTasksMap.set(
+              String(t.id),
+              effectiveStatus === t.status ? t : { ...t, status: effectiveStatus },
+            );
+          }
+        });
+        resolvedTasks.forEach((t) => {
+          if (t && matchesSelectedProjectId(t, pid)) {
+            const existing = combinedProjectTasksMap.get(String(t.id));
+            combinedProjectTasksMap.set(String(t.id), existing ? { ...existing, ...t } : t);
+          }
+        });
+        const projectTasksFromMain = Array.from(combinedProjectTasksMap.values());
+
         const filteredProjectTasks = projectTasksFromMain.filter((task: any) => {
           // 1. Visibility Check
           if (!isTaskVisible(task)) return false;
@@ -1966,7 +2670,12 @@ const TaskManagement: React.FC = () => {
           if (filterStatus !== "all" && task.status !== filterStatus) return false;
 
           // 4. Overdue filter
-          if (isOverdueFilterActive && task.status !== "overdue") return false;
+          if (
+            isOverdueFilterActive &&
+            !resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD })
+          ) {
+            return false;
+          }
 
           // 5. Search filter
           if (query && !checkTaskMatchesSearch(task, query)) {
@@ -1976,14 +2685,23 @@ const TaskManagement: React.FC = () => {
           return true;
         });
 
+        const sortedProjectTasks = [...filteredProjectTasks].sort((a: any, b: any) => {
+          const dateA = new Date(a.created_at || a.createdAt || 0).getTime();
+          const dateB = new Date(b.created_at || b.createdAt || 0).getTime();
+          return dateB - dateA;
+        });
+
         return {
           ...p,
-          filteredTasks: filteredProjectTasks,
+          filteredTasks: sortedProjectTasks,
           projectMatchesSearch,
         };
       })
-      .filter((p) => p.projectMatchesSearch || p.filteredTasks.length > 0);
-  }, [projects, tasks, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch]);
+      .filter((p) => {
+        if (targetProjectId) return true;
+        return p.projectMatchesSearch || p.filteredTasks.length > 0;
+      });
+  }, [projects, resolvedTasks, selectedProjectFilter, searchQuery, filterStatus, isOverdueFilterActive, isTaskVisible, taskOwnershipFilter, userId, checkTaskMatchesSearch, syncedTodayYMD]);
 
   // Paginated projects
   const paginatedProjects = useMemo(() => {
@@ -1992,12 +2710,61 @@ const TaskManagement: React.FC = () => {
     return filteredProjects.slice(startIndex, endIndex);
   }, [filteredProjects, projectCurrentPage, projectItemsPerPage]);
 
+  const projectsWithPaginatedTasks = useMemo(
+    () =>
+      paginatedProjects.map((project) => {
+        const projectId = String(project.project_id ?? project.id);
+        const taskCount = project.filteredTasks.length;
+        const totalPages = Math.ceil(taskCount / 10);
+        const currentPage = Math.min(
+          projectTaskPages[projectId] || 1,
+          Math.max(totalPages, 1),
+        );
+        const startIndex = (currentPage - 1) * 10;
+
+        return {
+          ...project,
+          taskPagination: {
+            currentPage,
+            totalPages,
+            startIndex,
+            endIndex: Math.min(startIndex + 10, taskCount),
+            paginatedTasks: project.filteredTasks.slice(startIndex, startIndex + 10),
+          },
+        };
+      }),
+    [paginatedProjects, projectTaskPages],
+  );
+
+  useEffect(() => {
+    setProjectTaskPages((currentPages) => {
+      let hasInvalidPage = false;
+      const nextPages = { ...currentPages };
+
+      filteredProjects.forEach((project) => {
+        const projectId = String(project.project_id ?? project.id);
+        const totalPages = Math.ceil(project.filteredTasks.length / 10);
+        const lastPage = Math.max(totalPages, 1);
+        if ((nextPages[projectId] || 1) > lastPage) {
+          nextPages[projectId] = lastPage;
+          hasInvalidPage = true;
+        }
+      });
+
+      return hasInvalidPage ? nextPages : currentPages;
+    });
+  }, [filteredProjects]);
+
   const projectTotalPages = Math.ceil(filteredProjects.length / projectItemsPerPage);
+  const expandedProjectsForExport = filteredProjects.filter(
+    (project) => project.isExpanded,
+  );
 
   // Reset project pagination when filters change
   useEffect(() => {
     setProjectCurrentPage(1);
-  }, [searchQuery, filterStatus, taskOwnershipFilter]);
+    setProjectTaskPages({});
+  }, [searchQuery, filterStatus, isOverdueFilterActive, taskOwnershipFilter, selectedProjectFilter]);
 
   // Counts for the Project View stat cards
   const projectCounts = useMemo(() => {
@@ -2119,8 +2886,179 @@ const TaskManagement: React.FC = () => {
     return [];
   }, [assignableDepartments, user?.department]);
 
+  const filteredCreateAssignees = useMemo(() => {
+    return canAssignToSelection
+      .filter((emp) => assignRoleFilter === "all" || emp.role === assignRoleFilter)
+      .filter((emp) => {
+        if (newTask.projectId || !newTask.department || newTask.department === "all") return true;
+        return (
+          emp.department &&
+          emp.department
+            .split(",")
+            .map((d) => d.trim().toLowerCase())
+            .includes(newTask.department.trim().toLowerCase())
+        );
+      })
+      .filter((emp) => {
+        if (!assigneeSearchQuery.trim()) return true;
+        const search = assigneeSearchQuery.toLowerCase();
+        return (
+          emp.name.toLowerCase().includes(search) ||
+          emp.email.toLowerCase().includes(search) ||
+          (emp.employeeId && emp.employeeId.toLowerCase().includes(search))
+        );
+      });
+  }, [canAssignToSelection, assignRoleFilter, newTask.projectId, newTask.department, assigneeSearchQuery]);
+
+  const resetCreateFormAndClose = useCallback(() => {
+    setNewTask({
+      title: "",
+      description: "",
+      assignedTo: [],
+      priority: "medium",
+      startDate: "",
+      deadline: "",
+      department: "",
+      employeeId: "",
+      projectId: "",
+    });
+    setAssigneeSearchQuery("");
+    handleCreateDialogOpenChange(false);
+  }, [handleCreateDialogOpenChange]);
+
+  const uploadCreateAttachmentsForTasks = useCallback(
+    async (
+      targetTaskIds: number[],
+      filesToUpload: File[],
+      options?: { reconcileBeforeUpload?: boolean },
+    ) => {
+      if (targetTaskIds.length === 0 || filesToUpload.length === 0) {
+        return { failedTaskIds: [] as number[], firstError: "" };
+      }
+
+      const failedTaskIds: number[] = [];
+      let firstError = "";
+      let completedCount = 0;
+
+      setCreateUploadProgress({
+        completed: 0,
+        total: targetTaskIds.length,
+        phaseLabel: `Uploading attachments (0/${targetTaskIds.length} tasks)...`,
+      });
+
+      await runWithConcurrency(targetTaskIds, 2, async (taskIdNum) => {
+        try {
+          let filesForThisTask = filesToUpload;
+          if (options?.reconcileBeforeUpload) {
+            try {
+              const serverExisting = await apiService.getTaskAttachments(taskIdNum);
+              filesForThisTask = computeMissingFilesForRetry(
+                filesToUpload,
+                serverExisting,
+              );
+            } catch (getErr: unknown) {
+              const classifiedGet = classifyAttachmentHttpError(getErr);
+              if (classifiedGet.isPermanent) {
+                throw getErr;
+              }
+              // Only continue to POST retry if GET reconciliation failed with a transient error
+            }
+          }
+
+          if (filesForThisTask.length > 0) {
+            await apiService.uploadTaskAttachments(taskIdNum, filesForThisTask);
+          }
+
+          setFailedTaskAttachmentRetries((prev) => {
+            if (!prev[String(taskIdNum)]) return prev;
+            const next = { ...prev };
+            delete next[String(taskIdNum)];
+            return next;
+          });
+        } catch (uploadErr: unknown) {
+          const classified = classifyAttachmentHttpError(uploadErr);
+          failedTaskIds.push(taskIdNum);
+          if (!firstError) {
+            firstError = classified.message;
+          }
+          setFailedTaskAttachmentRetries((prev) => ({
+            ...prev,
+            [String(taskIdNum)]: {
+              files: filesToUpload,
+              message: `Attachment upload failed (${classified.message}). Click Retry Upload to upload missing files.`,
+            },
+          }));
+        } finally {
+          completedCount += 1;
+          setCreateUploadProgress({
+            completed: completedCount,
+            total: targetTaskIds.length,
+            phaseLabel: `Uploading attachments (${completedCount}/${targetTaskIds.length} tasks)...`,
+          });
+        }
+      });
+
+      return { failedTaskIds, firstError };
+    },
+    [],
+  );
+
+  const handleRetryPendingCreateUploads = useCallback(async () => {
+    if (!pendingCreateRetryState || isRetryingCreateUploads) return;
+    setIsRetryingCreateUploads(true);
+    try {
+      const { failedTaskIds, firstError } = await uploadCreateAttachmentsForTasks(
+        pendingCreateRetryState.failedTaskIds,
+        pendingCreateRetryState.files,
+        { reconcileBeforeUpload: true },
+      );
+
+      if (failedTaskIds.length === 0) {
+        if (selectedTask && pendingCreateRetryState.failedTaskIds.includes(Number(selectedTask.id))) {
+          const refreshed = await apiService.getTaskAttachments(Number(selectedTask.id)).catch(() => null);
+          if (refreshed) setSelectedTaskDedicatedAttachments(refreshed);
+        }
+        toast({
+          title: "Attachments Uploaded",
+          description: "All pending task attachments were uploaded successfully.",
+        });
+        resetCreateFormAndClose();
+      } else {
+        const msg = `Attachments still failed for ${failedTaskIds.length} task(s): ${firstError}`;
+        setPendingCreateRetryState((prev) =>
+          prev
+            ? {
+                ...prev,
+                failedTaskIds,
+                errorMessage: msg,
+              }
+            : null,
+        );
+        toast({
+          title: "Retry Partially Failed",
+          description: msg,
+          variant: "destructive",
+        });
+      }
+    } finally {
+      setIsRetryingCreateUploads(false);
+      setCreateUploadProgress(null);
+    }
+  }, [
+    isRetryingCreateUploads,
+    pendingCreateRetryState,
+    resetCreateFormAndClose,
+    selectedTask,
+    toast,
+    uploadCreateAttachmentsForTasks,
+  ]);
+
   const handleCreateTask = async () => {
     if (!user || !userId) return;
+    if (pendingCreateRetryState) {
+      await handleRetryPendingCreateUploads();
+      return;
+    }
 
     // Validate deadline is required
     if (!newTask.deadline) {
@@ -2148,6 +3086,18 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
+    const filesToUpload = createTaskImages.map((img) => img.file);
+    if (filesToUpload.length > MAX_TASK_ATTACHMENTS_PER_REQUEST) {
+      toast({
+        title: "Too Many Attachments",
+        description: `Maximum ${MAX_TASK_ATTACHMENTS_PER_REQUEST} files can be uploaded per request.`,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (createTaskInFlightRef.current) return;
+    createTaskInFlightRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -2170,6 +3120,9 @@ const TaskManagement: React.FC = () => {
       const convertedTasks = (
         Array.isArray(createdTasks) ? createdTasks : []
       ).map(mapBackendTaskToFrontend);
+
+      // Extract all unique positive numeric created task IDs cleanly
+      const createdTaskIds = extractUniqueValidTaskIds(createdTasks);
 
       // Add all newly created tasks to local state
       setTasks((prev) => [...convertedTasks, ...prev]);
@@ -2223,24 +3176,39 @@ const TaskManagement: React.FC = () => {
         }
       });
 
+      // Upload attachments via dedicated POST /{company_slug}/tasks/{task_id}/attachments
+      if (filesToUpload.length > 0 && createdTaskIds.length > 0) {
+        const { failedTaskIds, firstError } = await uploadCreateAttachmentsForTasks(
+          createdTaskIds,
+          filesToUpload,
+        );
+
+        if (failedTaskIds.length > 0) {
+          const partialMsg = `Created ${convertedTasks.length} task(s), but attachment upload failed for ${failedTaskIds.length} task(s) (${firstError}).`;
+          setPendingCreateRetryState({
+            failedTaskIds,
+            files: filesToUpload,
+            errorMessage: partialMsg,
+          });
+          setCreateTaskImageError(partialMsg);
+          toast({
+            title: "Task Created — Attachment Retry Needed",
+            description: `${partialMsg} Click "Retry Failed Uploads" to retry only the failed task(s).`,
+            variant: "destructive",
+          });
+          return;
+        }
+      }
+
       toast({
         title: "Tasks Created",
-        description: `Successfully created ${convertedTasks.length} task(s).`,
+        description:
+          filesToUpload.length > 0
+            ? `Successfully created ${convertedTasks.length} task(s) with ${filesToUpload.length} attachment(s).`
+            : `Successfully created ${convertedTasks.length} task(s).`,
       });
 
-      setIsCreateDialogOpen(false);
-      setNewTask({
-        title: "",
-        description: "",
-        assignedTo: [],
-        priority: "medium",
-        startDate: "",
-        deadline: "",
-        department: "",
-        employeeId: "",
-        projectId: "",
-      });
-      setAssigneeSearchQuery("");
+      resetCreateFormAndClose();
     } catch (err: unknown) {
       console.error("Failed to create tasks via POST bulk endpoint", err);
       const message =
@@ -2253,6 +3221,8 @@ const TaskManagement: React.FC = () => {
         variant: "destructive",
       });
     } finally {
+      createTaskInFlightRef.current = false;
+      setCreateUploadProgress(null);
       setIsSubmitting(false);
     }
   };
@@ -2385,107 +3355,769 @@ const TaskManagement: React.FC = () => {
     addNotification,
   ]);
 
+  const getTaskCommentScopeKey = useCallback(
+    (task: Pick<TaskWithPassMeta, "id" | "updatedAt" | "assignedBy" | "assignedTo"> | number) => {
+      const slug = localStorage.getItem("company_slug");
+      const baseScope = getEmployeeLookupScopeKey(slug, user?.id);
+      if (typeof task === "number") {
+        return `${baseScope}:task:${task}`;
+      }
+      return `${baseScope}:task:${task.id}:${task.assignedBy || ""}:${(task.assignedTo || []).join(",")}:${task.updatedAt || ""}`;
+    },
+    [user?.id],
+  );
+
   // Task Comments Functions
-  const loadTaskComments = useCallback(async (taskId: number) => {
-    setIsLoadingComments(true);
-    try {
-      const data = await apiService.getTaskComments(taskId);
-      setTaskComments(data || []);
-    } catch (error) {
-      console.error("Failed to load comments:", error);
-      // Silently handle errors - user may not have access to this task's comments
-      // This can happen when viewing a task they don't have access to
-      setTaskComments([]);
-    } finally {
-      setIsLoadingComments(false);
-    }
-  }, []);
-
-  // Optimized function to sync comments without blinking - only adds new comments
-  const syncTaskComments = useCallback(async (taskId: number) => {
-    try {
-      const data = await apiService.getTaskComments(taskId);
-      if (!data) return;
-
-      // Only update if there are new comments (compare by ID)
-      setTaskComments((prevComments) => {
-        const existingIds = new Set(prevComments.map((c) => c.id));
-        const newComments = data.filter((c) => !existingIds.has(c.id));
-
-        // If there are new comments, add them without replacing the entire list
-        if (newComments.length > 0) {
-          return [...prevComments, ...newComments];
-        }
-
-        // If no new comments, return the same reference to prevent re-renders
-        return prevComments;
-      });
-    } catch (error) {
-      console.error("Failed to sync comments:", error);
-      // Silently fail - don't disrupt the user experience
-    }
-  }, []);
-
-  const handlePostComment = useCallback(async () => {
-    if ((!newComment.trim() && attachedFiles.length === 0) || !selectedTask)
-      return;
-
-    setIsPostingComment(true);
-    try {
-      // If there are files, send them one by one with the comment
-      if (attachedFiles.length > 0) {
-        for (let i = 0; i < attachedFiles.length; i++) {
-          const file = attachedFiles[i];
-          const commentText = i === 0 ? newComment.trim() : undefined; // Only send text with first file
-          await apiService.addTaskComment(
-            Number(selectedTask.id),
-            commentText,
-            file,
-          );
-        }
-      } else {
-        // Just text comment
-        await apiService.addTaskComment(
-          Number(selectedTask.id),
-          newComment.trim(),
-        );
+  const loadTaskComments = useCallback(
+    async (
+      taskId: number,
+      options?: { scopeKey?: string; forceRetry?: boolean; signal?: AbortSignal },
+    ): Promise<'ok' | 'blocked' | 'aborted' | 'error'> => {
+      const scopeKey = options?.scopeKey || getTaskCommentScopeKey(taskId);
+      if (options?.forceRetry) {
+        commentBlockedScopesRef.current.delete(scopeKey);
+        commentConsecutiveFailuresRef.current = 0;
       }
 
+      const blockedStatus = commentBlockedScopesRef.current.get(scopeKey);
+      if (blockedStatus === 403 || blockedStatus === 404) {
+        activeTaskCommentsIdRef.current = taskId;
+        setTaskComments([]);
+        setIsLoadingComments(false);
+        return "blocked";
+      }
+
+      const mutationSeqAtStart = commentMutationSeqRef.current;
+      activeTaskCommentsIdRef.current = taskId;
+      setIsLoadingComments(true);
+      try {
+        const data = await apiService.getTaskComments(taskId, options?.signal);
+        if (
+          options?.signal?.aborted ||
+          activeTaskCommentsIdRef.current !== taskId ||
+          mutationSeqAtStart !== commentMutationSeqRef.current
+        ) {
+          return "aborted";
+        }
+        commentConsecutiveFailuresRef.current = 0;
+        setTaskComments(Array.isArray(data) ? data : []);
+        return "ok";
+      } catch (error: unknown) {
+        if (
+          options?.signal?.aborted ||
+          (error instanceof Error && error.name === "AbortError") ||
+          activeTaskCommentsIdRef.current !== taskId
+        ) {
+          return "aborted";
+        }
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        const errMsg = error instanceof Error ? error.message : "";
+        const isForbidden =
+          status === 403 || /403|unauthorized|forbidden|access/i.test(errMsg);
+        const isNotFound = status === 404;
+
+        if (isForbidden || isNotFound) {
+          commentBlockedScopesRef.current.set(scopeKey, isForbidden ? 403 : 404);
+          setTaskComments([]);
+          return "blocked";
+        }
+
+        commentConsecutiveFailuresRef.current += 1;
+        setTaskComments([]);
+        return "error";
+      } finally {
+        if (activeTaskCommentsIdRef.current === taskId) {
+          setIsLoadingComments(false);
+        }
+      }
+    },
+    [getTaskCommentScopeKey],
+  );
+
+  // Sync comments without blinking — handles creations, edits, deletions, and replaced attachments
+  const syncTaskComments = useCallback(
+    async (
+      taskId: number,
+      options?: { scopeKey?: string; signal?: AbortSignal },
+    ): Promise<'ok' | 'blocked' | 'aborted' | 'error'> => {
+      const scopeKey = options?.scopeKey || getTaskCommentScopeKey(taskId);
+      const blockedStatus = commentBlockedScopesRef.current.get(scopeKey);
+      if (blockedStatus === 403 || blockedStatus === 404) {
+        return "blocked";
+      }
+      if (commentSyncInFlightRef.current) {
+        return "aborted";
+      }
+
+      commentSyncInFlightRef.current = true;
+      const mutationSeqAtStart = commentMutationSeqRef.current;
+      try {
+        const data = await apiService.getTaskComments(taskId, options?.signal);
+        if (!Array.isArray(data)) return "ok";
+        if (
+          options?.signal?.aborted ||
+          activeTaskCommentsIdRef.current !== taskId ||
+          mutationSeqAtStart !== commentMutationSeqRef.current
+        ) {
+          return "aborted";
+        }
+
+        commentConsecutiveFailuresRef.current = 0;
+        setTaskComments((prevComments) => {
+          const prevById = new Map(prevComments.map((c) => [c.id, c]));
+          const seenIds = new Set<number>();
+          const activeEditId = editingCommentIdRef.current;
+          const nextComments: TaskCommentOut[] = [];
+
+          data.forEach((serverComment) => {
+            if (seenIds.has(serverComment.id)) return;
+            seenIds.add(serverComment.id);
+
+            const prevComment = prevById.get(serverComment.id);
+            if (activeEditId !== null && serverComment.id === activeEditId && prevComment) {
+              // Protect in-progress inline edit from being overwritten by background polling
+              nextComments.push(prevComment);
+              return;
+            }
+
+            if (prevComment && areTaskCommentsEqual(prevComment, serverComment)) {
+              nextComments.push(prevComment);
+            } else {
+              nextComments.push(serverComment);
+            }
+          });
+
+          if (
+            nextComments.length === prevComments.length &&
+            nextComments.every((item, idx) => item === prevComments[idx])
+          ) {
+            return prevComments;
+          }
+          return nextComments;
+        });
+        return "ok";
+      } catch (error: unknown) {
+        if (
+          options?.signal?.aborted ||
+          (error instanceof Error && error.name === "AbortError")
+        ) {
+          return "aborted";
+        }
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        const errMsg = error instanceof Error ? error.message : "";
+        const isForbidden =
+          status === 403 || /403|unauthorized|forbidden|access/i.test(errMsg);
+        if (isForbidden || status === 404) {
+          commentBlockedScopesRef.current.set(scopeKey, isForbidden ? 403 : 404);
+          return "blocked";
+        }
+        commentConsecutiveFailuresRef.current += 1;
+        return "error";
+      } finally {
+        commentSyncInFlightRef.current = false;
+      }
+    },
+    [getTaskCommentScopeKey],
+  );
+
+  const loadTaskDedicatedAttachments = useCallback(
+    async (
+      task: Pick<TaskWithPassMeta, "id" | "updatedAt" | "assignedBy" | "assignedTo">,
+      options?: { forceRetry?: boolean },
+    ) => {
+      const taskIdNum = Number(task.id);
+      if (!Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+      const scopeKey = `${getTaskCommentScopeKey(task)}:dedicated-attachments`;
+      if (options?.forceRetry) {
+        attachmentBlockedScopesRef.current.delete(scopeKey);
+      }
+
+      const blockedStatus = attachmentBlockedScopesRef.current.get(scopeKey);
+      if (blockedStatus === 401 || blockedStatus === 403 || blockedStatus === 404) {
+        setSelectedTaskDedicatedAttachments([]);
+        setIsLoadingDedicatedAttachments(false);
+        setTaskAttachmentsError(
+          blockedStatus === 401
+            ? "Session expired. Please log in again to load task attachments."
+            : blockedStatus === 403
+              ? "You do not have permission to view attachments for this task."
+              : "Task attachments endpoint is unavailable on this server.",
+        );
+        return;
+      }
+
+      const reqId = ++taskAttachmentReqRef.current;
+      taskAttachmentAbortRef.current?.abort();
+      const controller = new AbortController();
+      taskAttachmentAbortRef.current = controller;
+
+      setIsLoadingDedicatedAttachments(true);
+      setTaskAttachmentsError(null);
+
+      try {
+        const list = await apiService.getTaskAttachments(taskIdNum, controller.signal);
+        if (controller.signal.aborted || taskAttachmentReqRef.current !== reqId) {
+          return;
+        }
+        setSelectedTaskDedicatedAttachments(list);
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === "AbortError") ||
+          taskAttachmentReqRef.current !== reqId
+        ) {
+          return;
+        }
+        const classified = classifyAttachmentHttpError(err);
+        if (
+          classified.isPermanent &&
+          (classified.status === 401 || classified.status === 403 || classified.status === 404)
+        ) {
+          attachmentBlockedScopesRef.current.set(scopeKey, classified.status);
+        }
+        setSelectedTaskDedicatedAttachments([]);
+        setTaskAttachmentsError(classified.message);
+      } finally {
+        if (taskAttachmentReqRef.current === reqId) {
+          setIsLoadingDedicatedAttachments(false);
+        }
+      }
+    },
+    [getTaskCommentScopeKey],
+  );
+
+  // Load dedicated task attachments independently of task comments whenever Task Details opens or switches task
+  useEffect(() => {
+    taskAttachmentAbortRef.current?.abort();
+    if (!selectedTask || isEditDialogOpen) {
+      if (!selectedTask) {
+        taskAttachmentReqRef.current += 1;
+        setSelectedTaskDedicatedAttachments([]);
+        setTaskAttachmentsError(null);
+        setIsLoadingDedicatedAttachments(false);
+      }
+      return;
+    }
+
+    setSelectedTaskDedicatedAttachments([]);
+    setTaskAttachmentsError(null);
+    void loadTaskDedicatedAttachments(selectedTask);
+
+    return () => {
+      taskAttachmentAbortRef.current?.abort();
+    };
+  }, [selectedTask, isEditDialogOpen, loadTaskDedicatedAttachments]);
+
+  const discussionComments = useMemo(
+    () => taskComments.filter((c) => c.comment !== TASK_ATTACHMENT_MARKER),
+    [taskComments],
+  );
+
+  const canManageTaskAttachments = useMemo(() => {
+    if (!selectedTask || !user?.id) return false;
+    const role = normalizeRole(user.role);
+    if (role === "admin" || role === "hr" || role === "manager") return true;
+    const uid = String(user.id);
+    if (String(selectedTask.assignedBy) === uid) return true;
+    return (selectedTask.assignedTo || []).some((id) => String(id) === uid);
+  }, [selectedTask, user?.id, user?.role]);
+
+  const selectedTaskAttachments = useMemo<TaskAttachmentItem[]>(() => {
+    if (!selectedTask) return [];
+    const taskIdNum = Number(selectedTask.id);
+    const dedicatedItems = Number.isInteger(taskIdNum) && taskIdNum > 0
+      ? selectedTaskDedicatedAttachments.map((att) =>
+          mapDedicatedAttachmentToItem(att, taskIdNum, {
+            canDelete:
+              canManageTaskAttachments ||
+              (Boolean(user?.id) &&
+                String(att.uploaded_by ?? att.user_id ?? "") === String(user?.id)),
+          }),
+        )
+      : [];
+    const legacyItems = buildTaskAttachmentsFromRecords(
+      selectedTask,
+      taskComments,
+      user?.id,
+    );
+    return mergeDedicatedAndLegacyAttachments(dedicatedItems, legacyItems);
+  }, [
+    canManageTaskAttachments,
+    selectedTask,
+    selectedTaskDedicatedAttachments,
+    taskComments,
+    user?.id,
+  ]);
+
+  const canUploadSelectedTaskImages = canManageTaskAttachments;
+
+  const handleUploadSelectedTaskImages = useCallback(
+    async (incomingFiles: FileList | File[]) => {
+      if (!selectedTask) return;
+      const { validFiles, errors: validationErrors } = validateTaskImageFiles(
+        incomingFiles,
+        [],
+        { maxBatchCount: MAX_TASK_ATTACHMENTS_PER_REQUEST },
+      );
+
+      if (validationErrors.length > 0) {
+        toast({
+          title: "Attachment Validation",
+          description: validationErrors.join(" "),
+          variant: "destructive",
+        });
+      }
+
+      if (validFiles.length === 0) return;
+      if (uploadingTaskImagesInFlightRef.current) return;
+
+      uploadingTaskImagesInFlightRef.current = true;
+      setIsUploadingTaskImages(true);
+      const taskIdNum = Number(selectedTask.id);
+
+      try {
+        const uploaded = await apiService.uploadTaskAttachments(taskIdNum, validFiles);
+        const uploadedCount = uploaded.length > 0 ? uploaded.length : validFiles.length;
+        const refreshed = await apiService.getTaskAttachments(taskIdNum).catch(() => null);
+        if (refreshed) {
+          setSelectedTaskDedicatedAttachments(refreshed);
+        } else if (uploaded.length > 0) {
+          setSelectedTaskDedicatedAttachments((prev) => {
+            const seen = new Set(prev.map((a) => a.id));
+            return [...prev, ...uploaded.filter((u) => !seen.has(u.id))];
+          });
+        }
+        setTaskAttachmentsError(null);
+        setFailedTaskAttachmentRetries((prev) => {
+          if (!prev[selectedTask.id]) return prev;
+          const next = { ...prev };
+          delete next[selectedTask.id];
+          return next;
+        });
+        toast({
+          title: "Attachments Uploaded",
+          description: `Uploaded ${uploadedCount} file${uploadedCount === 1 ? "" : "s"} successfully.`,
+        });
+      } catch (err: unknown) {
+        const classified = classifyAttachmentHttpError(err);
+        setFailedTaskAttachmentRetries((prev) => ({
+          ...prev,
+          [selectedTask.id]: {
+            files: validFiles,
+            message: `${classified.message} Click Retry Upload to try missing files again.`,
+          },
+        }));
+        toast({
+          title: "Upload Failed",
+          description: classified.message,
+          variant: "destructive",
+        });
+      } finally {
+        uploadingTaskImagesInFlightRef.current = false;
+        setIsUploadingTaskImages(false);
+      }
+    },
+    [selectedTask, toast],
+  );
+
+  const handleRetryFailedTaskAttachment = useCallback(
+    async (taskIdStr: string) => {
+      const retryEntry = failedTaskAttachmentRetries[taskIdStr];
+      const taskIdNum = Number(taskIdStr);
+      if (!retryEntry || !Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+      setFailedTaskAttachmentRetries((prev) => ({
+        ...prev,
+        [taskIdStr]: { ...retryEntry, isRetrying: true },
+      }));
+
+      try {
+        let serverExisting: TaskAttachmentOut[] = [];
+        try {
+          serverExisting = await apiService.getTaskAttachments(taskIdNum);
+        } catch (getErr: unknown) {
+          const classifiedGet = classifyAttachmentHttpError(getErr);
+          if (classifiedGet.isPermanent) {
+            throw getErr;
+          }
+        }
+        const missingFiles = computeMissingFilesForRetry(
+          retryEntry.files,
+          serverExisting,
+        );
+
+        if (missingFiles.length > 0) {
+          await apiService.uploadTaskAttachments(taskIdNum, missingFiles);
+        }
+
+        const refreshed = await apiService.getTaskAttachments(taskIdNum).catch(() => null);
+        if (refreshed && selectedTask?.id === taskIdStr) {
+          setSelectedTaskDedicatedAttachments(refreshed);
+        }
+
+        setFailedTaskAttachmentRetries((prev) => {
+          const next = { ...prev };
+          delete next[taskIdStr];
+          return next;
+        });
+
+        toast({
+          title: "Upload Succeeded",
+          description:
+            missingFiles.length > 0
+              ? `Uploaded ${missingFiles.length} remaining attachment(s) successfully.`
+              : "All files were already present on the server.",
+        });
+      } catch (err: unknown) {
+        const classified = classifyAttachmentHttpError(err);
+        setFailedTaskAttachmentRetries((prev) => ({
+          ...prev,
+          [taskIdStr]: {
+            ...retryEntry,
+            isRetrying: false,
+            message: `Retry failed (${classified.message}). Click Retry Upload to try again.`,
+          },
+        }));
+        toast({
+          title: "Retry Failed",
+          description: classified.message,
+          variant: "destructive",
+        });
+      }
+    },
+    [failedTaskAttachmentRetries, selectedTask?.id, toast],
+  );
+
+  const handleDownloadTaskAttachment = useCallback(
+    async (image: TaskAttachmentItem) => {
+      setDownloadingAttachmentId(image.id);
+      try {
+        await downloadTaskAttachment(image);
+      } catch (err: unknown) {
+        const classified = classifyAttachmentHttpError(err);
+        toast({
+          title: "Download Failed",
+          description: classified.message,
+          variant: "destructive",
+        });
+      } finally {
+        setDownloadingAttachmentId((prev) => (prev === image.id ? null : prev));
+      }
+    },
+    [toast],
+  );
+
+  const handleDeleteTaskAttachment = useCallback(
+    async (image: TaskAttachmentItem) => {
+      if (!selectedTask) return;
+      const taskIdNum = Number(selectedTask.id);
+      if (!Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+      if (image.storageType === "dedicated" && image.attachmentId) {
+        setDeletingAttachmentId(image.id);
+        try {
+          await apiService.deleteTaskAttachment(taskIdNum, image.attachmentId);
+          setSelectedTaskDedicatedAttachments((prev) =>
+            prev.filter((att) => att.id !== image.attachmentId),
+          );
+          setPreviewTaskImage((prev) => (prev?.id === image.id ? null : prev));
+          toast({
+            title: "Attachment Removed",
+            description: `"${image.name}" was deleted.`,
+          });
+        } catch (err: unknown) {
+          const classified = classifyAttachmentHttpError(err);
+          toast({
+            title: classified.status === 403 ? "Permission Denied" : "Delete Failed",
+            description: classified.message,
+            variant: "destructive",
+          });
+        } finally {
+          setDeletingAttachmentId((prev) => (prev === image.id ? null : prev));
+        }
+        return;
+      }
+
+      if (!image.commentId) return;
+      setDeletingAttachmentId(image.id);
+      commentMutationSeqRef.current += 1;
+      try {
+        await apiService.deleteTaskComment(taskIdNum, image.commentId);
+        commentMutationSeqRef.current += 1;
+        setTaskComments((prev) => prev.filter((c) => c.id !== image.commentId));
+        setPreviewTaskImage((prev) => (prev?.id === image.id ? null : prev));
+        toast({
+          title: "Attachment Removed",
+          description: `"${image.name}" was deleted.`,
+        });
+      } catch (err: unknown) {
+        const status =
+          err && typeof err === "object" && "status" in err
+            ? Number((err as { status?: unknown }).status)
+            : undefined;
+        toast({
+          title: status === 403 ? "Permission Denied" : "Delete Failed",
+          description:
+            status === 403
+              ? "Only the original author can delete this legacy attachment."
+              : err instanceof Error && err.message
+                ? err.message
+                : "You do not have permission to delete this attachment.",
+          variant: "destructive",
+        });
+      } finally {
+        setDeletingAttachmentId((prev) => (prev === image.id ? null : prev));
+      }
+    },
+    [selectedTask, toast],
+  );
+
+  const handlePostComment = useCallback(async () => {
+    if (
+      (!newComment.trim() && attachedFiles.length === 0) ||
+      !selectedTask ||
+      postingCommentInFlightRef.current
+    ) {
+      return;
+    }
+
+    postingCommentInFlightRef.current = true;
+    setIsPostingComment(true);
+    const taskIdNum = Number(selectedTask.id);
+    const trimmedText = newComment.trim();
+    const filesToSend = attachedFiles.length > 0 ? [...attachedFiles] : undefined;
+    commentMutationSeqRef.current += 1;
+
+    try {
+      const created = await apiService.addTaskComment(
+        taskIdNum,
+        trimmedText || undefined,
+        filesToSend,
+      );
+
+      commentMutationSeqRef.current += 1;
+      setTaskComments((prev) => mergeCreatedComments(prev, created));
       setNewComment("");
       setAttachedFiles([]);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
 
-      // Sync comments immediately after posting (only adds new comments, no blinking)
-      await syncTaskComments(Number(selectedTask.id));
+      // Sync with server cleanly after updating local list
+      await syncTaskComments(taskIdNum);
 
       toast({
         title: "Success",
         description: "Comment posted successfully",
       });
-      // Scroll to bottom after posting
       setTimeout(() => {
         commentsEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 100);
-    } catch (error) {
+    } catch (error: unknown) {
       console.error("Failed to post comment:", error);
       toast({
         title: "Error",
-        description: "Failed to post comment",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to post comment",
         variant: "destructive",
       });
     } finally {
+      postingCommentInFlightRef.current = false;
       setIsPostingComment(false);
     }
   }, [newComment, attachedFiles, selectedTask, toast, syncTaskComments]);
 
+  const handleStartEditComment = useCallback((comment: TaskCommentOut) => {
+    setEditingCommentId(comment.id);
+    setEditingCommentText(comment.comment || "");
+    setEditingCommentFile(null);
+    if (editCommentFileInputRef.current) {
+      editCommentFileInputRef.current.value = "";
+    }
+  }, []);
+
+  const handleCancelEditComment = useCallback(() => {
+    setEditingCommentId(null);
+    setEditingCommentText("");
+    setEditingCommentFile(null);
+    if (editCommentFileInputRef.current) {
+      editCommentFileInputRef.current.value = "";
+    }
+  }, []);
+
+  const handleSaveEditComment = useCallback(
+    async (originalComment: TaskCommentOut) => {
+      if (
+        !selectedTask ||
+        editingCommentId !== originalComment.id ||
+        isSavingCommentEdit
+      ) {
+        return;
+      }
+
+      const trimmedText = editingCommentText.trim();
+      const originalText = (originalComment.comment || "").trim();
+      const hasExistingAttachment = Boolean(
+        originalComment.file_url || originalComment.file_name,
+      );
+
+      if (!trimmedText && !editingCommentFile && !hasExistingAttachment) {
+        toast({
+          title: "Comment Required",
+          description: "Please enter a comment or attach a replacement image.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (editingCommentFile) {
+        const fileValidationError = getTaskImageValidationError(editingCommentFile);
+        if (fileValidationError) {
+          toast({
+            title: "Invalid Replacement Image",
+            description: fileValidationError,
+            variant: "destructive",
+          });
+          return;
+        }
+      }
+
+      if (trimmedText === originalText && !editingCommentFile) {
+        handleCancelEditComment();
+        return;
+      }
+
+      setIsSavingCommentEdit(true);
+      commentMutationSeqRef.current += 1;
+      try {
+        const updated = await apiService.updateTaskComment(
+          Number(selectedTask.id),
+          originalComment.id,
+          trimmedText || undefined,
+          editingCommentFile,
+        );
+
+        const nextUpdated: TaskCommentOut = editingCommentFile
+          ? {
+              ...updated,
+              updated_at:
+                updated.updated_at &&
+                updated.updated_at !== (originalComment.updated_at || originalComment.created_at)
+                  ? updated.updated_at
+                  : getSyncedNowDate().toISOString(),
+            }
+          : {
+              ...originalComment,
+              ...updated,
+              file_url: updated.file_url ?? originalComment.file_url,
+              file_name: updated.file_name ?? originalComment.file_name,
+              file_type: updated.file_type ?? originalComment.file_type,
+              file_size: updated.file_size ?? originalComment.file_size,
+            };
+
+        commentMutationSeqRef.current += 1;
+        setTaskComments((prev) =>
+          prev.map((c) => (c.id === nextUpdated.id ? nextUpdated : c)),
+        );
+        setPreviewTaskImage((prev) => {
+          if (!prev || prev.commentId !== nextUpdated.id) return prev;
+          return {
+            ...prev,
+            name: nextUpdated.file_name?.trim() || prev.name,
+            size: nextUpdated.file_size ?? prev.size,
+            mimeType: nextUpdated.file_type ?? prev.mimeType,
+            previewUrl: (nextUpdated.file_url || prev.previewUrl || '').trim(),
+            cacheVersion: nextUpdated.updated_at || nextUpdated.created_at,
+          };
+        });
+        handleCancelEditComment();
+        toast({
+          title: "Success",
+          description: "Comment updated successfully",
+        });
+      } catch (error: unknown) {
+        console.error("Failed to update comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
+        toast({
+          title: status === 403 ? "Permission Denied" : "Update Failed",
+          description:
+            status === 403
+              ? "Only the original comment author can edit this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to update comment",
+          variant: "destructive",
+        });
+      } finally {
+        setIsSavingCommentEdit(false);
+      }
+    },
+    [
+      editingCommentFile,
+      editingCommentId,
+      editingCommentText,
+      handleCancelEditComment,
+      isSavingCommentEdit,
+      selectedTask,
+      toast,
+    ],
+  );
+
+  const addValidatedDiscussionFiles = useCallback(
+    (incomingFiles: FileList | File[]) => {
+      const { validFiles, errors } = validateTaskImageFiles(incomingFiles, attachedFiles);
+      if (errors.length > 0) {
+        toast({
+          title: "Unsupported Attachment",
+          description: errors.join(" "),
+          variant: "destructive",
+        });
+      }
+      if (validFiles.length > 0) {
+        setAttachedFiles((prev) => [...prev, ...validFiles]);
+      }
+    },
+    [attachedFiles, toast],
+  );
+
+  const handleSelectEditCommentFile = useCallback(
+    (incomingFile: File | null) => {
+      if (!incomingFile) return;
+      const err = getTaskImageValidationError(incomingFile);
+      if (err) {
+        toast({
+          title: "Unsupported Attachment",
+          description: err,
+          variant: "destructive",
+        });
+        return;
+      }
+      setEditingCommentFile(incomingFile);
+    },
+    [toast],
+  );
+
   const handleFileSelect = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
-      if (files) {
-        const newFiles = Array.from(files);
-        setAttachedFiles((prev) => [...prev, ...newFiles]);
+      if (files && files.length > 0) {
+        addValidatedDiscussionFiles(files);
       }
+      e.target.value = "";
     },
-    [],
+    [addValidatedDiscussionFiles],
   );
 
   const removeAttachedFile = useCallback((index: number) => {
@@ -2495,54 +4127,145 @@ const TaskManagement: React.FC = () => {
   const handleDeleteComment = useCallback(
     async (commentId: number) => {
       if (!selectedTask) return;
+      commentMutationSeqRef.current += 1;
 
       try {
         await apiService.deleteTaskComment(Number(selectedTask.id), commentId);
+        commentMutationSeqRef.current += 1;
         setTaskComments((prev) => prev.filter((c) => c.id !== commentId));
+        if (editingCommentIdRef.current === commentId) {
+          handleCancelEditComment();
+        }
         toast({
           title: "Success",
           description: "Comment deleted successfully",
         });
-      } catch (error) {
+      } catch (error: unknown) {
         console.error("Failed to delete comment:", error);
+        const status =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status?: unknown }).status)
+            : undefined;
         toast({
-          title: "Error",
-          description: "Failed to delete comment",
+          title: status === 403 ? "Permission Denied" : "Error",
+          description:
+            status === 403
+              ? "Only the original comment author can delete this comment."
+              : error instanceof Error && error.message
+                ? error.message
+                : "Failed to delete comment",
           variant: "destructive",
         });
       }
     },
-    [selectedTask, toast],
+    [handleCancelEditComment, selectedTask, toast],
   );
 
-  // Load comments when task is selected
+  // Load & poll comments safely while Task Details is active (stop on 403/404, backoff on transient errors, abort on close/switch)
   useEffect(() => {
-    if (selectedTask) {
-      loadTaskComments(Number(selectedTask.id));
-
-      // Set up polling to sync new comments every 1 second for instant real-time updates
-      // Uses syncTaskComments instead of loadTaskComments to avoid blinking
-      const commentPollInterval = setInterval(() => {
-        syncTaskComments(Number(selectedTask.id));
-      }, 1000);
-
-      return () => clearInterval(commentPollInterval);
-    } else {
-      setTaskComments([]);
-      setNewComment("");
+    if (commentPollTimerRef.current !== null) {
+      window.clearTimeout(commentPollTimerRef.current);
+      commentPollTimerRef.current = null;
     }
-  }, [selectedTask, loadTaskComments, syncTaskComments]);
+    if (commentPollAbortRef.current) {
+      commentPollAbortRef.current.abort();
+      commentPollAbortRef.current = null;
+    }
 
-  // Auto-scroll to bottom when comments change
+    if (!selectedTask || isEditDialogOpen) {
+      if (!selectedTask) {
+        activeTaskCommentsIdRef.current = null;
+        setTaskComments([]);
+        setTaskAttachmentsError(null);
+        setNewComment("");
+        setAttachedFiles([]);
+        handleCancelEditComment();
+      }
+      return;
+    }
+
+    const taskIdNum = Number(selectedTask.id);
+    if (!Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+    const scopeKey = getTaskCommentScopeKey(selectedTask);
+    const controller = new AbortController();
+    commentPollAbortRef.current = controller;
+    activeTaskCommentsIdRef.current = taskIdNum;
+    commentConsecutiveFailuresRef.current = 0;
+
+    let cancelled = false;
+
+    const scheduleNextSync = () => {
+      if (cancelled || controller.signal.aborted) return;
+      const blocked = commentBlockedScopesRef.current.get(scopeKey);
+      if (blocked === 403 || blocked === 404) return;
+
+      const failCount = commentConsecutiveFailuresRef.current;
+      const delayMs =
+        failCount > 0
+          ? Math.min(30_000, 3_000 * Math.pow(2, Math.min(failCount - 1, 3)))
+          : 2_500;
+
+      commentPollTimerRef.current = window.setTimeout(async () => {
+        if (cancelled || controller.signal.aborted) return;
+        const result = await syncTaskComments(taskIdNum, {
+          scopeKey,
+          signal: controller.signal,
+        });
+        if (!cancelled && result !== "blocked") {
+          scheduleNextSync();
+        }
+      }, delayMs);
+    };
+
+    void (async () => {
+      const initialResult = await loadTaskComments(taskIdNum, {
+        scopeKey,
+        signal: controller.signal,
+      });
+      if (!cancelled && initialResult !== "blocked") {
+        scheduleNextSync();
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (commentPollTimerRef.current !== null) {
+        window.clearTimeout(commentPollTimerRef.current);
+        commentPollTimerRef.current = null;
+      }
+      if (commentPollAbortRef.current === controller) {
+        commentPollAbortRef.current = null;
+      }
+      activeTaskCommentsIdRef.current = null;
+    };
+  }, [
+    selectedTask,
+    isEditDialogOpen,
+    getTaskCommentScopeKey,
+    loadTaskComments,
+    syncTaskComments,
+    handleCancelEditComment,
+  ]);
+
+  // Auto-scroll to bottom when discussion comments change
   useEffect(() => {
-    if (taskComments.length > 0) {
+    if (discussionComments.length > 0) {
       setTimeout(() => {
         commentsEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }, 100);
     }
-  }, [taskComments]);
+  }, [discussionComments.length]);
 
   const resetEditState = useCallback(() => {
+    editAttachmentRequestRef.current += 1;
+    if (editAttachmentAbortRef.current) {
+      editAttachmentAbortRef.current.abort();
+      editAttachmentAbortRef.current = null;
+    }
+    const toRevoke = editNewImagesRef.current;
+    editNewImagesRef.current = [];
     setIsEditDialogOpen(false);
     setEditingTask(null);
     setEditTaskForm({
@@ -2554,33 +4277,118 @@ const TaskManagement: React.FC = () => {
       priority: "medium",
       projectId: "",
     });
+    setEditNewImages([]);
+    revokeTaskImages(toRevoke);
+    setEditExistingAttachments([]);
+    setEditOriginalDedicatedIds([]);
+    setEditAttachmentsLoadSucceeded(false);
+    setEditPendingDeleteIds([]);
+    setEditAttachmentError(null);
+    setEditUploadProgress(null);
+    setIsLoadingEditAttachments(false);
+    setConfirmDeleteEditAttachment(null);
+    setConfirmRemoveAllEditAttachmentsOpen(false);
+    setPreviewTaskImage((prevPreview) => {
+      if (!prevPreview) return null;
+      const isEditPreview = toRevoke.some(
+        (img) => img.id === prevPreview.id,
+      );
+      return isEditPreview ? null : prevPreview;
+    });
     setIsUpdatingTask(false);
+    updateTaskInFlightRef.current = false;
   }, []);
 
-  const handleEditClick = useCallback((task: TaskWithPassMeta) => {
-    setEditingTask(task);
-    setEditTaskForm({
-      title: task.title,
-      description: task.description,
-      assignedTo: task.assignedTo[0] || "",
-      startDate: formatDateForInput(task.startDate),
-      deadline: formatDateForInput(task.deadline),
-      priority: task.priority || "medium",
-      projectId: task.projectId ? String(task.projectId) : "",
-    });
-    setIsEditDialogOpen(true);
-  }, []);
+  const loadEditTaskAttachments = useCallback(
+    async (task: TaskWithPassMeta) => {
+      const taskIdNum = Number(task.id);
+      if (!Number.isInteger(taskIdNum) || taskIdNum <= 0) return;
+
+      const reqId = ++editAttachmentRequestRef.current;
+      if (editAttachmentAbortRef.current) {
+        editAttachmentAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      editAttachmentAbortRef.current = controller;
+
+      setIsLoadingEditAttachments(true);
+      setEditAttachmentsLoadSucceeded(false);
+      setEditAttachmentError(null);
+      try {
+        const list = await apiService.getTaskAttachments(taskIdNum, controller.signal);
+        if (controller.signal.aborted || editAttachmentRequestRef.current !== reqId) return;
+        const originalIds = list.map((att) => att.id);
+        setEditOriginalDedicatedIds(originalIds);
+        setEditAttachmentsLoadSucceeded(true);
+        setEditExistingAttachments(
+          list.map((att) =>
+            mapDedicatedAttachmentToItem(att, taskIdNum, {
+              canDelete: true,
+            }),
+          ),
+        );
+      } catch (err: unknown) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === "AbortError") ||
+          editAttachmentRequestRef.current !== reqId
+        ) {
+          return;
+        }
+        const classified = classifyAttachmentHttpError(err);
+        setEditAttachmentsLoadSucceeded(false);
+        setEditOriginalDedicatedIds([]);
+        setEditExistingAttachments([]);
+        setEditAttachmentError(classified.message);
+      } finally {
+        if (editAttachmentRequestRef.current === reqId) {
+          setIsLoadingEditAttachments(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleEditClick = useCallback(
+    (task: TaskWithPassMeta) => {
+      const toRevoke = editNewImagesRef.current;
+      editNewImagesRef.current = [];
+      setEditNewImages([]);
+      revokeTaskImages(toRevoke);
+
+      setEditingTask(task);
+      setEditTaskForm({
+        title: task.title,
+        description: task.description,
+        assignedTo: task.assignedTo[0] || "",
+        startDate: formatDateForInput(task.startDate),
+        deadline: formatDateForInput(task.deadline),
+        priority: task.priority || "medium",
+        projectId: task.projectId ? String(task.projectId) : "",
+      });
+      setEditExistingAttachments([]);
+      setEditOriginalDedicatedIds([]);
+      setEditAttachmentsLoadSucceeded(false);
+      setEditPendingDeleteIds([]);
+      setEditAttachmentError(null);
+      setEditUploadProgress(null);
+      setConfirmDeleteEditAttachment(null);
+      setConfirmRemoveAllEditAttachmentsOpen(false);
+      setIsEditDialogOpen(true);
+      void loadEditTaskAttachments(task);
+    },
+    [loadEditTaskAttachments],
+  );
 
   const handleReassignClick = useCallback((task: TaskWithPassMeta) => {
     setReassignTask(task);
-    // Set default deadline and start date
-    const today = new Date();
-    const todayString = today.toISOString().split("T")[0];
+    // Set default deadline and start date using IST calendar date
+    const todayString = getTodayISTYMD();
     const existingDeadline = formatDateForInput(task.deadline);
     const existingStartDate = formatDateForInput(task.startDate);
 
     const defaultDeadline =
-      existingDeadline && new Date(existingDeadline) >= today
+      existingDeadline && existingDeadline >= todayString
         ? existingDeadline
         : todayString;
 
@@ -2603,8 +4411,8 @@ const TaskManagement: React.FC = () => {
       title: "",
       description: "",
       assignedTo: "",
-      startDate: new Date().toISOString().split("T")[0],
-      deadline: new Date().toISOString().split("T")[0], // Reset to today's date
+      startDate: getTodayISTYMD(),
+      deadline: getTodayISTYMD(),
       priority: "medium",
       projectId: "",
     });
@@ -2622,17 +4430,24 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
-    // Validate deadline is not in the past
+    // Validate deadline is not in the past (IST YYYY-MM-DD comparison)
     if (reassignForm.deadline) {
-      const selectedDate = new Date(reassignForm.deadline);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0); // Reset time to start of day for comparison
+      const todayString = getTodayISTYMD();
 
-      if (selectedDate < today) {
+      if (reassignForm.deadline < todayString) {
         toast({
           title: "Invalid deadline",
           description:
             "Task deadline cannot be in the past. Please select today or a future date.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      if (reassignForm.startDate && reassignForm.deadline < reassignForm.startDate) {
+        toast({
+          title: "Invalid deadline",
+          description: "Task deadline cannot be earlier than the start date.",
           variant: "destructive",
         });
         return;
@@ -2696,11 +4511,17 @@ const TaskManagement: React.FC = () => {
 
       // Explicitly update status to 'Pending' (todo) via the dedicated status endpoint
       // This is necessary because the general update endpoint might not process status changes for overdue tasks
+      let statusResponse: BackendTask | null = null;
+      let statusResetSucceeded = false;
       try {
-        await apiService.updateTaskStatus(reassignTask.id, "Pending", {
+        const res = await apiService.updateTaskStatus(reassignTask.id, "Pending", {
           title: trimmedTitle,
           assigned_to: assignedToNumber
         });
+        statusResetSucceeded = true;
+        if (res && typeof res === "object" && "task_id" in res) {
+          statusResponse = res as BackendTask;
+        }
       } catch (statusError) {
         console.warn(
           "Failed to explicitly reset status during reassignment:",
@@ -2709,10 +4530,27 @@ const TaskManagement: React.FC = () => {
         // We continue anyway as the main update might have worked or we'll optimistic update locally
       }
 
-      let converted = mapBackendTaskToFrontend(updatedTask);
+      let converted = mapBackendTaskToFrontend(statusResponse ?? updatedTask);
 
-      // Force status to 'todo' (Pending) in local state for immediate feedback
-      converted = { ...converted, status: "todo" };
+      // Force status to 'todo' (Pending) in local state without retaining stale `is_overdue: true`
+      if (statusResetSucceeded && !statusResponse) {
+        const resetBackendOverdue =
+          converted.is_overdue === false ? false : undefined;
+        converted = {
+          ...converted,
+          rawStatus: "todo",
+          status: "todo",
+          is_overdue: resetBackendOverdue,
+          isOverdue: resetBackendOverdue,
+        };
+      } else {
+        converted = {
+          ...converted,
+          rawStatus: "todo",
+          status:
+            converted.is_overdue === true ? "overdue" : "todo",
+        };
+      }
 
       setTasks((prev) =>
         prev.map((task) => (task.id === converted.id ? converted : task)),
@@ -2775,7 +4613,7 @@ const TaskManagement: React.FC = () => {
     addNotification,
   ]);
 
-  const handleUpdateTask = useCallback(async () => {
+  const handleUpdateTask = useCallback(async (confirmedRemoveAll = false) => {
     if (!editingTask) return;
     if (!authToken) {
       toast({
@@ -2796,12 +4634,8 @@ const TaskManagement: React.FC = () => {
       return;
     }
 
-    // Validate deadline is not in the past
-    const selectedDate = new Date(editTaskForm.deadline);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0); // Reset time to start of day for comparison
-
-    if (selectedDate < today) {
+    // Validate deadline is not in the past (IST YYYY-MM-DD comparison)
+    if (extractCalendarYMD(editTaskForm.deadline) && (extractCalendarYMD(editTaskForm.deadline) as string) < getTodayISTYMD()) {
       toast({
         title: "Invalid deadline",
         description:
@@ -2865,54 +4699,222 @@ const TaskManagement: React.FC = () => {
         : (editingTask.projectId ? Number(editingTask.projectId) : null),
     };
 
+    const pendingUploads = [...editNewImagesRef.current];
+    const hasAttachmentChanges =
+      editPendingDeleteIds.length > 0 || pendingUploads.length > 0;
+    const preCheckPlan = buildEditAttachmentSavePlan({
+      attachmentsLoadSucceeded: editAttachmentsLoadSucceeded,
+      originalDedicatedIds: editOriginalDedicatedIds,
+      existingItems: editExistingAttachments,
+      pendingDeleteItemIds: editPendingDeleteIds,
+      newFiles: pendingUploads.map((img) => img.file),
+    });
+
+    if (preCheckPlan.action === "blocked") {
+      setEditAttachmentError(preCheckPlan.reason);
+      toast({
+        title: "Cannot Save Attachment Changes",
+        description: preCheckPlan.reason,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    if (preCheckPlan.action === "put" && preCheckPlan.requiresConfirmRemoveAll && !confirmedRemoveAll) {
+      setConfirmRemoveAllEditAttachmentsOpen(true);
+      return;
+    }
+
+    if (updateTaskInFlightRef.current) return;
+    updateTaskInFlightRef.current = true;
     setIsUpdatingTask(true);
+    setEditAttachmentError(null);
+
+    let converted: TaskWithPassMeta = editingTask;
+    let taskFieldsUpdated = false;
     try {
-      const updatedTask: BackendTask = await apiService.updateTask(editingTask.id, payload);
-      const converted = mapBackendTaskToFrontend(updatedTask);
-      setTasks((prev) =>
-        prev.map((task) => (task.id === converted.id ? converted : task)),
-      );
-      setSelectedTask((prev) =>
-        prev && prev.id === converted.id ? converted : prev,
-      );
+      const normalizedOrigDeadline = formatDateForInput(editingTask.deadline);
+      const normalizedOrigStart = formatDateForInput(editingTask.startDate);
+      const normalizedOrigPriority = editingTask.priority || "medium";
+      const normalizedOrigProject = editingTask.projectId ? String(editingTask.projectId) : "";
+      const hasTaskFieldChanges =
+        trimmedTitle !== editingTask.title.trim() ||
+        trimmedDescription !== (editingTask.description || "").trim() ||
+        String(assignedToNumber) !== String(currentAssignee) ||
+        (editTaskForm.deadline || "") !== normalizedOrigDeadline ||
+        (editTaskForm.startDate || "") !== normalizedOrigStart ||
+        (editTaskForm.priority || "medium") !== normalizedOrigPriority ||
+        (editTaskForm.projectId || "") !== normalizedOrigProject;
 
-      setProjects(prev => prev.map(p => {
-        const pid = String(p.project_id || p.id);
-        const currentTasks = p.tasks || [];
-        const taskExistsInThisProject = currentTasks.some(t => String(t.id) === String(converted.id));
-        const belongsInThisProject = converted.projectId !== null &&
-          converted.projectId !== undefined &&
-          String(pid) === String(converted.projectId);
+      // Save task field changes when modified (or when saving without attachment edits)
+      if (hasTaskFieldChanges || !hasAttachmentChanges) {
+        const updatedTask: BackendTask = await apiService.updateTask(editingTask.id, payload);
+        converted = mapBackendTaskToFrontend(updatedTask);
+        taskFieldsUpdated = true;
+        setEditingTask(converted);
+        setTasks((prev) =>
+          prev.map((task) => (task.id === converted.id ? converted : task)),
+        );
+        setSelectedTask((prev) =>
+          prev && prev.id === converted.id ? converted : prev,
+        );
 
-        if (taskExistsInThisProject && !belongsInThisProject) {
-          // Task was moved to another project OR project was removed
-          return {
-            ...p,
-            tasks: currentTasks.filter(t => String(t.id) !== String(converted.id)),
-            task_count: Math.max(0, (p.task_count || 0) - 1)
-          };
-        } else if (!taskExistsInThisProject && belongsInThisProject) {
-          // Task was moved from another project (or none) into this one
-          return {
-            ...p,
-            tasks: [converted, ...currentTasks],
-            task_count: (p.task_count || 0) + 1
-          };
-        } else if (taskExistsInThisProject && belongsInThisProject) {
-          // Task is still in the same project, just update its data
-          return {
-            ...p,
-            tasks: currentTasks.map(t => String(t.id) === String(converted.id) ? converted : t)
-          };
+        setProjects(prev => prev.map(p => {
+          const pid = String(p.project_id || p.id);
+          const currentTasks = p.tasks || [];
+          const taskExistsInThisProject = currentTasks.some(t => String(t.id) === String(converted.id));
+          const belongsInThisProject = converted.projectId !== null &&
+            converted.projectId !== undefined &&
+            String(pid) === String(converted.projectId);
+
+          if (taskExistsInThisProject && !belongsInThisProject) {
+            return {
+              ...p,
+              tasks: currentTasks.filter(t => String(t.id) !== String(converted.id)),
+              task_count: Math.max(0, (p.task_count || 0) - 1)
+            };
+          } else if (!taskExistsInThisProject && belongsInThisProject) {
+            return {
+              ...p,
+              tasks: [converted, ...currentTasks],
+              task_count: (p.task_count || 0) + 1
+            };
+          } else if (taskExistsInThisProject && belongsInThisProject) {
+            return {
+              ...p,
+              tasks: currentTasks.map(t => String(t.id) === String(converted.id) ? converted : t)
+            };
+          }
+          return p;
+        }));
+      }
+
+      const taskIdNum = Number(converted.id);
+      let uploadedCount = 0;
+      let removedCount = 0;
+
+      // Execute PUT /{company_slug}/tasks/{task_id}/attachments ONLY when attachments changed
+      if (preCheckPlan.action === "put") {
+        // Reconcile against latest server attachments to prevent overwriting concurrent uploads
+        let latestServerList: TaskAttachmentOut[] | null = null;
+        try {
+          latestServerList = await apiService.getTaskAttachments(taskIdNum);
+        } catch {
+          latestServerList = null;
         }
-        return p;
-      }));
 
-      await fetchAndStoreHistory(converted.id);
+        const checkedPlan = buildEditAttachmentSavePlan({
+          attachmentsLoadSucceeded: editAttachmentsLoadSucceeded,
+          originalDedicatedIds: editOriginalDedicatedIds,
+          existingItems: editExistingAttachments,
+          pendingDeleteItemIds: editPendingDeleteIds,
+          newFiles: pendingUploads.map((img) => img.file),
+          latestServerDedicatedIds: latestServerList
+            ? latestServerList.map((a) => a.id)
+            : undefined,
+        });
+
+        if (checkedPlan.action === "conflict" && latestServerList) {
+          setEditOriginalDedicatedIds(latestServerList.map((a) => a.id));
+          setEditExistingAttachments(
+            latestServerList.map((att) =>
+              mapDedicatedAttachmentToItem(att, taskIdNum, { canDelete: true }),
+            ),
+          );
+          const msg =
+            "Attachments on this task changed on the server while you were editing. The list has been refreshed so nothing is overwritten — review and click Save Changes again.";
+          setEditAttachmentError(msg);
+          toast({
+            title: "Attachment List Updated on Server",
+            description: msg,
+            variant: "destructive",
+          });
+          return;
+        }
+
+        if (checkedPlan.action === "put") {
+          setEditUploadProgress({
+            completed: 1,
+            total: 2,
+            phaseLabel: "Updating task attachments...",
+          });
+
+          try {
+            const updatedAttachmentList = await apiService.updateTaskAttachments(
+              taskIdNum,
+              checkedPlan.keepAttachmentIds,
+              checkedPlan.newFiles,
+            );
+            uploadedCount = checkedPlan.newFiles.length;
+            removedCount = editPendingDeleteIds.length;
+
+            const uploadedIds = new Set(pendingUploads.map((img) => img.id));
+            pendingUploads.forEach((img) => {
+              if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+            });
+            editNewImagesRef.current = [];
+            setEditNewImages([]);
+            setEditPendingDeleteIds([]);
+            setPreviewTaskImage((prevPreview) =>
+              prevPreview &&
+              (uploadedIds.has(prevPreview.id) ||
+                editPendingDeleteIds.includes(prevPreview.id))
+                ? null
+                : prevPreview,
+            );
+
+            const refreshedDedicated =
+              updatedAttachmentList.length > 0 || checkedPlan.keepAttachmentIds.length === 0
+                ? updatedAttachmentList
+                : await apiService.getTaskAttachments(taskIdNum).catch(() => updatedAttachmentList);
+
+            setEditOriginalDedicatedIds(refreshedDedicated.map((a) => a.id));
+            setEditAttachmentsLoadSucceeded(true);
+            setEditExistingAttachments(
+              refreshedDedicated.map((att) =>
+                mapDedicatedAttachmentToItem(att, taskIdNum, { canDelete: true }),
+              ),
+            );
+            if (selectedTask && selectedTask.id === converted.id) {
+              setSelectedTaskDedicatedAttachments(refreshedDedicated);
+            }
+            setEditUploadProgress({
+              completed: 2,
+              total: 2,
+              phaseLabel: "Attachments updated",
+            });
+          } catch (attErr: unknown) {
+            const classified = classifyAttachmentHttpError(attErr);
+            const partialMsg = taskFieldsUpdated
+              ? `Task details saved, but attachment update failed: ${classified.message}. Your pending changes are preserved — click Save Changes to retry.`
+              : `Failed to update task attachments: ${classified.message}.`;
+            setEditAttachmentError(partialMsg);
+            toast({
+              title: taskFieldsUpdated
+                ? "Task Saved With Attachment Warning"
+                : "Attachment Update Failed",
+              description: partialMsg,
+              variant: "destructive",
+            });
+            return;
+          }
+        }
+      }
+
+      if (taskFieldsUpdated) {
+        await fetchAndStoreHistory(converted.id);
+      }
+
+      const attachmentSummaryParts: string[] = [];
+      if (uploadedCount > 0) attachmentSummaryParts.push(`${uploadedCount} file(s) uploaded`);
+      if (removedCount > 0) attachmentSummaryParts.push(`${removedCount} removed`);
 
       toast({
         title: "Task updated",
-        description: `Task "${converted.title}" has been updated successfully.`,
+        description:
+          attachmentSummaryParts.length > 0
+            ? `Task "${converted.title}" updated (${attachmentSummaryParts.join(", ")}).`
+            : `Task "${converted.title}" has been updated successfully.`,
       });
 
       resetEditState();
@@ -2928,18 +4930,27 @@ const TaskManagement: React.FC = () => {
         variant: "destructive",
       });
     } finally {
+      setEditUploadProgress(null);
       setIsUpdatingTask(false);
+      updateTaskInFlightRef.current = false;
     }
   }, [
     authToken,
-    authorizedHeaders,
+    editAttachmentsLoadSucceeded,
+    editExistingAttachments,
+    editOriginalDedicatedIds,
+    editPendingDeleteIds,
+    editTaskForm.assignedTo,
     editTaskForm.deadline,
     editTaskForm.description,
-    editTaskForm.assignedTo,
+    editTaskForm.priority,
+    editTaskForm.projectId,
+    editTaskForm.startDate,
     editTaskForm.title,
     editingTask,
     fetchAndStoreHistory,
     resetEditState,
+    selectedTask,
     toast,
   ]);
 
@@ -3011,10 +5022,13 @@ const TaskManagement: React.FC = () => {
     [authToken, authorizedHeaders, toast],
   );
 
-  // Helper function to check if task is overdue
-  const isTaskOverdue = useCallback((task: TaskWithPassMeta): boolean => {
-    return task.status === "overdue";
-  }, []);
+  // Helper function to check if task is overdue (backend `is_overdue` authoritative with IST fallback)
+  const isTaskOverdue = useCallback(
+    (task: TaskWithPassMeta): boolean => {
+      return resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD });
+    },
+    [syncedTodayYMD],
+  );
 
   // Helper function to check if a status transition is allowed
   const isStatusTransitionAllowed = useCallback(
@@ -3114,7 +5128,10 @@ const TaskManagement: React.FC = () => {
 
       const foundTask = tasks.find(t => t.id === taskId);
       // Guard: If task is overdue, block ANY change
-      if (foundTask && (foundTask.status as string) === "overdue") {
+      if (
+        foundTask &&
+        resolveTaskOverdue(foundTask, { todayISTOverride: syncedTodayYMD })
+      ) {
         toast({
           title: "Status Locked",
           description: "Overdue tasks cannot be changed to any other status.",
@@ -3274,7 +5291,7 @@ const TaskManagement: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `task_management_report_${formatDateIST(new Date(), "yyyy-MM-dd")}.pdf`;
+      a.download = `task_management_report_${getTodayISTYMD()}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -3311,6 +5328,254 @@ const TaskManagement: React.FC = () => {
     toast,
   ]);
 
+  const handleProjectExport = useCallback(() => {
+    // If no projects are loaded or filtered
+    if (filteredProjects.length === 0) {
+      toast({
+        title: "No projects to export",
+        description: "There are no projects available to export.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    // Determine target projects:
+    // 1. If user expanded specific project(s), export those expanded project(s).
+    // 2. If no project is expanded, export all currently filtered projects.
+    const targetProjects = expandedProjectsForExport.length > 0
+      ? expandedProjectsForExport
+      : filteredProjects;
+
+    const totalTasksCount = targetProjects.reduce(
+      (sum, p) => sum + (Array.isArray(p.filteredTasks) ? p.filteredTasks.length : 0),
+      0,
+    );
+
+    if (totalTasksCount === 0) {
+      toast({
+        title: "No tasks to export",
+        description: "The selected project(s) do not contain any tasks to export.",
+      });
+      return;
+    }
+
+    setIsProjectExporting(true);
+
+    const statusLabels: Record<BaseTask["status"], string> = {
+      todo: "To Do",
+      "in-progress": "In Progress",
+      overdue: "Overdue",
+      completed: "Completed",
+      cancelled: "Cancelled",
+    };
+
+    try {
+      const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+      const margin = 36;
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      const tableWidth = pageWidth - margin * 2;
+      const columns = [
+        { title: "Task / Description", width: tableWidth * 0.28 },
+        { title: "Assigned To", width: tableWidth * 0.17 },
+        { title: "Assigned By", width: tableWidth * 0.17 },
+        { title: "Priority", width: tableWidth * 0.1 },
+        { title: "Deadline", width: tableWidth * 0.14 },
+        { title: "Status", width: tableWidth * 0.14 },
+      ];
+      const headerHeight = 24;
+      let y = 112;
+
+      const isSingleProject = targetProjects.length === 1;
+      const singleProject = targetProjects[0];
+
+      // Draw Main Header
+      const drawMainHeader = (projectName?: string) => {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(18);
+        doc.setTextColor(15, 23, 42);
+        doc.text("Project Task Report", margin, 48);
+
+        doc.setFontSize(11);
+        if (isSingleProject) {
+          doc.text(`Project: ${singleProject.name}`, margin, 72);
+          doc.setFont("helvetica", "normal");
+          doc.text(`Total Tasks: ${singleProject.filteredTasks?.length || 0}`, pageWidth - margin, 72, {
+            align: "right",
+          });
+        } else {
+          doc.text(
+            projectName ? `Project: ${projectName}` : `All Filtered Projects (${targetProjects.length} Projects)`,
+            margin,
+            72,
+          );
+          doc.setFont("helvetica", "normal");
+          doc.text(`Total Tasks: ${totalTasksCount}`, pageWidth - margin, 72, {
+            align: "right",
+          });
+        }
+
+        doc.setFontSize(9);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Generated: ${formatCalendarYMD(getTodayISTYMD(), "MMM dd, yyyy")}`, margin, 90);
+      };
+
+      const drawTableHeader = () => {
+        doc.setFillColor(79, 70, 229);
+        doc.rect(margin, y, tableWidth, headerHeight, "F");
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(9);
+        doc.setTextColor(255, 255, 255);
+
+        let x = margin;
+        columns.forEach((column) => {
+          doc.text(column.title, x + 6, y + 16);
+          x += column.width;
+        });
+        y += headerHeight;
+      };
+
+      drawMainHeader();
+      drawTableHeader();
+
+      targetProjects.forEach((proj, projIndex) => {
+        const tasksToExport = Array.isArray(proj.filteredTasks) ? proj.filteredTasks : [];
+
+        // If multiple projects, print a project subheader bar if not single project
+        if (!isSingleProject) {
+          if (y + 36 > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(proj.name);
+            drawTableHeader();
+          }
+
+          // Project separator section
+          doc.setFillColor(241, 245, 249);
+          doc.rect(margin, y, tableWidth, 24, "F");
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(10);
+          doc.setTextColor(30, 41, 59);
+          doc.text(`📁 Project: ${proj.name} (${tasksToExport.length} task${tasksToExport.length === 1 ? "" : "s"})`, margin + 8, y + 16);
+          y += 24;
+        }
+
+        if (tasksToExport.length === 0) {
+          if (y + 24 > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(proj.name);
+            drawTableHeader();
+          }
+          doc.setFont("helvetica", "italic");
+          doc.setFontSize(8);
+          doc.setTextColor(100, 116, 139);
+          doc.text("No tasks found for this project.", margin + 12, y + 16);
+          y += 24;
+          return;
+        }
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(15, 23, 42);
+
+        tasksToExport.forEach((task, index) => {
+          const assignedTo = getAssignedToInfo(
+            task.assignedTo?.[0] || "",
+            task.assignedToRole,
+            task.assignedToName,
+          ).name;
+          const assignedBy = getAssignedByInfo(
+            task.assignedBy,
+            task.assignedByRole,
+            task.assignedByName,
+          ).name;
+          const taskDetails = [
+            `#${task.id || "—"} ${task.title || "Untitled task"}`,
+            task.description ? `Description: ${task.description}` : "",
+          ].filter(Boolean).join("\n");
+          const values = [
+            taskDetails,
+            assignedTo,
+            assignedBy,
+            capitalizePriority(task.priority || "medium"),
+            formatDisplayDate(task.deadline),
+            statusLabels[task.status] || String(task.status || "Unknown"),
+          ];
+          const cellLines = values.map((value, cellIndex) => {
+            const lines = doc.splitTextToSize(String(value || "-"), columns[cellIndex].width - 12);
+            if (lines.length <= 5) return lines;
+            const truncatedLines = lines.slice(0, 5);
+            truncatedLines[4] = `${truncatedLines[4].slice(0, -3)}...`;
+            return truncatedLines;
+          });
+          const rowHeight = Math.max(
+            28,
+            Math.max(...cellLines.map((lines) => lines.length)) * 11 + 12,
+          );
+
+          if (y + rowHeight > pageHeight - margin) {
+            doc.addPage();
+            y = 112;
+            drawMainHeader(!isSingleProject ? proj.name : undefined);
+            drawTableHeader();
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(15, 23, 42);
+          }
+
+          doc.setFillColor(index % 2 === 0 ? 248 : 255, index % 2 === 0 ? 250 : 255, 252);
+          doc.setDrawColor(226, 232, 240);
+          doc.rect(margin, y, tableWidth, rowHeight, "FD");
+
+          let x = margin;
+          columns.forEach((column, cellIndex) => {
+            cellLines[cellIndex].forEach((line, lineIndex) => {
+              doc.text(line, x + 6, y + 14 + lineIndex * 11);
+            });
+            x += column.width;
+            if (cellIndex < columns.length - 1) {
+              doc.line(x, y, x, y + rowHeight);
+            }
+          });
+          y += rowHeight;
+        });
+
+        // Add small spacing between projects if multi-project
+        if (!isSingleProject && projIndex < targetProjects.length - 1) {
+          y += 12;
+        }
+      });
+
+      const fileName = isSingleProject
+        ? `${String(singleProject.name || "project").replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "project"}_task_report_${getTodayISTYMD()}.pdf`
+        : `projects_task_report_${getTodayISTYMD()}.pdf`;
+
+      doc.save(fileName);
+      toast({
+        title: "Export Successful",
+        description: isSingleProject
+          ? `${singleProject.name} task report downloaded as PDF.`
+          : `${targetProjects.length} project(s) task report downloaded as PDF.`,
+      });
+    } catch (error) {
+      console.error("Project task export failed:", error);
+      toast({
+        title: "Export Failed",
+        description: error instanceof Error ? error.message : "Failed to export project report.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsProjectExporting(false);
+    }
+  }, [
+    filteredProjects,
+    expandedProjectsForExport,
+    getAssignedByInfo,
+    getAssignedToInfo,
+    toast,
+  ]);
+
   return (
     <div className="w-full space-y-6">
       {/* Modern Header */}
@@ -3330,7 +5595,7 @@ const TaskManagement: React.FC = () => {
             {canAssignTasks() && (
               <Dialog
                 open={isCreateDialogOpen}
-                onOpenChange={setIsCreateDialogOpen}
+                onOpenChange={handleCreateDialogOpenChange}
               >
                 <DialogTrigger asChild>
                   <Button className="h-9 px-6 rounded-full font-bold gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-md text-white transition-all" style={{ fontSize: "14px" }}>
@@ -3338,24 +5603,28 @@ const TaskManagement: React.FC = () => {
                     Create Task
                   </Button>
                 </DialogTrigger>
-                <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto border-2 shadow-2xl p-0">
-                  <DialogHeader className="pb-4 border-b bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 -m-6 mb-0 p-6 rounded-t-lg">
+                <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto overflow-x-hidden p-0 gap-0 rounded-2xl border-2 shadow-2xl bg-white dark:bg-slate-950">
+                  {/* Dialog Top Header */}
+                  <div className="p-6 pb-0 bg-[#F8F4FF] dark:bg-slate-900 relative rounded-t-2xl">
                     <div className="flex items-center gap-3">
-                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg">
+                      <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg text-white flex-shrink-0">
                         <Plus className="h-6 w-6 text-white" />
                       </div>
                       <div>
-                        <DialogTitle className="text-2xl font-bold">
+                        <DialogTitle className="text-2xl font-bold text-slate-900 dark:text-white">
                           Create New Task
                         </DialogTitle>
-                        <DialogDescription className="mt-1">
+                        <DialogDescription className="text-sm text-slate-500 dark:text-slate-400 mt-1">
                           Assign a new task to team members
                         </DialogDescription>
                       </div>
                     </div>
-                  </DialogHeader>
+                    {/* Horizontal Divider Line */}
+                    <div className="mt-[28px] mx-1 h-[1.5px] bg-[#7a7a7a] dark:bg-[#7a7a7a]" />
+                  </div>
 
-                  <div className="space-y-5 mt-6">
+                  <div className="p-6 space-y-5 bg-white dark:bg-slate-950">
+                    {/* Task Title */}
                     <div className="space-y-2">
                       <Label
                         htmlFor="title"
@@ -3377,10 +5646,11 @@ const TaskManagement: React.FC = () => {
                           })
                         }
                         placeholder="Enter task title"
-                        className="h-11 border-2 focus:ring-2 focus:ring-violet-500 transition-all"
+                        className="h-11 border-2 rounded-xl placeholder:italic focus:ring-2 focus:ring-violet-500 transition-all bg-white dark:bg-gray-950"
                       />
                     </div>
 
+                    {/* Description */}
                     <div className="space-y-2">
                       <Label
                         htmlFor="description"
@@ -3403,10 +5673,11 @@ const TaskManagement: React.FC = () => {
                         }
                         placeholder="Enter task description"
                         rows={4}
-                        className="resize-none border-2 focus:ring-2 focus:ring-violet-500 transition-all"
+                        className="resize-none border-2 rounded-xl placeholder:italic focus:ring-2 focus:ring-violet-500 transition-all bg-white dark:bg-gray-950"
                       />
                     </div>
 
+                    {/* Priority & Start Date Grid */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <Label
@@ -3422,7 +5693,7 @@ const TaskManagement: React.FC = () => {
                             setNewTask({ ...newTask, priority: value })
                           }
                         >
-                          <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                          <SelectTrigger className="h-11 border-2 rounded-xl bg-white dark:bg-gray-950">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent
@@ -3472,7 +5743,7 @@ const TaskManagement: React.FC = () => {
                           onChange={(e) =>
                             setNewTask({ ...newTask, startDate: e.target.value })
                           }
-                          className="h-11 border-2 focus:ring-2 focus:ring-violet-500 transition-all"
+                          className="h-11 border-2 rounded-xl focus:ring-2 focus:ring-violet-500 transition-all bg-white dark:bg-gray-950"
                         />
                       </div>
 
@@ -3491,31 +5762,29 @@ const TaskManagement: React.FC = () => {
                           onChange={(e) =>
                             setNewTask({ ...newTask, deadline: e.target.value })
                           }
-                          className="h-11 border-2 focus:ring-2 focus:ring-violet-500 transition-all"
+                          className="h-11 border-2 rounded-xl focus:ring-2 focus:ring-violet-500 transition-all bg-white dark:bg-gray-950"
                         />
                       </div>
-                    </div>
+                      {(() => {
+                        const visibleProjects =
+                          normalizedUserRole === "employee"
+                            ? projects.filter((p: any) =>
+                              p.members?.some(
+                                (m: any) =>
+                                  String(m.user_id || m.userId || m.id) ===
+                                  String(userId),
+                              ),
+                            )
+                            : projects;
 
-                    {(() => {
-                      // For employees: only show projects they are a member of
-                      // For admin/HR/manager/team_lead: show all projects
-                      const visibleProjects = normalizedUserRole === "employee"
-                        ? projects.filter((p: any) =>
-                          p.members?.some((m: any) =>
-                            String(m.user_id || m.userId || m.id) === String(userId)
-                          )
-                        )
-                        : projects;
-                      // Show project selector for ALL roles (as long as there are projects to show)
-                      if (visibleProjects.length === 0) return null;
-                      return (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        if (visibleProjects.length === 0) return null;
+                        return (
                           <div className="space-y-2">
                             <Label
                               htmlFor="projectId"
                               className="text-sm font-semibold flex items-center gap-2"
                             >
-                              <FileText className="h-4 w-4 text-violet-600" />
+                              <FolderKanban className="h-4 w-4 text-violet-600" />
                               Project (Optional)
                             </Label>
                             <Select
@@ -3524,33 +5793,39 @@ const TaskManagement: React.FC = () => {
                                 setNewTask({
                                   ...newTask,
                                   projectId: value === "none" ? "" : value,
-                                  // Clear assignees when project changes to avoid stale selections
                                   assignedTo: [],
                                 })
                               }
                             >
-                              <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                              <SelectTrigger className="h-11 border-2 rounded-xl bg-white dark:bg-gray-950">
                                 <SelectValue placeholder="Select Project" />
                               </SelectTrigger>
-                              <SelectContent className="border-2 shadow-xl" side="bottom">
+                              <SelectContent
+                                className="border-2 shadow-xl"
+                                side="bottom"
+                              >
                                 <SelectItem value="none">None</SelectItem>
                                 {visibleProjects.map((p: any) => (
-                                  <SelectItem key={p.project_id || p.id} value={(p.project_id || p.id)?.toString()}>
+                                  <SelectItem
+                                    key={p.project_id || p.id}
+                                    value={(p.project_id || p.id)?.toString()}
+                                  >
                                     {p.name}
                                   </SelectItem>
                                 ))}
                               </SelectContent>
                             </Select>
                             {newTask.projectId && (
-                              <p className="text-xs text-violet-600 dark:text-violet-400 font-medium mt-1">
+                              <p className="text-xs text-violet-600 dark:text-violet-400 font-medium">
                                 ✓ Assignee list is filtered to project members
                               </p>
                             )}
                           </div>
-                        </div>
-                      );
-                    })()}
+                        );
+                      })()}
+                    </div>
 
+                    {/* Admin Filters (Role & Department) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {canSeeAdminFilters && normalizedUserRole !== "team_lead" && (
                         <>
@@ -3568,7 +5843,7 @@ const TaskManagement: React.FC = () => {
                                 setAssignRoleFilter(value)
                               }
                             >
-                              <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                              <SelectTrigger className="h-11 border-2 rounded-xl bg-white dark:bg-gray-950">
                                 <SelectValue placeholder="All Roles" />
                               </SelectTrigger>
                               <SelectContent
@@ -3606,7 +5881,7 @@ const TaskManagement: React.FC = () => {
                                 })
                               }
                             >
-                              <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                              <SelectTrigger className="h-11 border-2 rounded-xl bg-white dark:bg-gray-950">
                                 <SelectValue placeholder="All Departments" />
                               </SelectTrigger>
                               <SelectContent
@@ -3628,8 +5903,9 @@ const TaskManagement: React.FC = () => {
                       )}
                     </div>
 
+                    {/* Assign To Section */}
                     <div className="space-y-3">
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center justify-between mb-1">
                         <Label
                           htmlFor="assignTo"
                           className="text-sm font-semibold flex items-center gap-2"
@@ -3637,134 +5913,83 @@ const TaskManagement: React.FC = () => {
                           <User className="h-4 w-4 text-violet-600" />
                           Assign To <span className="text-red-500">*</span>
                         </Label>
-                        {/* Show All Departments toggle removed as per request */}
                       </div>
 
-                      {/* Assign To Filter / Search */}
+                      {/* Search Bar */}
                       <div className="relative mb-2">
                         <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                         <Input
                           placeholder="Search employees by name, ID or email..."
-                          className="pl-9 h-10 border-2 border-violet-100 focus:border-violet-500 transition-all text-sm rounded-xl"
+                          className="pl-9 pr-8 h-10 border-2 rounded-xl border-violet-100 focus:border-violet-500 transition-all text-sm bg-white dark:bg-gray-950"
                           value={assigneeSearchQuery}
                           onChange={(e) => setAssigneeSearchQuery(e.target.value)}
                         />
+                        {assigneeSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setAssigneeSearchQuery("")}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
 
+                      {/* Selected Assignees Chips */}
+                      {newTask.assignedTo.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 p-2 bg-slate-50 dark:bg-gray-900 rounded-xl border border-slate-200 dark:border-slate-800 max-h-24 overflow-y-auto custom-scrollbar">
+                          {newTask.assignedTo.map((id) => {
+                            const emp =
+                              canAssignToSelection.find((e) => String(e.userId) === String(id)) ||
+                              employeesById.get(String(id));
+                            const isSelf = String(id) === String(userId);
+                            const name = isSelf ? `${user?.name || "User"} (Self)` : (emp?.name || `Member #${id}`);
+                            return (
+                              <span
+                                key={id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-violet-100 dark:bg-violet-900/60 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-800 shadow-sm"
+                              >
+                                <span className="h-4 w-4 rounded-full bg-violet-600 text-white text-[9px] flex items-center justify-center font-bold">
+                                  {emp?.name?.[0]?.toUpperCase() || user?.name?.[0]?.toUpperCase() || "U"}
+                                </span>
+                                {name}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setNewTask((prev) => ({
+                                      ...prev,
+                                      assignedTo: prev.assignedTo.filter((empId) => empId !== id),
+                                    }));
+                                  }}
+                                  className="text-violet-400 hover:text-violet-700 dark:hover:text-violet-200 ml-0.5"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Employees List Container */}
                       <div className="border-2 rounded-xl max-h-[280px] overflow-y-auto bg-white dark:bg-gray-950 shadow-inner custom-scrollbar border-violet-50 relative">
-                        {/* Select All Option */}
-                        <div className="flex items-center space-x-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800 sticky top-0 bg-white dark:bg-gray-950 z-20 px-4 pt-3 shadow-sm">
-                          <div className="flex items-center space-x-3 flex-1">
+                        {/* Select All Option Header */}
+                        <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-gray-950">
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
                             <Checkbox
                               id="select-all-employees"
                               checked={
-                                canAssignToSelection
-                                  .filter((emp) => emp.userId !== userId)
-                                  .filter(
-                                    (emp) =>
-                                      assignRoleFilter === "all" ||
-                                      emp.role === assignRoleFilter,
-                                  )
-                                  .filter(
-                                    (emp) =>
-                                      newTask.projectId ||
-                                      !newTask.department ||
-                                      (emp.department &&
-                                        emp.department
-                                          .split(",")
-                                          .map((d) => d.trim().toLowerCase())
-                                          .includes(
-                                            newTask.department
-                                              .trim()
-                                              .toLowerCase(),
-                                          )),
-                                  )
-                                  .filter((emp) => {
-                                    const search =
-                                      assigneeSearchQuery.toLowerCase();
-                                    return (
-                                      emp.name.toLowerCase().includes(search) ||
-                                      emp.email.toLowerCase().includes(search) ||
-                                      emp.employeeId
-                                        .toLowerCase()
-                                        .includes(search)
-                                    );
-                                  })
-                                  .every((emp) =>
-                                    newTask.assignedTo.includes(emp.userId),
-                                  ) &&
-                                canAssignToSelection
-                                  .filter((emp) => emp.userId !== userId)
-                                  .filter(
-                                    (emp) =>
-                                      assignRoleFilter === "all" ||
-                                      emp.role === assignRoleFilter,
-                                  )
-                                  .filter(
-                                    (emp) =>
-                                      newTask.projectId ||
-                                      !newTask.department ||
-                                      (emp.department &&
-                                        emp.department
-                                          .split(",")
-                                          .map((d) => d.trim().toLowerCase())
-                                          .includes(
-                                            newTask.department
-                                              .trim()
-                                              .toLowerCase(),
-                                          )),
-                                  )
-                                  .filter((emp) => {
-                                    const search =
-                                      assigneeSearchQuery.toLowerCase();
-                                    return (
-                                      emp.name.toLowerCase().includes(search) ||
-                                      emp.email.toLowerCase().includes(search) ||
-                                      emp.employeeId
-                                        .toLowerCase()
-                                        .includes(search)
-                                    );
-                                  }).length > 0
+                                filteredCreateAssignees.length > 0 &&
+                                filteredCreateAssignees.every((emp) =>
+                                  newTask.assignedTo.includes(emp.userId),
+                                )
                               }
                               onCheckedChange={(checked) => {
-                                const filteredEmps = canAssignToSelection
-                                  .filter((emp) => emp.userId !== userId)
-                                  .filter(
-                                    (emp) =>
-                                      assignRoleFilter === "all" ||
-                                      emp.role === assignRoleFilter,
-                                  )
-                                  .filter(
-                                    (emp) =>
-                                      newTask.projectId ||
-                                      !newTask.department ||
-                                      (emp.department &&
-                                        emp.department
-                                          .split(",")
-                                          .map((d) => d.trim().toLowerCase())
-                                          .includes(
-                                            newTask.department
-                                              .trim()
-                                              .toLowerCase(),
-                                          )),
-                                  )
-                                  .filter((emp) => {
-                                    const search =
-                                      assigneeSearchQuery.toLowerCase();
-                                    return (
-                                      emp.name.toLowerCase().includes(search) ||
-                                      emp.email.toLowerCase().includes(search) ||
-                                      emp.employeeId
-                                        .toLowerCase()
-                                        .includes(search)
-                                    );
-                                  });
-
                                 if (checked) {
                                   const newIds = Array.from(
                                     new Set([
                                       ...newTask.assignedTo,
-                                      ...filteredEmps.map((e) => e.userId),
+                                      ...filteredCreateAssignees.map((e) => e.userId),
                                     ]),
                                   );
                                   setNewTask((prev) => ({
@@ -3772,7 +5997,7 @@ const TaskManagement: React.FC = () => {
                                     assignedTo: newIds,
                                   }));
                                 } else {
-                                  const idsToRemove = filteredEmps.map(
+                                  const idsToRemove = filteredCreateAssignees.map(
                                     (e) => e.userId,
                                   );
                                   setNewTask((prev) => ({
@@ -3791,161 +6016,163 @@ const TaskManagement: React.FC = () => {
                               Select All Visible
                             </Label>
                           </div>
-                          <span className="text-[10px] bg-violet-100 dark:bg-violet-900 text-violet-600 dark:text-violet-300 px-2 py-0.5 rounded-full font-bold">
+                          <span className="shrink-0 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-600 dark:bg-violet-900 dark:text-violet-300">
                             {newTask.assignedTo.length} Selected
                           </span>
                         </div>
 
-                        {/* Current User (Self) */}
-                        {userId &&
-                          user &&
-                          canAssignToSelection.some((e) => e.userId === userId) &&
-                          (!assigneeSearchQuery ||
-                            user.name
-                              .toLowerCase()
-                              .includes(assigneeSearchQuery.toLowerCase()) ||
-                            user.email
-                              .toLowerCase()
-                              .includes(assigneeSearchQuery.toLowerCase())) && (
-                            <div className="flex items-center space-x-3 py-2 px-4 hover:bg-slate-50 dark:hover:bg-slate-900/50 rounded-lg transition-colors border border-transparent hover:border-slate-100 dark:hover:border-slate-800">
-                              <Checkbox
-                                id={`emp-${userId}`}
-                                checked={newTask.assignedTo.includes(userId)}
-                                onCheckedChange={(checked) => {
-                                  if (checked) {
-                                    setNewTask((prev) => ({
-                                      ...prev,
-                                      assignedTo: [...prev.assignedTo, userId],
-                                    }));
-                                  } else {
-                                    setNewTask((prev) => ({
-                                      ...prev,
-                                      assignedTo: prev.assignedTo.filter(
-                                        (id) => id !== userId,
-                                      ),
-                                    }));
-                                  }
-                                }}
-                              />
-                              <Label
-                                htmlFor={`emp-${userId}`}
-                                className="text-sm cursor-pointer font-semibold flex-1 flex items-center justify-between"
-                              >
-                                <span>
-                                  {user.name}{" "}
-                                  <span className="text-violet-500 font-bold ml-1">
-                                    (Self)
-                                  </span>
-                                </span>
-                                <span className="text-[10px] text-muted-foreground uppercase tracking-widest">
-                                  {formatRoleLabel(normalizedUserRole)}
-                                </span>
-                              </Label>
-                            </div>
-                          )}
-
                         {/* Filtered Employees List */}
-                        {canAssignToSelection
-                          .filter((emp) => emp.userId !== userId)
-                          .filter(
-                            (emp) =>
-                              assignRoleFilter === "all" ||
-                              emp.role === assignRoleFilter,
-                          )
-                          .filter(
-                            (emp) =>
-                              newTask.projectId ||
-                              !newTask.department ||
-                              (emp.department &&
-                                emp.department
-                                  .split(",")
-                                  .map((d) => d.trim().toLowerCase())
-                                  .includes(
-                                    newTask.department.trim().toLowerCase(),
-                                  )),
-                          )
-                          .filter((emp) => {
-                            const search = assigneeSearchQuery.toLowerCase();
+                        {filteredCreateAssignees.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center py-6 text-slate-400 gap-1.5">
+                            <Users className="h-6 w-6 opacity-30" />
+                            <p className="text-xs">No team members match your filter</p>
+                          </div>
+                        ) : (
+                          filteredCreateAssignees.map((emp) => {
+                            const isSelf = String(emp.userId) === String(userId);
                             return (
-                              emp.name.toLowerCase().includes(search) ||
-                              emp.email.toLowerCase().includes(search) ||
-                              emp.employeeId.toLowerCase().includes(search)
+                              <div
+                                key={emp.userId}
+                                className="flex items-center space-x-3 py-2 px-4 hover:bg-slate-50 dark:hover:bg-slate-900/50 rounded-lg transition-colors border border-transparent hover:border-slate-100 dark:hover:border-slate-800"
+                              >
+                                <Checkbox
+                                  id={`emp-${emp.userId}`}
+                                  checked={newTask.assignedTo.includes(emp.userId)}
+                                  onCheckedChange={(checked) => {
+                                    if (checked) {
+                                      setNewTask((prev) => ({
+                                        ...prev,
+                                        assignedTo:
+                                          emp.userId !== userId &&
+                                            prev.assignedTo.length === 1 &&
+                                            prev.assignedTo[0] === userId
+                                            ? [emp.userId]
+                                            : Array.from(
+                                              new Set([
+                                                ...prev.assignedTo,
+                                                emp.userId,
+                                              ]),
+                                            ),
+                                      }));
+                                    } else {
+                                      setNewTask((prev) => ({
+                                        ...prev,
+                                        assignedTo: prev.assignedTo.filter(
+                                          (id) => id !== emp.userId,
+                                        ),
+                                      }));
+                                    }
+                                  }}
+                                />
+                                <Label
+                                  htmlFor={`emp-${emp.userId}`}
+                                  className="text-sm cursor-pointer flex-1"
+                                >
+                                  <div className="flex items-center justify-between">
+                                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                                      {emp.name}{" "}
+                                      {isSelf && (
+                                        <span className="text-violet-500 font-bold ml-1">
+                                          (Self)
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-muted-foreground uppercase tracking-widest font-semibold">
+                                      {formatRoleLabel(emp.role)}
+                                    </span>
+                                  </div>
+                                  <div className="text-[10px] text-muted-foreground flex items-center gap-2 mt-0.5">
+                                    {emp.department && (
+                                      <span className="flex items-center gap-1">
+                                        <Building2 className="h-2.5 w-2.5 text-violet-400" />
+                                        {emp.department}
+                                      </span>
+                                    )}
+                                    {emp.employeeId && (
+                                      <span className="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded italic border border-slate-200 dark:border-slate-700">
+                                        ID: {emp.employeeId}
+                                      </span>
+                                    )}
+                                  </div>
+                                </Label>
+                              </div>
                             );
                           })
-                          .map((emp) => (
-                            <div
-                              key={emp.userId}
-                              className="flex items-center space-x-3 py-2 px-4 hover:bg-slate-50 dark:hover:bg-slate-900/50 rounded-lg transition-colors border border-transparent hover:border-slate-100 dark:hover:border-slate-800"
-                            >
-                              <Checkbox
-                                id={`emp-${emp.userId}`}
-                                checked={newTask.assignedTo.includes(emp.userId)}
-                                onCheckedChange={(checked) => {
-                                  if (checked) {
-                                    setNewTask((prev) => ({
-                                      ...prev,
-                                      assignedTo: [
-                                        ...prev.assignedTo,
-                                        emp.userId,
-                                      ],
-                                    }));
-                                  } else {
-                                    setNewTask((prev) => ({
-                                      ...prev,
-                                      assignedTo: prev.assignedTo.filter(
-                                        (id) => id !== emp.userId,
-                                      ),
-                                    }));
-                                  }
-                                }}
-                              />
-                              <Label
-                                htmlFor={`emp-${emp.userId}`}
-                                className="text-sm cursor-pointer flex-1"
-                              >
-                                <div className="flex items-center justify-between">
-                                  <span className="font-medium text-slate-800 dark:text-slate-200">
-                                    {emp.name}
-                                  </span>
-                                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-muted-foreground uppercase tracking-widest font-semibold">
-                                    {formatRoleLabel(emp.role)}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-muted-foreground flex items-center gap-2 mt-0.5">
-                                  {emp.department && (
-                                    <span className="flex items-center gap-1">
-                                      <Building2 className="h-2.5 w-2.5 text-violet-400" />
-                                      {emp.department}
-                                    </span>
-                                  )}
-                                  {emp.employeeId && (
-                                    <span className="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded italic border border-slate-200 dark:border-slate-700">
-                                      ID: {emp.employeeId}
-                                    </span>
-                                  )}
-                                </div>
-                              </Label>
-                            </div>
-                          ))}
+                        )}
                       </div>
                     </div>
 
+                    {/* Attachments / Upload Images */}
+                    <TaskImageUploadSection
+                      images={createTaskImages}
+                      disabled={isSubmitting || isRetryingCreateUploads || Boolean(pendingCreateRetryState)}
+                      uploadProgress={createUploadProgress}
+                      onAddFiles={handleAddCreateTaskImages}
+                      onRemoveImage={handleRemoveCreateTaskImage}
+                      onPreviewImage={(img) => setPreviewTaskImage(toTaskAttachmentItem(img))}
+                      errorMessage={createTaskImageError}
+                    />
+
+                    {/* Footer Buttons */}
                     <div className="flex justify-end gap-3 pt-6 border-t mt-6">
-                      <Button
-                        variant="outline"
-                        onClick={() => setIsCreateDialogOpen(false)}
-                        className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        onClick={handleCreateTask}
-                        disabled={isCreateDisabled}
-                        className="h-11 px-6 gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        <Plus className="h-5 w-5" />
-                        {isSubmitting ? "Creating..." : "Create Task"}
-                      </Button>
+                      {pendingCreateRetryState ? (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isRetryingCreateUploads}
+                            onClick={resetCreateFormAndClose}
+                            className="h-11 px-6 border-2 rounded-xl hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all font-semibold"
+                          >
+                            Close &amp; Upload Later
+                          </Button>
+                          <Button
+                            type="button"
+                            onClick={() => void handleRetryPendingCreateUploads()}
+                            disabled={isRetryingCreateUploads}
+                            className="h-11 px-6 gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 font-semibold text-white"
+                          >
+                            {isRetryingCreateUploads ? (
+                              <>
+                                <Loader2 className="h-5 w-5 animate-spin" />
+                                Retrying Uploads...
+                              </>
+                            ) : (
+                              `Retry Failed Uploads (${pendingCreateRetryState.failedTaskIds.length})`
+                            )}
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={isSubmitting}
+                            onClick={() => handleCreateDialogOpenChange(false)}
+                            className="h-11 px-6 border-2 rounded-xl hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all font-semibold"
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            type="button"
+                            onClick={handleCreateTask}
+                            disabled={isCreateDisabled}
+                            className="h-11 px-6 gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-white"
+                          >
+                            {isSubmitting ? (
+                              <>
+                                <Loader2 className="h-5 w-5 animate-spin" />
+                                Creating...
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="h-5 w-5" />
+                                Create Task
+                              </>
+                            )}
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </DialogContent>
@@ -4051,7 +6278,7 @@ const TaskManagement: React.FC = () => {
             <CardHeader className="border-b-2 border-[#000000] bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 pb-6">
               <div className="flex flex-col gap-6">
                 <div className="flex items-center gap-2 border-b border-black/5 dark:border-white/5 pb-4">
-                  <div className="h-10 w-10 rounded-lg bg-slate-950 dark:bg-slate-50 flex items-center justify-center">
+                  <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-600 flex items-center justify-center">
                     <Filter className="h-5 w-5 text-white dark:text-black" />
                   </div>
                   <CardTitle className="text-[20px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>
@@ -4144,6 +6371,31 @@ const TaskManagement: React.FC = () => {
                         </SelectContent>
                       </Select>
                     </div>
+
+                    <div className="flex flex-col gap-2">
+                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                        Project
+                      </Label>
+                      <Select
+                        value={selectedProjectFilter}
+                        onValueChange={handleProjectFilterChange}
+                      >
+                        <SelectTrigger className="w-full sm:w-[190px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 rounded-lg shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
+                          <SelectValue placeholder="All Projects" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">All Projects</SelectItem>
+                          {projects.map((p: any) => {
+                            const pid = String(p.project_id ?? p.id);
+                            return (
+                              <SelectItem key={pid} value={pid}>
+                                {p.name || `Project #${pid}`}
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
 
                   <div className="flex items-end gap-3">
@@ -4157,8 +6409,8 @@ const TaskManagement: React.FC = () => {
                           className={cn(
                             "rounded-lg h-full px-4 transition-all duration-200",
                             viewMode === "list"
-                              ? "bg-gradient-to-r from-slate-900 to-black text-white shadow-md font-black"
-                              : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                              ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                              : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
                           )}
                         >
                           <ListTodo className="h-4 w-4 mr-2" />
@@ -4171,8 +6423,8 @@ const TaskManagement: React.FC = () => {
                           className={cn(
                             "rounded-lg h-full px-4 transition-all duration-200",
                             viewMode === "grid"
-                              ? "bg-gradient-to-r from-slate-900 to-black text-white shadow-md font-black"
-                              : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                              ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                              : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
                           )}
                         >
                           <Grid3x3 className="h-4 w-4 mr-2" />
@@ -4185,16 +6437,73 @@ const TaskManagement: React.FC = () => {
                     {user && (
                       <div className="flex flex-col gap-2">
                         <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Actions</Label>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setIsExportDialogOpen(true)}
-                          className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-slate-50 dark:hover:bg-slate-900 transition-all duration-200 rounded-lg shadow-sm px-6"
-                          style={{}}
-                        >
-                          <Download className="h-4 w-4" />
-                          Export
-                        </Button>
+                        {isAdminUser ? (
+                          <DropdownMenu
+                            open={isExportMenuOpen}
+                            onOpenChange={setIsExportMenuOpen}
+                          >
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-5"
+                              >
+                                <Download className="h-4 w-4" />
+                                Export
+                                <ChevronDown className="h-4 w-4 opacity-75" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="end"
+                              className="w-72 p-1.5 border border-slate-200 dark:border-slate-800 shadow-lg"
+                            >
+                              <DropdownMenuItem
+                                onSelect={handleOpenTaskReportModal}
+                                className="flex items-start gap-3 p-2.5 cursor-pointer rounded-md"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 mt-0.5">
+                                  <FileSpreadsheet className="h-4 w-4" />
+                                </div>
+                                <div className="flex flex-col min-w-0">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Task Report
+                                  </span>
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Advanced filters · PDF / CSV
+                                  </span>
+                                </div>
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={handleOpenLegacyExportDialog}
+                                className="flex items-start gap-3 p-2.5 cursor-pointer rounded-md"
+                              >
+                                <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+                                  <FileText className="h-4 w-4" />
+                                </div>
+                                <div className="flex flex-col min-w-0">
+                                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                    Task Management Report
+                                  </span>
+                                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                                    Period-based PDF report
+                                  </span>
+                                </div>
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsExportDialogOpen(true)}
+                            className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600
+                            dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-6"
+                            style={{}}
+                          >
+                            <Download className="h-4 w-4" />
+                            Export
+                          </Button>
+                        )}
                       </div>
                     )}
                   </div>
@@ -4220,10 +6529,10 @@ const TaskManagement: React.FC = () => {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {isLoadingTasks ? (
+                          {isLoadingTasks || isLoadingSelectedProjectTasks ? (
                             <TableRow>
                               <TableCell
-                                colSpan={9}
+                                colSpan={8}
                                 className="text-center py-8 text-muted-foreground"
                               >
                                 Loading tasks...
@@ -4232,16 +6541,18 @@ const TaskManagement: React.FC = () => {
                           ) : visibleTasks.length === 0 ? (
                             <TableRow>
                               <TableCell
-                                colSpan={9}
+                                colSpan={8}
                                 className="text-center py-8 text-muted-foreground"
                               >
-                                {taskOwnershipFilter === "all"
-                                  ? "No tasks found in the system"
-                                  : taskOwnershipFilter === "created"
-                                    ? normalizedUserRole === "admin"
-                                      ? "No tasks created yet. Create your first task to get started."
-                                      : "No tasks created by you yet"
-                                    : "No tasks assigned to you yet"}
+                                {selectedProjectFilter !== "all"
+                                  ? "No matching tasks found for the selected project."
+                                  : taskOwnershipFilter === "all"
+                                    ? "No tasks found in the system"
+                                    : taskOwnershipFilter === "created"
+                                      ? normalizedUserRole === "admin"
+                                        ? "No tasks created yet. Create your first task to get started."
+                                        : "No tasks created by you yet"
+                                      : "No tasks assigned to you yet"}
                               </TableCell>
                             </TableRow>
                           ) : (
@@ -4276,9 +6587,11 @@ const TaskManagement: React.FC = () => {
                                 ? getAssigneeLabel(task.lastPassedTo)
                                 : null;
                               const lastPassTimestamp = task.lastPassedAt
-                                ? formatDateTimeIST(
+                                ? formatInstantInIST(
                                   task.lastPassedAt,
                                   "MMM dd, yyyy HH:mm",
+                                  "—",
+                                  { assumeNaiveIST: true },
                                 )
                                 : null;
                               return (
@@ -4290,22 +6603,26 @@ const TaskManagement: React.FC = () => {
                                     className="cursor-pointer group hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
                                     onClick={() => setSelectedTask(task)}
                                   >
-                                    <div className="max-w-[300px] py-1">
-                                      <div className="mb-1 flex items-center gap-2">
-                                        <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
-                                        <TruncatedText
-                                          text={task.title}
-                                          maxLength={40}
-                                          showToggle={false}
-                                          textClassName="text-[14px] font-bold text-black dark:text-white group-hover:underline transition-colors"
-                                        />
+                                    <div className="max-w-[320px] py-1">
+                                      <div className="mb-1 flex items-start gap-2">
+                                        <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0 mt-0.5">#{task.id}</span>
+                                        <span
+                                          className="text-[14px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
+                                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                          title={task.title}
+                                        >
+                                          {task.title}
+                                        </span>
                                       </div>
-                                      <TruncatedText
-                                        text={task.description}
-                                        maxLength={80}
-                                        showToggle={false}
-                                        textClassName="text-[12px] text-black dark:text-slate-400 font-medium leading-relaxed"
-                                      />
+                                      {task.description && (
+                                        <p
+                                          className="text-[12px] text-black dark:text-slate-400 font-medium leading-relaxed line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0"
+                                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                          title={task.description}
+                                        >
+                                          {task.description}
+                                        </p>
+                                      )}
                                     </div>
                                   </TableCell>
                                   <TableCell>
@@ -4402,15 +6719,13 @@ const TaskManagement: React.FC = () => {
                                     )}
                                   </TableCell>
                                   <TableCell>
-                                    <div
-                                      className={`flex flex-wrap items-center gap-2 ${task.status === "completed" ? "justify-center" : ""}`}
-                                    >
+                                    <div className="flex flex-row items-center justify-start gap-1 flex-nowrap shrink-0">
                                       {/* View Button - for everyone involved */}
                                       <Button
                                         variant="ghost"
                                         size="icon"
                                         onClick={() => setSelectedTask(task)}
-                                        className="h-8 w-8 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        className="h-8 w-8 shrink-0 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
                                         title="View task details"
                                       >
                                         <Eye className="h-4 w-4" />
@@ -4422,7 +6737,7 @@ const TaskManagement: React.FC = () => {
                                           variant="ghost"
                                           size="icon"
                                           onClick={() => openPassDialog(task)}
-                                          className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                                          className="h-8 w-8 shrink-0 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
                                           title="Pass task"
                                         >
                                           <Share2 className="h-4 w-4" />
@@ -4437,7 +6752,7 @@ const TaskManagement: React.FC = () => {
                                             variant="ghost"
                                             size="icon"
                                             onClick={() => handleEditClick(task)}
-                                            className="h-8 w-8 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                                            className="h-8 w-8 shrink-0 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                                             title="Edit task"
                                           >
                                             <Pencil className="h-4 w-4" />
@@ -4450,7 +6765,7 @@ const TaskManagement: React.FC = () => {
                                           variant="ghost"
                                           size="icon"
                                           onClick={() => handleReassignClick(task)}
-                                          className="h-8 w-8 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
+                                          className="h-8 w-8 shrink-0 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
                                           title="Reassign task"
                                         >
                                           <RefreshCcw className="h-4 w-4" />
@@ -4464,7 +6779,7 @@ const TaskManagement: React.FC = () => {
                                           size="icon"
                                           onClick={() => handleDeleteTask(task.id)}
                                           disabled={deletingTaskId === task.id}
-                                          className="h-8 w-8 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-50"
+                                          className="h-8 w-8 shrink-0 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-50"
                                           title="Delete task"
                                         >
                                           {deletingTaskId === task.id ? (
@@ -4494,6 +6809,7 @@ const TaskManagement: React.FC = () => {
                           onItemsPerPageChange={setTaskItemsPerPage}
                           showItemsPerPage={true}
                           showEntriesInfo={true}
+                          entriesLabel="tasks"
                         />
                       </div>
                     )}
@@ -4501,6 +6817,17 @@ const TaskManagement: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-6">
+                  {isLoadingTasks || isLoadingSelectedProjectTasks ? (
+                    <div className="py-12 text-center text-muted-foreground font-medium">
+                      Loading tasks...
+                    </div>
+                  ) : visibleTasks.length === 0 ? (
+                    <div className="py-12 text-center text-muted-foreground font-medium rounded-xl border-2 border-dashed border-black/15">
+                      {selectedProjectFilter !== "all"
+                        ? "No matching tasks found for the selected project."
+                        : "No matching tasks found."}
+                    </div>
+                  ) : null}
                   <div className="grid gap-4 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
                     {paginatedTasks.map((task) => {
                       const assignedByInfo = getAssignedByInfo(
@@ -4572,14 +6899,15 @@ const TaskManagement: React.FC = () => {
                                     </Badge>
                                   )}
                                 </div>
-                                <div className="text-[14px] font-black leading-tight pr-1 text-black dark:text-white flex items-center gap-1.5" style={{}}>
-                                  <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
-                                  <TruncatedText
-                                    text={task.title}
-                                    maxLength={30}
-                                    showToggle={false}
-                                    textClassName="text-black dark:text-white"
-                                  />
+                                <div className="text-[14px] font-black leading-tight pr-1 text-black dark:text-white flex items-start gap-1.5 min-w-0" style={{}}>
+                                  <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0 mt-0.5">#{task.id}</span>
+                                  <span
+                                    className="line-clamp-2 break-words [overflow-wrap:anywhere] min-w-0 flex-1 hover:underline transition-colors text-black dark:text-white"
+                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                    title={task.title}
+                                  >
+                                    {task.title}
+                                  </span>
                                 </div>
                               </div>
                               {/* Interactive Status Select */}
@@ -4680,7 +7008,7 @@ const TaskManagement: React.FC = () => {
                             </div>
 
                             {/* Footer Actions */}
-                            <div className="flex items-center justify-between pt-1">
+                            <div className="flex items-center justify-between pt-1 gap-2">
                               {/* Left Side: Pass History Info */}
                               <div className="flex items-center">
                                 {task.lastPassedBy ? (
@@ -4701,9 +7029,9 @@ const TaskManagement: React.FC = () => {
                               </div>
 
                               {/* Right Side: Action Buttons */}
-                              <div className="flex items-center gap-1">
+                              <div className="flex flex-row items-center gap-1 flex-nowrap shrink-0">
                                 {/* View Details Button */}
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-row items-center gap-1 flex-nowrap">
                                   {/* View Button */}
                                   <Button
                                     variant="ghost"
@@ -4712,7 +7040,7 @@ const TaskManagement: React.FC = () => {
                                       e.stopPropagation();
                                       setSelectedTask(task);
                                     }}
-                                    className="h-8 w-8 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    className=" h-8 w-8 shrink-0 text-black dark:text-white hover:bg-slate-100 dark:hover:bg-slate-800"
                                     title="View task details"
                                   >
                                     <Eye className="h-4 w-4" />
@@ -4727,7 +7055,7 @@ const TaskManagement: React.FC = () => {
                                         e.stopPropagation();
                                         openPassDialog(task);
                                       }}
-                                      className="h-8 w-8 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
+                                      className="h-8 w-8 shrink-0 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20"
                                       title="Pass task"
                                     >
                                       <Share2 className="h-4 w-4" />
@@ -4746,7 +7074,7 @@ const TaskManagement: React.FC = () => {
                                           e.stopPropagation();
                                           handleEditClick(task);
                                         }}
-                                        className="h-8 w-8 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
+                                        className="h-8 w-8 shrink-0 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20"
                                         title="Edit Task"
                                       >
                                         <Pencil className="h-4 w-4" />
@@ -4762,7 +7090,7 @@ const TaskManagement: React.FC = () => {
                                         e.stopPropagation();
                                         handleReassignClick(task);
                                       }}
-                                      className="h-8 w-8 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
+                                      className="h-8 w-8 shrink-0 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20"
                                       title="Reassign Task"
                                     >
                                       <RefreshCcw className="h-4 w-4" />
@@ -4779,7 +7107,7 @@ const TaskManagement: React.FC = () => {
                                         handleDeleteTask(task.id);
                                       }}
                                       disabled={deletingTaskId === task.id}
-                                      className="h-8 w-8 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-30"
+                                      className="h-8 w-8 shrink-0 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:opacity-30"
                                       title="Delete Task"
                                     >
                                       {deletingTaskId === task.id ? (
@@ -4808,6 +7136,7 @@ const TaskManagement: React.FC = () => {
                         onItemsPerPageChange={setTaskItemsPerPage}
                         showItemsPerPage={true}
                         showEntriesInfo={true}
+                        entriesLabel="tasks"
                       />
                     </div>
                   )}
@@ -4878,67 +7207,160 @@ const TaskManagement: React.FC = () => {
 
             <Card className="border-2 border-[#000000] shadow-lg rounded-xl overflow-hidden">
               <CardHeader className="border-b-2 border-[#000000] bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 pb-6">
-                <div className="flex flex-col gap-6">
+                <div className="flex flex-col gap-6 min-w-0">
                   <div className="flex items-center gap-2 border-b border-black/5 dark:border-white/5 pb-4">
-                    <div className="h-10 w-10 rounded-lg bg-slate-950 dark:bg-slate-50 flex items-center justify-center">
-                      <Filter className="h-5 w-5 text-white dark:text-black" />
+                    <div className="h-10 w-10 rounded-lg bg-blue-600 dark:bg-blue-600 flex items-center justify-center shrink-0">
+                      <Filter className="h-5 w-5 text-white" />
                     </div>
                     <CardTitle className="text-[20px] font-black text-black dark:text-white uppercase tracking-wider" style={{}}>Filter Projects</CardTitle>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
-                      <div className="relative">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
-                        <Input
-                          className="pl-9 w-full sm:w-[280px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 focus:ring-1 focus:ring-black rounded-lg shadow-sm"
-                          placeholder="Search projects, tasks, assignees..."
-                          style={{ color: '#000000', fontSize: '14px' }}
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                        />
+                  <div className="flex flex-wrap xl:flex-nowrap items-end justify-between gap-3 2xl:gap-4 w-full min-w-0">
+                    <div className="flex flex-wrap xl:flex-nowrap items-end gap-3 2xl:gap-4 min-w-0 flex-1">
+                      <div className="flex flex-col gap-2 w-full sm:w-[220px] xl:flex-1 xl:min-w-[130px] xl:max-w-[260px]">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Search</Label>
+                        <div className="relative w-full min-w-0">
+                          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-black dark:text-white" />
+                          <Input
+                            className="pl-9 w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium focus:ring-1 focus:ring-black rounded-lg shadow-sm"
+                            placeholder="Search projects, tasks, assignees..."
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2 w-full sm:w-[145px] xl:w-[130px] 2xl:w-[150px] shrink-0 min-w-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
+                        <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Status</SelectItem>
+                            <SelectItem value="todo">To Do</SelectItem>
+                            <SelectItem value="in-progress">In Progress</SelectItem>
+                            <SelectItem value="overdue">Overdue</SelectItem>
+                            <SelectItem value="completed">Completed</SelectItem>
+                            <SelectItem value="cancelled">Cancelled</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="flex flex-col gap-2 w-full sm:w-[150px] xl:w-[135px] 2xl:w-[150px] shrink-0 min-w-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
+                        <Select
+                          value={taskOwnershipFilter}
+                          onValueChange={(value: "all" | "received" | "created") =>
+                            setTaskOwnershipFilter(value)
+                          }
+                        >
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="received">Assigned to Me</SelectItem>
+                            <SelectItem value="created">Created by Me</SelectItem>
+                            <SelectItem value="all">Entire View</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="flex flex-col gap-2 w-full sm:w-[170px] xl:w-[155px] 2xl:w-[190px] shrink-0 min-w-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Project</Label>
+                        <Select
+                          value={selectedProjectFilter}
+                          onValueChange={handleProjectFilterChange}
+                        >
+                          <SelectTrigger className="w-full h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm min-w-0 [&>span]:truncate" style={{}}>
+                            <SelectValue placeholder="All Projects" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">All Projects</SelectItem>
+                            {projects.map((p: any) => {
+                              const pid = String(p.project_id ?? p.id);
+                              return (
+                                <SelectItem key={pid} value={pid}>
+                                  {p.name || `Project #${pid}`}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
                       </div>
                     </div>
 
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Status</Label>
-                      <Select value={filterStatus} onValueChange={(val) => { setFilterStatus(val); setIsOverdueFilterActive(val === "overdue"); }}>
-                        <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All Status</SelectItem>
-                          <SelectItem value="todo">To Do</SelectItem>
-                          <SelectItem value="in-progress">In Progress</SelectItem>
-                          <SelectItem value="overdue">Overdue</SelectItem>
-                          <SelectItem value="completed">Completed</SelectItem>
-                          <SelectItem value="cancelled">Cancelled</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <div className="flex flex-wrap sm:flex-nowrap items-end gap-3 shrink-0 min-w-0">
+                      <div className="flex flex-col gap-2 shrink-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>View Mode</Label>
+                        <div className="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border-2 border-black/10 dark:border-white/10 shadow-inner h-11">
+                          <Button
+                            variant={projectViewMode === "list" ? "default" : "ghost"}
+                            size="sm"
+                            onClick={() => setProjectViewMode("list")}
+                            className={cn(
+                              "rounded-lg h-full px-3 2xl:px-4 whitespace-nowrap transition-all duration-200",
+                              projectViewMode === "list"
+                                ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                                : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                            )}
+                          >
+                            <ListTodo className="h-4 w-4 mr-2" />
+                            List
+                          </Button>
+                          <Button
+                            variant={projectViewMode === "grid" ? "default" : "ghost"}
+                            size="sm"
+                            onClick={() => setProjectViewMode("grid")}
+                            className={cn(
+                              "rounded-lg h-full px-3 2xl:px-4 whitespace-nowrap transition-all duration-200",
+                              projectViewMode === "grid"
+                                ? "bg-blue-600 text-white shadow-md font-black border border-blue-600"
+                                : "text-slate-500 hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:text-slate-400 dark:hover:bg-blue-600 dark:hover:text-white"
+                            )}
+                          >
+                            <Grid3x3 className="h-4 w-4 mr-2" />
+                            Grid
+                          </Button>
+                        </div>
+                      </div>
 
-                    <div className="flex flex-col gap-2">
-                      <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Ownership</Label>
-                      <Select
-                        value={taskOwnershipFilter}
-                        onValueChange={(value: "all" | "received" | "created") =>
-                          setTaskOwnershipFilter(value)
-                        }
-                      >
-                        <SelectTrigger className="w-full sm:w-[150px] h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-[14px] text-black dark:text-white font-medium rounded-lg shadow-sm" style={{}}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="received">Assigned to Me</SelectItem>
-                          <SelectItem value="created">Created by Me</SelectItem>
-                          <SelectItem value="all">Entire View</SelectItem>
-                        </SelectContent>
-                      </Select>
+                      <div className="flex flex-col gap-2 shrink-0">
+                        <Label className="text-[14px] font-black text-black dark:text-white" style={{}}>Actions</Label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleProjectExport}
+                          disabled={isProjectExporting || filteredProjects.length === 0}
+                          title={
+                            filteredProjects.length === 0
+                              ? "No projects available to export"
+                              : expandedProjectsForExport.length === 1
+                                ? `Export PDF report for ${expandedProjectsForExport[0].name}`
+                                : expandedProjectsForExport.length > 1
+                                  ? `Export PDF report for ${expandedProjectsForExport.length} expanded projects`
+                                  : "Export PDF report for all projects"
+                          }
+                          className="gap-2 h-11 bg-white dark:bg-gray-950 border-2 border-black/20 dark:border-white/20 text-black dark:text-white text-[14px] font-black hover:bg-blue-600 hover:text-white hover:border-blue-600 dark:hover:bg-blue-600 dark:hover:text-white dark:hover:border-blue-600 transition-all duration-200 rounded-lg shadow-sm px-4 2xl:px-6 whitespace-nowrap disabled:opacity-50"
+                        >
+                          {isProjectExporting ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Exporting...
+                            </>
+                          ) : (
+                            <>
+                              <Download className="h-4 w-4" />
+                              Export PDF
+                            </>
+                          )}
+                        </Button>
+                      </div>
                     </div>
                   </div>
                 </div>
               </CardHeader>
               <CardContent className="pt-6">
-                {isProjectsLoading ? (
+                {isProjectsLoading || isLoadingSelectedProjectTasks ? (
                   <div className="p-8 space-y-4">
                     {[1, 2, 3].map((i) => (<div key={i} className="h-24 w-full rounded-2xl bg-slate-50 dark:bg-slate-900 animate-pulse" />))}
                   </div>
@@ -4950,10 +7372,26 @@ const TaskManagement: React.FC = () => {
                   </div>
                 ) : (
                   <>
-                    <div className="space-y-4">
-                      {paginatedProjects.map((project) => (
-                        <div key={project.project_id} className="group transition-all">
-                          <div className={`p-5 cursor-pointer rounded-2xl transition-all border-2 border-[#000000] ${project.isExpanded ? "bg-violet-50/50" : "bg-white hover:bg-slate-50"}`} onClick={() => toggleProject(project.project_id)}>
+                    <div className={projectViewMode === "grid"
+                      ? "grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3"
+                      : "space-y-4"}
+                    >
+                      {projectsWithPaginatedTasks.map((project) => (
+                        <div
+                          key={project.project_id}
+                          className={cn(
+                            "group transition-all",
+                            projectViewMode === "grid" && project.isExpanded && "col-span-full"
+                          )}
+                        >
+                          <div
+                            className={cn(
+                              "p-5 cursor-pointer rounded-2xl transition-all border-2 border-[#000000]",
+                              projectViewMode === "grid" && !project.isExpanded && "h-full",
+                              project.isExpanded ? "bg-violet-50/50" : "bg-white hover:bg-slate-50"
+                            )}
+                            onClick={() => toggleProject(project.project_id)}
+                          >
                             <div className="flex items-center justify-between gap-6">
                               <div className="flex items-center gap-5 flex-1 min-w-0">
                                 <div className={`h-14 w-14 rounded-xl flex items-center justify-center transition-all shadow-md ${project.isExpanded ? "bg-gradient-to-br from-violet-500 to-purple-600 text-white" : "bg-slate-100 text-slate-400 group-hover:text-violet-500"}`}>
@@ -4964,7 +7402,7 @@ const TaskManagement: React.FC = () => {
                                   <div className="flex flex-wrap items-center gap-4 mt-2">
                                     <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 px-3 py-1 rounded-full border-2 border-black/5" style={{ color: '#000000', fontSize: '12px' }}>
                                       <ClipboardList className="h-3.5 w-3.5" />
-                                      {project.task_count} Tasks
+                                      {project.filteredTasks.length} {project.filteredTasks.length === 1 ? "Task" : "Tasks"}
                                     </div>
                                     <div className={`flex items-center gap-1.5 uppercase tracking-widest px-3 py-1 rounded-full border-2 ${(project.status || '').toLowerCase().includes('progress') ? 'bg-blue-50 border-blue-100' : 'bg-slate-50 border-black/5'}`} style={{ fontSize: '12px', color: (project.status || '').toLowerCase().includes('progress') ? '#2563EB' : (project.status || '').toLowerCase().includes('completed') ? '#16A34A' : (project.status || '').toLowerCase().includes('cancelled') ? '#DC2626' : (project.status || '').toLowerCase().includes('archived') ? '#EAB308' : '#000000' }}>
                                       {project.status || 'Active'}
@@ -4978,111 +7416,130 @@ const TaskManagement: React.FC = () => {
                           {project.isExpanded && (
                             <div className="px-3 pb-8 pt-2 animate-in slide-in-from-top-4 duration-500">
                               <div className="bg-white dark:bg-gray-950 rounded-2xl border-2 border-[#000000] overflow-hidden shadow-xl">
-                                <Table>
-                                  <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
-                                    <TableRow>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">TASK</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ASSIGNED BY</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ASSIGNED TO</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">PRIORITY</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">DEADLINE</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">STATUS</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">PASS</TableHead>
-                                      <TableHead className="text-[14px] font-black text-black dark:text-white uppercase tracking-wider">ACTIONS</TableHead>
-                                    </TableRow>
-                                  </TableHeader>
-                                  <TableBody>
-                                    {project.filteredTasks && project.filteredTasks.length > 0 ? (
-                                      project.filteredTasks.map((task: any) => {
-                                        const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
-                                        const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
-                                        const isCreator = task.assignedBy === userId;
-                                        const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
-                                        const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
-                                        const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
-                                          task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
+                                <div className="w-full overflow-x-auto [&>div]:border-0 [&>div]:shadow-none [&>div]:rounded-none">
+                                          <Table className="w-full min-w-[820px] lg:min-w-0 table-fixed">
+                                            <TableHeader className="bg-slate-50 dark:bg-slate-900 border-b-2 border-black/10">
+                                              <TableRow>
+                                                <TableHead className="w-[19%] px-2.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">TASK</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED BY</TableHead>
+                                                <TableHead className="w-[12%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ASSIGNED TO</TableHead>
+                                                <TableHead className="w-[9%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PRIORITY</TableHead>
+                                                <TableHead className="w-[11%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">DEADLINE</TableHead>
+                                                <TableHead className="w-[13%] px-2 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">STATUS</TableHead>
+                                                <TableHead className="w-[10%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">PASS</TableHead>
+                                                <TableHead className="w-[14%] px-1.5 py-3 text-center text-[13px] font-black text-black dark:text-white uppercase tracking-wider leading-tight">ACTIONS</TableHead>
+                                              </TableRow>
+                                            </TableHeader>
+                                            <TableBody>
+                                              {project.filteredTasks && project.filteredTasks.length > 0 ? (
+                                                project.taskPagination.paginatedTasks.map((task: any) => {
+                                                  const assignedByInfo = getAssignedByInfo(task.assignedBy, task.assignedByRole, task.assignedByName);
+                                                  const assignedToInfo = getAssignedToInfo(task.assignedTo[0] || "", task.assignedToRole, task.assignedToName);
+                                                  const isCreator = task.assignedBy === userId;
+                                                  const canManageTask = Boolean(userId && (isCreator || ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole)));
+                                                  const isReceivedTask = Boolean(userId && task.assignedTo.includes(userId));
+                                                  const canPassTask = (isReceivedTask || isCreator) && passEligibleEmployees.length > 0 &&
+                                                    task.status !== "completed" && task.status !== "cancelled" && task.status !== "overdue";
 
-                                        return (
-                                          <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
-                                            <TableCell className="py-4">
-                                              <div className="flex flex-col">
-                                                <div className="mb-1 flex items-center gap-2">
-                                                  <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
-                                                  <span className="text-[14px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-1 break-all">{task.title}</span>
-                                                </div>
-                                                {task.description && <span className="text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2">{task.description}</span>}
+                                                          return (
+                                                          <TableRow key={task.id} className="hover:bg-violet-50/30 cursor-pointer" onClick={() => setSelectedTask(task)}>
+                                                            <TableCell className="w-[19%] px-2.5 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-1">
+                                                                <span className="text-[12px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-1.5 py-0.5 rounded shrink-0">#{task.id}</span>
+                                                                <span
+                                                                  className="w-full min-w-0 text-[13px] font-bold text-black dark:text-white group-hover:underline transition-colors line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                  style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                  title={task.title}
+                                                                >
+                                                                  {task.title}
+                                                                </span>
+                                                                {task.description && (
+                                                                  <span
+                                                                    className="w-full min-w-0 text-[12px] text-black dark:text-slate-400 font-medium line-clamp-2 break-words [overflow-wrap:anywhere] text-center"
+                                                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                    title={task.description}
+                                                                  >
+                                                                    {task.description}
+                                                                  </span>
+                                                                )}
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedByInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[12%] px-2 py-3 text-center">
+                                                              <div className="flex flex-col items-center justify-center text-center w-full min-w-0 gap-0.5">
+                                                                <div className="inline-flex items-center justify-center gap-1 min-w-0 max-w-full">
+                                                                  <User className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                                  <span className="text-[13px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere]">{assignedToInfo.name}</span>
+                                                                </div>
+                                                                <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
+                                                              </div>
+                                                            </TableCell>
+                                                            <TableCell className="w-[9%] px-1.5 py-3 text-center">
+                                                              <div className="flex justify-center">
+                                                                <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[11px] font-black uppercase tracking-widest border-0 shadow-sm")}>
+                                                                  {task.priority || 'Medium'}
+                                                                </Badge>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[11%] px-2 py-3 text-center">
+                                                            <div className="flex flex-col items-center justify-center gap-0.5 text-center text-black dark:text-white">
+                                                              <Calendar className="h-3.5 w-3.5 shrink-0 text-black/40" />
+                                                              <span className="text-[12px] sm:text-[13px] font-bold leading-tight">{task.deadline ? formatDisplayDate(task.deadline) : "No deadline"}</span>
+                                                            </div>
+                                                          </TableCell>
+                                                          <TableCell className="w-[13%] px-2 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                                            <div className="flex justify-center w-full min-w-0">
+                                                              <Select
+                                                                value={task.status}
+                                                                onValueChange={(value: BaseTask["status"]) =>
+                                                                  updateTaskStatus(task.id, value)
+                                                                }
+                                                                disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
+                                                              >
+                                                                <SelectTrigger
+                                                                  className={`w-full max-w-[140px] h-9 border-2 bg-white dark:bg-gray-950 px-2.5 transition-all text-[12px] sm:text-[13px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
+                                                                >
+                                                                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                                                                      <div className={`h-2 w-2 rounded-full shrink-0 ${getStatusColor(task.status)} shadow-sm`} />
+                                                                      <SelectValue />
+                                                                    </div>
+                                                                </SelectTrigger>
+                                                                <SelectContent className="border-2 shadow-xl">
+                                                                  <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
+                                                                  <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
+                                                                  <SelectItem value="overdue" disabled>Overdue</SelectItem>
+                                                                  <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
+                                                                  <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
+                                                                </SelectContent>
+                                                              </Select>
+                                                        </div>
+                                                      </TableCell>
+                                                      <TableCell className="w-[10%] px-1.5 py-3 text-center">
+                                                        <div className="flex justify-center">
+                                                          {task.lastPassedBy ? (
+                                                  <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); openPassHistoryDialog(task); }} className="h-8 px-2 gap-1 text-[11px] font-black text-blue-600 border-blue-100 hover:bg-blue-50 transition-all uppercase tracking-wider shadow-sm whitespace-nowrap">
+                                                    <Share2 className="h-3 w-3 shrink-0" />
+                                                    <span>History</span>
+                                                  </Button>
+                                                ) : <span className="text-[12px] text-black/20">—</span>}
                                               </div>
                                             </TableCell>
-                                            <TableCell>
-                                              <div className="flex items-center gap-2">
-                                                <UserCheck className="h-4 w-4 text-black/40" />
-                                                <div className="flex flex-col">
-                                                  <span className="text-[14px] font-bold text-black dark:text-white">{assignedByInfo.name}</span>
-                                                  <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedByInfo.roleLabel}</span>
-                                                </div>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell>
-                                              <div className="flex items-center gap-2">
-                                                <User className="h-4 w-4 text-black/40" />
-                                                <div className="flex flex-col">
-                                                  <span className="text-[14px] font-bold text-black dark:text-white">{assignedToInfo.name}</span>
-                                                  <span className="text-[10px] uppercase font-black text-black/40 tracking-widest">{assignedToInfo.roleLabel}</span>
-                                                </div>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell>
-                                              <Badge variant="outline" className={cn(getPriorityColor(task.priority), "text-[12px] font-black uppercase tracking-widest border-0 shadow-sm")}>
-                                                {task.priority || 'Medium'}
-                                              </Badge>
-                                            </TableCell>
-                                            <TableCell>
-                                              <div className="flex items-center gap-2 text-black dark:text-white">
-                                                <Calendar className="h-3.5 w-3.5 text-black/40" />
-                                                <span className="text-[14px] font-bold">{task.deadline ? formatDateIST(task.deadline, "MMM dd, yyyy") : "No deadline"}</span>
-                                              </div>
-                                            </TableCell>
-                                            <TableCell onClick={(e) => e.stopPropagation()}>
-                                              <Select
-                                                value={task.status}
-                                                onValueChange={(value: BaseTask["status"]) =>
-                                                  updateTaskStatus(task.id, value)
-                                                }
-                                                disabled={updatingTaskId === task.id || (task.status as string) === "overdue"}
-                                              >
-                                                <SelectTrigger
-                                                  className={`w-[160px] h-9 border-2 bg-white dark:bg-gray-950 px-3 transition-all text-[14px] font-bold text-black dark:text-white border-black/10 dark:border-white/10 shadow-sm`}
-                                                >
-                                                  <div className="flex items-center gap-2">
-                                                    <div className={`h-2 w-2 rounded-full ${getStatusColor(task.status)} shadow-sm`} />
-                                                    <SelectValue />
-                                                  </div>
-                                                </SelectTrigger>
-                                                <SelectContent className="border-2 shadow-xl">
-                                                  <SelectItem value="todo" disabled={!isStatusTransitionAllowed(task.status, "todo")}>To Do</SelectItem>
-                                                  <SelectItem value="in-progress" disabled={!isStatusTransitionAllowed(task.status, "in-progress")}>In Progress</SelectItem>
-                                                  <SelectItem value="overdue" disabled>Overdue</SelectItem>
-                                                  <SelectItem value="completed" disabled={!isStatusTransitionAllowed(task.status, "completed")}>Completed</SelectItem>
-                                                  <SelectItem value="cancelled" disabled={!isStatusTransitionAllowed(task.status, "cancelled")}>Cancel Task</SelectItem>
-                                                </SelectContent>
-                                              </Select>
-                                            </TableCell>
-                                            <TableCell>
-                                              {task.lastPassedBy ? (
-                                                <Button variant="outline" size="sm" onClick={(e) => { e.stopPropagation(); openPassHistoryDialog(task); }} className="h-8 px-3 gap-2 text-[12px] font-black text-blue-600 border-blue-100 hover:bg-blue-50 transition-all uppercase tracking-widest shadow-sm">
-                                                  <Share2 className="h-3 w-3" />
-                                                  History
-                                                </Button>
-                                              ) : <span className="text-[12px] text-black/20">—</span>}
-                                            </TableCell>
-                                            <TableCell onClick={(e) => e.stopPropagation()}>
-                                              <div className="flex items-center gap-1">
+                                            <TableCell className="w-[14%] px-1.5 py-3 text-center" onClick={(e) => e.stopPropagation()}>
+                                              <div className="flex flex-row items-center justify-center gap-0.5 flex-nowrap">
                                                 {/* View Button - for everyone involved */}
                                                 <Button
                                                   variant="ghost"
                                                   size="icon"
                                                   onClick={() => setSelectedTask(task)}
-                                                  className="h-8 w-8 text-black dark:text-white hover:bg-slate-100"
+                                                  className="h-7 w-7 shrink-0 text-black dark:text-white hover:bg-slate-100"
                                                   title="View details"
                                                 >
                                                   <Eye className="h-4 w-4" />
@@ -5094,7 +7551,7 @@ const TaskManagement: React.FC = () => {
                                                     variant="ghost"
                                                     size="icon"
                                                     onClick={() => openPassDialog(task)}
-                                                    className="h-8 w-8 text-blue-600 hover:bg-blue-50"
+                                                    className="h-7 w-7 shrink-0 text-blue-600 hover:bg-blue-50"
                                                     title="Pass task"
                                                   >
                                                     <Share2 className="h-4 w-4" />
@@ -5108,7 +7565,7 @@ const TaskManagement: React.FC = () => {
                                                       variant="ghost"
                                                       size="icon"
                                                       onClick={() => handleEditClick(task)}
-                                                      className="h-8 w-8 text-amber-600 hover:bg-amber-50"
+                                                      className="h-7 w-7 shrink-0 text-amber-600 hover:bg-amber-50"
                                                       title="Edit task"
                                                     >
                                                       <Pencil className="h-4 w-4" />
@@ -5121,7 +7578,7 @@ const TaskManagement: React.FC = () => {
                                                     variant="ghost"
                                                     size="icon"
                                                     onClick={() => handleReassignClick(task)}
-                                                    className="h-8 w-8 text-emerald-600 hover:bg-emerald-50"
+                                                    className="h-7 w-7 shrink-0 text-emerald-600 hover:bg-emerald-50"
                                                     title="Reassign task"
                                                   >
                                                     <RefreshCcw className="h-4 w-4" />
@@ -5135,7 +7592,7 @@ const TaskManagement: React.FC = () => {
                                                     size="icon"
                                                     onClick={() => handleDeleteTask(task.id)}
                                                     disabled={deletingTaskId === task.id}
-                                                    className="h-8 w-8 text-rose-600 hover:bg-rose-50"
+                                                    className="h-7 w-7 shrink-0 text-rose-600 hover:bg-rose-50"
                                                     title="Delete task"
                                                   >
                                                     {deletingTaskId === task.id ? (
@@ -5145,18 +7602,87 @@ const TaskManagement: React.FC = () => {
                                                     )}
                                                   </Button>
                                                 )}
-                                              </div>
-                                            </TableCell>
-                                          </TableRow>
-                                        );
-                                      })
-                                    ) : (
-                                      <TableRow>
-                                        <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
-                                      </TableRow>
+                                                      </div>
+                                                    </TableCell>
+                                            </TableRow>
+                                            );
+                                        })
+                                            ) : (
+                                            <TableRow>
+                                              <TableCell colSpan={8} className="h-40 text-center text-[14px] font-black text-black/40 uppercase tracking-widest">No matching tasks found in this project.</TableCell>
+                                            </TableRow>
+                                      )}
+                                          </TableBody>
+                                  </Table>
+                                </div>
+                                {project.filteredTasks.length > 0 && (
+                                  <div className="flex flex-col gap-3 border-t border-black/10 px-4 py-3 dark:border-white/10 sm:flex-row sm:items-center sm:justify-between">
+                                    <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                                      Showing {project.taskPagination.startIndex + 1}–{project.taskPagination.endIndex} of {project.filteredTasks.length} tasks
+                                    </p>
+                                    {project.taskPagination.totalPages > 1 && (
+                                      <nav
+                                        aria-label={`Pagination for ${project.name} tasks`}
+                                        className="flex flex-wrap items-center justify-center gap-1"
+                                      >
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
+                                          disabled={project.taskPagination.currentPage === 1}
+                                          onClick={() =>
+                                            setProjectTaskPages((pages) => ({
+                                              ...pages,
+                                              [String(project.project_id ?? project.id)]: project.taskPagination.currentPage - 1,
+                                            }))
+                                          }
+                                        >
+                                          Previous
+                                        </Button>
+                                        {Array.from(
+                                          { length: project.taskPagination.totalPages },
+                                          (_, index) => index + 1,
+                                        ).map((page) => (
+                                          <Button
+                                            key={page}
+                                            type="button"
+                                            variant={project.taskPagination.currentPage === page ? "default" : "outline"}
+                                            size="sm"
+                                            aria-current={project.taskPagination.currentPage === page ? "page" : undefined}
+                                            aria-label={`Page ${page}`}
+                                            className={project.taskPagination.currentPage === page
+                                              ? "bg-violet-600 text-white hover:bg-violet-700 dark:bg-violet-500 dark:hover:bg-violet-600"
+                                              : "border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"}
+                                            onClick={() =>
+                                              setProjectTaskPages((pages) => ({
+                                                ...pages,
+                                                [String(project.project_id ?? project.id)]: page,
+                                              }))
+                                            }
+                                          >
+                                            {page}
+                                          </Button>
+                                        ))}
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          className="border-violet-200 text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300 dark:hover:bg-violet-950"
+                                          disabled={project.taskPagination.currentPage === project.taskPagination.totalPages}
+                                          onClick={() =>
+                                            setProjectTaskPages((pages) => ({
+                                              ...pages,
+                                              [String(project.project_id ?? project.id)]: project.taskPagination.currentPage + 1,
+                                            }))
+                                          }
+                                        >
+                                          Next
+                                        </Button>
+                                      </nav>
                                     )}
-                                  </TableBody>
-                                </Table>
+                                  </div>
+                                )}
                               </div>
                             </div>
                           )}
@@ -5181,12 +7707,99 @@ const TaskManagement: React.FC = () => {
                 )}
               </CardContent>
             </Card>
-          </div >
+            <Dialog
+        open={Boolean(confirmDeleteEditAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteEditAttachment(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Mark Image for Deletion?
+            </DialogTitle>
+            <DialogDescription>
+              &ldquo;{confirmDeleteEditAttachment?.name}&rdquo; will be deleted from this task when you click Save Changes. You can undo this change before saving.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmDeleteEditAttachment(null)}
+            >
+              Keep Image
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (confirmDeleteEditAttachment) {
+                  const targetId = confirmDeleteEditAttachment.id;
+                  setEditPendingDeleteIds((prev) =>
+                    prev.includes(targetId) ? prev : [...prev, targetId],
+                  );
+                }
+                setConfirmDeleteEditAttachment(null);
+              }}
+            >
+              Mark for Deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={confirmRemoveAllEditAttachmentsOpen}
+        onOpenChange={setConfirmRemoveAllEditAttachmentsOpen}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Remove All Existing Attachments?
+            </DialogTitle>
+            <DialogDescription>
+              You have marked all {editOriginalDedicatedIds.length} existing attachment(s) for removal. Saving changes will permanently remove them from this task.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmRemoveAllEditAttachmentsOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setConfirmRemoveAllEditAttachmentsOpen(false);
+                void handleUpdateTask(true);
+              }}
+            >
+              Confirm Remove All
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <TaskImagePreviewDialog
+        image={previewTaskImage}
+        isDownloading={Boolean(
+          previewTaskImage && downloadingAttachmentId === previewTaskImage.id,
+        )}
+        onDownload={handleDownloadTaskAttachment}
+        onClose={() => setPreviewTaskImage(null)}
+      />
+    </div >
         </TabsContent >
       </Tabs >
 
       {/* Pass Task Dialog */}
-      < Dialog
+      <Dialog
         open={isPassDialogOpen}
         onOpenChange={(open) => {
           if (!open) {
@@ -5196,13 +7809,13 @@ const TaskManagement: React.FC = () => {
           }
         }}
       >
-        <DialogContent className="max-w-xl border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg shrink-0">
                 <Share2 className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Pass Task
                 </DialogTitle>
@@ -5213,14 +7826,14 @@ const TaskManagement: React.FC = () => {
             </div>
           </DialogHeader>
 
-          <div className="space-y-5 mt-6">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-2">
               <Label className="text-sm font-semibold flex items-center gap-2">
                 <User className="h-4 w-4 text-violet-600" />
                 Select Assignee
               </Label>
               <Select value={passAssignee} onValueChange={setPassAssignee}>
-                <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                   <SelectValue placeholder="Choose team member" />
                 </SelectTrigger>
                 <SelectContent className="border-2 shadow-xl max-h-96 overflow-auto">
@@ -5283,51 +7896,53 @@ const TaskManagement: React.FC = () => {
                 className="resize-none border-2 focus:ring-2 focus:ring-violet-500 transition-all"
               />
             </div>
+          </div>
 
-            <div className="flex justify-end gap-3 pt-6 border-t mt-6">
-              <Button
-                variant="outline"
-                onClick={closePassDialog}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handlePassTask}
-                disabled={isPassingTask || !passAssignee}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isPassingTask ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Passing...
-                  </>
-                ) : (
-                  "Pass Task"
-                )}
-              </Button>
-            </div>
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              onClick={closePassDialog}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handlePassTask}
+              disabled={isPassingTask || !passAssignee}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isPassingTask ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Passing...
+                </>
+              ) : (
+                "Pass Task"
+              )}
+            </Button>
           </div>
         </DialogContent>
-      </Dialog >
+      </Dialog>
 
       <Dialog
         open={isEditDialogOpen}
         onOpenChange={(open) => {
           if (!open) {
-            resetEditState();
+            if (!isUpdatingTask) {
+              resetEditState();
+            }
           } else {
             setIsEditDialogOpen(true);
           }
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-blue-50 to-slate-50 dark:from-blue-950 dark:to-slate-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-blue-50 to-slate-50 dark:from-blue-950 dark:to-slate-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shrink-0">
                 <Pencil className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Edit Task
                 </DialogTitle>
@@ -5338,7 +7953,7 @@ const TaskManagement: React.FC = () => {
             </div>
           </DialogHeader>
 
-          <div className="space-y-5 mt-6">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-2">
               <Label
                 htmlFor="edit-title"
@@ -5390,8 +8005,8 @@ const TaskManagement: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div className="min-w-0 space-y-2">
                 <Label
                   htmlFor="edit-assignTo"
                   className="text-sm font-semibold flex items-center gap-2"
@@ -5405,7 +8020,7 @@ const TaskManagement: React.FC = () => {
                     setEditTaskForm((prev) => ({ ...prev, assignedTo: value }))
                   }
                 >
-                  <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                  <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                     <SelectValue placeholder="Select assignee" />
                   </SelectTrigger>
                   <SelectContent className="border-2 shadow-xl">
@@ -5464,7 +8079,7 @@ const TaskManagement: React.FC = () => {
                 <Input
                   id="edit-deadline"
                   type="date"
-                  min={new Date().toISOString().split("T")[0]}
+                  min={getTodayISTYMD()}
                   value={editTaskForm.deadline}
                   onChange={(e) =>
                     setEditTaskForm((prev) => ({
@@ -5503,7 +8118,7 @@ const TaskManagement: React.FC = () => {
               </div>
 
               {canSeeAdminFilters && (
-                <div className="space-y-2">
+                <div className="min-w-0 space-y-2 sm:col-span-2">
                   <Label
                     htmlFor="edit-projectId"
                     className="text-sm font-semibold flex items-center gap-2"
@@ -5520,7 +8135,7 @@ const TaskManagement: React.FC = () => {
                       }))
                     }
                   >
-                    <SelectTrigger className="h-11 border-2 bg-white dark:bg-gray-950">
+                    <SelectTrigger className="w-full min-w-0 h-11 border-2 bg-white dark:bg-gray-950 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate">
                       <SelectValue placeholder="Select Project" />
                     </SelectTrigger>
                     <SelectContent className="border-2 shadow-xl" side="bottom">
@@ -5534,24 +8149,67 @@ const TaskManagement: React.FC = () => {
                   </Select>
                 </div>
               )}
-            </div>
 
-            <div className="flex justify-end gap-3 pt-6 border-t mt-6">
-              <Button
-                variant="outline"
-                onClick={resetEditState}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleUpdateTask}
-                disabled={isUpdatingTask}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isUpdatingTask ? "Updating..." : "Save Changes"}
-              </Button>
+              <div className="min-w-0 sm:col-span-2 pt-1">
+                <TaskImageUploadSection
+                  inputId="edit-task-image-upload"
+                  title="Task Attachments"
+                  hintText="Supports JPG, JPEG, PNG, WEBP (max 15 files per request · 5 MB per file · applied on Save Changes)"
+                  showUploadButton
+                  disabled={isUpdatingTask}
+                  images={editNewImages}
+                  existingImages={editExistingAttachments}
+                  isLoadingExisting={isLoadingEditAttachments}
+                  pendingDeleteIds={editPendingDeleteIds}
+                  downloadingImageId={downloadingAttachmentId}
+                  uploadProgress={editUploadProgress}
+                  errorMessage={editAttachmentError}
+                  reloadAction={
+                    !editAttachmentsLoadSucceeded && editAttachmentError && editingTask
+                      ? {
+                          label: "Reload",
+                          isLoading: isLoadingEditAttachments,
+                          onClick: () => void loadEditTaskAttachments(editingTask),
+                        }
+                      : null
+                  }
+                  onAddFiles={handleAddEditTaskNewImages}
+                  onRemoveImage={handleRemoveEditTaskNewImage}
+                  onPreviewImage={(img) => setPreviewTaskImage(toTaskAttachmentItem(img))}
+                  onPreviewExisting={setPreviewTaskImage}
+                  onDownloadExisting={handleDownloadTaskAttachment}
+                  onRequestDeleteExisting={(img) => setConfirmDeleteEditAttachment(img)}
+                  onUndoDeleteExisting={(imgId) =>
+                    setEditPendingDeleteIds((prev) => prev.filter((id) => id !== imgId))
+                  }
+                />
+              </div>
             </div>
+          </div>
+
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              disabled={isUpdatingTask}
+              onClick={resetEditState}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleUpdateTask(false)}
+              disabled={isUpdatingTask}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isUpdatingTask ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Saving Changes...
+                </>
+              ) : (
+                "Save Changes"
+              )}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -5567,28 +8225,28 @@ const TaskManagement: React.FC = () => {
           }
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto border-2 shadow-2xl">
-          <DialogHeader className="pb-4 border-b bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950 dark:to-emerald-950 -m-6 mb-0 p-6 rounded-t-lg">
+        <DialogContent className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col overflow-hidden p-0 gap-0 shadow-2xl">
+          <DialogHeader className="flex-shrink-0 !pr-14 !bg-gradient-to-r from-green-50 to-emerald-50 dark:from-green-950 dark:to-emerald-950">
             <div className="flex items-center gap-3">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg shrink-0">
                 <RefreshCcw className="h-6 w-6 text-white" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <DialogTitle className="text-2xl font-bold">
                   Reassign Task
                 </DialogTitle>
                 <DialogDescription className="mt-1">
-                  Reassign this completed/cancelled task to someone else
+                  Update task details and reassign ownership to another team member
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
 
-          <div className="space-y-6 p-6 -m-6 mt-0">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden !px-6 !py-5 space-y-5">
             <div className="space-y-4">
-              <div>
-                <Label htmlFor="reassign-title" className="text-sm font-medium">
-                  Task Title
+              <div className="min-w-0 space-y-1.5">
+                <Label htmlFor="reassign-title" className="text-sm font-semibold">
+                  Task Title <span className="text-red-500">*</span>
                 </Label>
                 <Input
                   id="reassign-title"
@@ -5603,16 +8261,16 @@ const TaskManagement: React.FC = () => {
                     }))
                   }
                   placeholder="Enter task title"
-                  className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                  className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0 space-y-1.5">
                 <Label
                   htmlFor="reassign-description"
-                  className="text-sm font-medium"
+                  className="text-sm font-semibold"
                 >
-                  Description
+                  Description <span className="text-red-500">*</span>
                 </Label>
                 <Textarea
                   id="reassign-description"
@@ -5627,17 +8285,17 @@ const TaskManagement: React.FC = () => {
                     }))
                   }
                   placeholder="Describe the task requirements"
-                  className="mt-1.5 min-h-[100px] bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 resize-none"
+                  className="w-full min-h-[100px] bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 resize-none"
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-assignee"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
-                    Assign To
+                    Assign To <span className="text-red-500">*</span>
                   </Label>
                   <Select
                     value={reassignForm.assignedTo}
@@ -5648,7 +8306,10 @@ const TaskManagement: React.FC = () => {
                       }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-assignee"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue placeholder="Select assignee" />
                     </SelectTrigger>
                     <SelectContent>
@@ -5665,10 +8326,10 @@ const TaskManagement: React.FC = () => {
                   </Select>
                 </div>
 
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-priority"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Priority
                   </Label>
@@ -5678,7 +8339,10 @@ const TaskManagement: React.FC = () => {
                       setReassignForm((prev) => ({ ...prev, priority: value }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-priority"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -5691,11 +8355,11 @@ const TaskManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-startDate"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Start Date
                   </Label>
@@ -5709,14 +8373,14 @@ const TaskManagement: React.FC = () => {
                         startDate: e.target.value,
                       }))
                     }
-                    className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                    className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-deadline"
-                    className="text-sm font-medium"
+                    className="text-sm font-semibold"
                   >
                     Deadline
                   </Label>
@@ -5724,23 +8388,23 @@ const TaskManagement: React.FC = () => {
                     id="reassign-deadline"
                     type="date"
                     value={reassignForm.deadline}
-                    min={reassignForm.startDate || new Date().toISOString().split("T")[0]}
+                    min={reassignForm.startDate || getTodayISTYMD()}
                     onChange={(e) =>
                       setReassignForm((prev) => ({
                         ...prev,
                         deadline: e.target.value,
                       }))
                     }
-                    className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
+                    className="w-full h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400"
                   />
                 </div>
               </div>
 
               {canSeeAdminFilters && (
-                <div>
+                <div className="min-w-0 space-y-1.5">
                   <Label
                     htmlFor="reassign-projectId"
-                    className="text-sm font-medium flex items-center gap-2"
+                    className="text-sm font-semibold flex items-center gap-2"
                   >
                     <FileText className="h-4 w-4 text-green-600" />
                     Project (Optional)
@@ -5754,7 +8418,10 @@ const TaskManagement: React.FC = () => {
                       }))
                     }
                   >
-                    <SelectTrigger className="mt-1.5 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400">
+                    <SelectTrigger
+                      id="reassign-projectId"
+                      className="w-full min-w-0 h-11 bg-white dark:bg-gray-950 border-2 focus:border-green-500 dark:focus:border-green-400 text-left [&>span]:flex-1 [&>span]:text-left [&>span]:truncate"
+                    >
                       <SelectValue placeholder="Select Project" />
                     </SelectTrigger>
                     <SelectContent className="border-2 shadow-xl" side="bottom">
@@ -5769,34 +8436,33 @@ const TaskManagement: React.FC = () => {
                 </div>
               )}
             </div>
+          </div>
 
-            {/* Action Buttons */}
-            <div className="flex justify-end gap-3 pt-6 border-t">
-              <Button
-                variant="outline"
-                onClick={resetReassignState}
-                className="h-11 px-6 border-2 hover:shadow-lg hover:border-slate-400 dark:hover:border-slate-600 transition-all"
-              >
-                Cancel
-              </Button>
-              <Button
-                onClick={handleReassignTask}
-                disabled={isReassigning}
-                className="h-11 px-6 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-lg hover:shadow-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isReassigning ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Reassigning...
-                  </>
-                ) : (
-                  <>
-                    <RefreshCcw className="h-4 w-4" />
-                    Reassign Task
-                  </>
-                )}
-              </Button>
-            </div>
+          <div className="dialog-footer flex-shrink-0 flex flex-col-reverse sm:flex-row sm:justify-end gap-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/80">
+            <Button
+              variant="outline"
+              onClick={resetReassignState}
+              className="h-10 px-6 border-2 hover:shadow-md hover:border-slate-400 dark:hover:border-slate-600 transition-all"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleReassignTask}
+              disabled={isReassigning}
+              className="h-10 px-6 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white shadow-md hover:shadow-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isReassigning ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Reassigning...
+                </>
+              ) : (
+                <>
+                  <RefreshCcw className="h-4 w-4" />
+                  Reassign Task
+                </>
+              )}
+            </Button>
           </div>
         </DialogContent>
       </Dialog>
@@ -5808,78 +8474,86 @@ const TaskManagement: React.FC = () => {
             open={Boolean(selectedTask)}
             onOpenChange={() => setSelectedTask(null)}
           >
-            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-              <DialogHeader className="flex-shrink-0">
-                <DialogTitle className="text-2xl font-bold whitespace-pre-wrap break-words flex items-center gap-2">
-                  <span className="text-[14px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-2 py-0.5 rounded shrink-0">#{selectedTask.id}</span>
-                  {selectedTask.title}
+            <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
+              <DialogHeader className="flex-shrink-0 pr-12">
+                <DialogTitle className="text-xl sm:text-2xl font-bold flex items-start gap-2 min-w-0 pr-4">
+                  <span className="text-[14px] font-black text-violet-600 bg-violet-100 dark:bg-violet-900/50 dark:text-violet-400 px-2 py-0.5 rounded shrink-0 mt-1">#{selectedTask.id}</span>
+                  <span
+                    className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word]"
+                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                  >
+                    {selectedTask.title}
+                  </span>
                 </DialogTitle>
-                <DialogDescription>
+                <DialogDescription className="min-w-0 break-words [overflow-wrap:anywhere] [word-break:break-word] pr-4">
                   Detailed view of task assignments and progress
                 </DialogDescription>
               </DialogHeader>
 
               <Tabs
                 defaultValue="details"
-                className="mt-4 flex-1 flex flex-col overflow-hidden"
+                className="mt-4 flex-1 flex flex-col overflow-hidden min-w-0 w-full"
               >
-                <TabsList className="grid grid-cols-3 gap-2 bg-muted/50 flex-shrink-0">
-                  <TabsTrigger value="details">Details</TabsTrigger>
-                  <TabsTrigger value="activity">Activity</TabsTrigger>
-                  <TabsTrigger value="comments">Comments</TabsTrigger>
+                <TabsList className="grid grid-cols-3 gap-2 bg-muted/50 flex-shrink-0 w-full min-w-0">
+                  <TabsTrigger value="details" className="min-w-0 truncate">Details</TabsTrigger>
+                  <TabsTrigger value="activity" className="min-w-0 truncate">Activity</TabsTrigger>
+                  <TabsTrigger value="comments" className="min-w-0 truncate">Comments</TabsTrigger>
                 </TabsList>
 
                 <TabsContent
                   value="details"
-                  className="mt-4 overflow-y-auto flex-1"
+                  className="mt-4 overflow-y-auto overflow-x-hidden flex-1 min-w-0 w-full"
                 >
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="p-4 rounded-lg bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 border-2 border-[#000000]">
+                  <div className="space-y-4 min-w-0 w-full">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0 w-full">
+                      <div className="p-4 rounded-lg bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900 border-2 border-[#000000] min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-3 flex items-center gap-2">
-                          <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
+                          <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shrink-0">
                             <FileText className="h-4 w-4 text-white" />
                           </div>
                           Description
                         </h4>
-                        <p className="text-muted-foreground leading-relaxed whitespace-pre-wrap break-words">
+                        <p
+                          className="text-muted-foreground leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full"
+                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                        >
                           {selectedTask.description}
                         </p>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <UserCheck className="h-4 w-4 text-violet-600" />
+                          <UserCheck className="h-4 w-4 text-violet-600 shrink-0" />
                           Assigned By
                         </h4>
-                        <p className="text-muted-foreground font-medium">
+                        <p className="text-muted-foreground font-medium truncate">
                           {selectedTaskAssignerInfo?.name || "Unknown"}
                           {selectedTaskAssignerInfo?.roleLabel && (
-                            <span className="block text-xs text-muted-foreground">
+                            <span className="block text-xs text-muted-foreground truncate">
                               {selectedTaskAssignerInfo.roleLabel}
                             </span>
                           )}
                         </p>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <User className="h-4 w-4 text-violet-600" />
+                          <User className="h-4 w-4 text-violet-600 shrink-0" />
                           Assigned To
                         </h4>
-                        <p className="text-muted-foreground font-medium">
+                        <p className="text-muted-foreground font-medium truncate">
                           {selectedTaskAssigneeInfo?.name || "Unassigned"}
                           {selectedTaskAssigneeInfo?.roleLabel && (
-                            <span className="block text-xs text-muted-foreground">
+                            <span className="block text-xs text-muted-foreground truncate">
                               {selectedTaskAssigneeInfo.roleLabel}
                             </span>
                           )}
                         </p>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <AlertCircle className="h-4 w-4 text-violet-600" />
+                          <AlertCircle className="h-4 w-4 text-violet-600 shrink-0" />
                           Priority
                         </h4>
                         <Badge
@@ -5889,54 +8563,57 @@ const TaskManagement: React.FC = () => {
                         </Badge>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <Calendar className="h-4 w-4 text-violet-600" />
+                          <Calendar className="h-4 w-4 text-violet-600 shrink-0" />
                           Start Date
                         </h4>
                         <p className="text-muted-foreground font-medium">
                           {selectedTask.startDate
-                            ? formatDateIST(
-                              parseToIST(selectedTask.startDate) || new Date(),
-                              "MMM dd, yyyy",
-                            )
+                            ? formatCalendarYMD(selectedTask.startDate, "MMM dd, yyyy", "N/A")
                             : "N/A"}
                         </p>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <Calendar className="h-4 w-4 text-violet-600" />
+                          <Calendar className="h-4 w-4 text-violet-600 shrink-0" />
                           Deadline
                         </h4>
-                        <p className="text-muted-foreground font-medium">
-                          {formatDisplayDate(selectedTask.deadline)}
-                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p
+                            className={`font-medium ${isTaskOverdue(selectedTask) ? "text-rose-600 font-bold" : "text-muted-foreground"}`}
+                          >
+                            {formatDisplayDate(selectedTask.deadline)}
+                          </p>
+                          {isTaskOverdue(selectedTask) && (
+                            <Badge className="bg-rose-500 text-white text-[10px] px-1.5 h-5 border-0 font-bold uppercase tracking-wider">
+                              Overdue
+                            </Badge>
+                          )}
+                        </div>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <Clock className="h-4 w-4 text-violet-600" />
+                          <Clock className="h-4 w-4 text-violet-600 shrink-0" />
                           Assigned Date
                         </h4>
                         <p className="text-muted-foreground font-medium">
                           {selectedTask.createdAt
-                            ? formatDateIST(
-                              parseToIST(selectedTask.createdAt) || new Date(),
-                              "MMM dd, yyyy",
-                            )
+                            ? formatCalendarYMD(selectedTask.createdAt, "MMM dd, yyyy", "N/A")
                             : "N/A"}
                         </p>
                       </div>
 
-                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                      <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                          <Clock className="h-4 w-4 text-violet-600" />
+                          <Clock className="h-4 w-4 text-violet-600 shrink-0" />
                           Status
                         </h4>
                         <div className="flex items-center gap-2">
                           <div
-                            className={`h-3 w-3 rounded-full ${getStatusColor(selectedTask.status)} shadow-md`}
+                            className={`h-3 w-3 rounded-full ${getStatusColor(selectedTask.status)} shadow-md shrink-0`}
                           />
                           <span className="capitalize font-medium">
                             {selectedTask.status.replace("-", " ")}
@@ -5945,9 +8622,9 @@ const TaskManagement: React.FC = () => {
                       </div>
 
                       {selectedTask.projectId && (
-                        <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow">
+                        <div className="p-4 rounded-lg border-2 border-[#000000] bg-white dark:bg-gray-950 hover:shadow-md transition-shadow min-w-0 overflow-hidden">
                           <h4 className="font-semibold mb-2 flex items-center gap-2 text-sm">
-                            <FolderKanban className="h-4 w-4 text-violet-600" />
+                            <FolderKanban className="h-4 w-4 text-violet-600 shrink-0" />
                             Project
                           </h4>
                           <Badge
@@ -5960,10 +8637,36 @@ const TaskManagement: React.FC = () => {
                       )}
                     </div>
 
+                    <TaskDetailsImagesSection
+                      images={selectedTaskAttachments}
+                      isLoading={isLoadingDedicatedAttachments}
+                      isUploading={isUploadingTaskImages}
+                      errorMessage={taskAttachmentsError}
+                      retryNotice={
+                        failedTaskAttachmentRetries[selectedTask.id]
+                          ? {
+                              message:
+                                failedTaskAttachmentRetries[selectedTask.id].message,
+                              isRetrying:
+                                failedTaskAttachmentRetries[selectedTask.id].isRetrying,
+                              onRetry: () =>
+                                void handleRetryFailedTaskAttachment(selectedTask.id),
+                            }
+                          : null
+                      }
+                      canUpload={canUploadSelectedTaskImages}
+                      deletingImageId={deletingAttachmentId}
+                      downloadingImageId={downloadingAttachmentId}
+                      onAddFiles={handleUploadSelectedTaskImages}
+                      onPreviewImage={setPreviewTaskImage}
+                      onDownloadImage={handleDownloadTaskAttachment}
+                      onDeleteImage={handleDeleteTaskAttachment}
+                    />
+
                     {selectedTask.tags && selectedTask.tags.length > 0 && (
-                      <div className="p-4 rounded-lg bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 border-2 border-[#000000]">
+                      <div className="p-4 rounded-lg bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 border-2 border-[#000000] min-w-0 overflow-hidden">
                         <h4 className="font-semibold mb-3 flex items-center gap-2">
-                          <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center">
+                          <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shrink-0">
                             <Paperclip className="h-4 w-4 text-white" />
                           </div>
                           Tags
@@ -5985,7 +8688,7 @@ const TaskManagement: React.FC = () => {
 
                 <TabsContent
                   value="activity"
-                  className="mt-6 overflow-y-auto flex-1"
+                  className="mt-6 overflow-y-auto overflow-x-hidden flex-1 min-w-0 w-full"
                 >
                   <div className="space-y-4">
                     {isFetchingHistory &&
@@ -6014,9 +8717,11 @@ const TaskManagement: React.FC = () => {
                           String(entry.user_id),
                           actorRole,
                         );
-                        const entryTime = formatDateTimeIST(
+                        const entryTime = formatInstantInIST(
                           entry.created_at,
                           "MMM dd, yyyy HH:mm",
+                          "—",
+                          { assumeNaiveIST: true },
                         );
                         const details = entry.details || {};
 
@@ -6067,7 +8772,10 @@ const TaskManagement: React.FC = () => {
                                   )}
                                 </div>
                                 {note && (
-                                  <div className="whitespace-pre-wrap break-words">
+                                  <div
+                                    className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full"
+                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                  >
                                     "{note}"
                                   </div>
                                 )}
@@ -6199,12 +8907,12 @@ const TaskManagement: React.FC = () => {
                             >
                               {actionIcon}
                             </div>
-                            <div className="flex-1 space-y-2">
+                            <div className="flex-1 min-w-0 space-y-2">
                               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                                 <p className="font-semibold text-lg">
                                   {actionLabel}
                                 </p>
-                                <div className="flex flex-col items-end">
+                                <div className="flex flex-col items-end min-w-0 shrink-0">
                                   <p className="text-sm text-muted-foreground flex items-center gap-2">
                                     <User className="h-3.5 w-3.5" />
                                     {actorInfo.name}
@@ -6231,22 +8939,43 @@ const TaskManagement: React.FC = () => {
 
                 <TabsContent
                   value="comments"
-                  className="mt-4 flex flex-col h-[calc(100vh-280px)] min-h-[500px]"
+                  className="mt-4 flex flex-col h-[calc(100vh-280px)] min-h-[500px] min-w-0 w-full overflow-hidden"
                 >
                   {/* Comments Header */}
-                  <div className="p-3 rounded-lg border-2 border-[#000000] bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 flex-shrink-0">
-                    <h3 className="font-semibold text-base flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-violet-600" />
-                      Task Discussion
-                    </h3>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      Chat with team members about this task
-                    </p>
+                  <div className="p-3 rounded-lg border-2 border-[#000000] bg-gradient-to-r from-violet-50 to-purple-50 dark:from-violet-950 dark:to-purple-950 flex-shrink-0 flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-semibold text-base flex items-center gap-2">
+                        <MessageSquare className="h-4 w-4 text-violet-600" />
+                        Task Discussion
+                      </h3>
+                      <p className="text-xs text-muted-foreground mt-1">
+                        Chat with team members about this task
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={isLoadingComments}
+                      onClick={() => {
+                        if (selectedTask) {
+                          void loadTaskComments(Number(selectedTask.id), {
+                            scopeKey: getTaskCommentScopeKey(selectedTask),
+                            forceRetry: true,
+                          });
+                        }
+                      }}
+                      className="h-7 px-2 text-xs gap-1 shrink-0"
+                      title="Refresh comments"
+                    >
+                      <RefreshCcw className={`h-3.5 w-3.5 ${isLoadingComments ? "animate-spin" : ""}`} />
+                      Refresh
+                    </Button>
                   </div>
 
                   {/* Comments List with Scrolling - WhatsApp Style */}
                   <div
-                    className="flex-1 overflow-y-auto space-y-3 p-4 bg-[#efeae2] dark:bg-slate-900 rounded-lg my-3"
+                    className="flex-1 overflow-y-auto overflow-x-hidden min-w-0 w-full space-y-3 p-4 bg-[#efeae2] dark:bg-slate-900 rounded-lg my-3"
                     style={{
                       scrollbarWidth: "thin",
                       scrollbarColor: "#a78bfa #e2e8f0",
@@ -6261,7 +8990,7 @@ const TaskManagement: React.FC = () => {
                           Loading comments...
                         </p>
                       </div>
-                    ) : taskComments.length === 0 ? (
+                    ) : discussionComments.length === 0 ? (
                       <div className="text-center py-16">
                         <div className="h-20 w-20 rounded-full bg-gradient-to-br from-violet-100 to-purple-100 dark:from-violet-900 dark:to-purple-900 flex items-center justify-center mx-auto mb-4">
                           <MessageSquare className="h-10 w-10 text-violet-600 dark:text-violet-400" />
@@ -6275,8 +9004,10 @@ const TaskManagement: React.FC = () => {
                       </div>
                     ) : (
                       <>
-                        {taskComments.map((comment, index) => {
-                          const isOwnComment = comment.user_id === user?.id;
+                        {discussionComments.map((comment, index) => {
+                          const isOwnComment = String(comment.user_id) === String(user?.id);
+                          const isEditingThisComment = editingCommentId === comment.id;
+                          const commentEdited = isCommentEdited(comment);
                           const commentUser = employeesById.get(
                             String(comment.user_id),
                           );
@@ -6299,7 +9030,7 @@ const TaskManagement: React.FC = () => {
 
                           // Check if we need to show date separator (different from previous comment's date)
                           const previousComment =
-                            index > 0 ? taskComments[index - 1] : null;
+                            index > 0 ? discussionComments[index - 1] : null;
                           const previousDateSeparator = previousComment
                             ? getDateSeparator(previousComment.created_at)
                             : null;
@@ -6308,7 +9039,7 @@ const TaskManagement: React.FC = () => {
                             dateSeparator !== previousDateSeparator;
 
                           return (
-                            <div key={comment.id}>
+                            <div key={comment.id} className="w-full min-w-0">
                               {/* Date Separator */}
                               {showDateSeparator && (
                                 <div className="flex items-center gap-3 my-4">
@@ -6322,7 +9053,7 @@ const TaskManagement: React.FC = () => {
 
                               {/* Comment */}
                               <div
-                                className={`flex gap-2 ${isOwnComment ? "flex-row-reverse" : "flex-row"} animate-in slide-in-from-bottom-2`}
+                                className={`flex gap-2 w-full min-w-0 ${isOwnComment ? "flex-row-reverse" : "flex-row"} animate-in slide-in-from-bottom-2`}
                               >
                                 {/* Profile Photo */}
                                 <div className="flex-shrink-0">
@@ -6341,7 +9072,7 @@ const TaskManagement: React.FC = () => {
 
                                 {/* Message Bubble */}
                                 <div
-                                  className={`max-w-[70%] ${isOwnComment ? "items-end" : "items-start"} flex flex-col`}
+                                  className={`max-w-[85%] sm:max-w-[75%] min-w-0 ${isOwnComment ? "items-end" : "items-start"} flex flex-col`}
                                 >
                                   {/* Name & Role (only for others' messages) */}
                                   {!isOwnComment && (
@@ -6357,10 +9088,11 @@ const TaskManagement: React.FC = () => {
 
                                   {/* Message Content */}
                                   <div
-                                    className={`rounded-lg px-3 py-2 shadow-sm ${isOwnComment
+                                    className={`group rounded-lg px-3 py-2 shadow-sm min-w-0 max-w-full break-words [overflow-wrap:anywhere] [word-break:break-word] ${isOwnComment
                                       ? "bg-gradient-to-r from-violet-500 to-purple-600 text-white rounded-tr-none"
                                       : "bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-tl-none"
                                       }`}
+                                    style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
                                   >
                                     {/* Role badge for own messages (inside bubble) */}
                                     {isOwnComment && (
@@ -6375,119 +9107,154 @@ const TaskManagement: React.FC = () => {
                                     )}
 
                                     {/* File Attachment */}
-                                    {comment.file_url && (
-                                      <a
-                                        href={`${API_BASE_URL}${comment.file_url}`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        download={comment.file_name}
-                                        className={`flex items-center gap-2 p-2 rounded-lg mb-2 transition-colors ${isOwnComment
-                                          ? "bg-white/10 hover:bg-white/20"
-                                          : "bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600"
-                                          }`}
-                                      >
-                                        {comment.file_type?.startsWith(
-                                          "image/",
-                                        ) ? (
-                                          <div className="flex flex-col gap-1">
-                                            <img
-                                              src={`${API_BASE_URL}${comment.file_url}`}
-                                              alt={
-                                                comment.file_name || "Attachment"
-                                              }
-                                              className="max-w-[200px] max-h-[200px] rounded-lg object-cover"
-                                            />
-                                            <span
-                                              className={`text-xs ${isOwnComment ? "text-white/80" : "text-slate-600 dark:text-slate-400"}`}
-                                            >
-                                              {comment.file_name}
-                                            </span>
-                                          </div>
-                                        ) : (
-                                          <>
-                                            {comment.file_type?.includes(
-                                              "pdf",
-                                            ) ? (
-                                              <FileText
-                                                className={`h-5 w-5 ${isOwnComment ? "text-white" : "text-red-500"}`}
-                                              />
-                                            ) : comment.file_type?.includes(
-                                              "spreadsheet",
-                                            ) ||
-                                              comment.file_type?.includes(
-                                                "excel",
-                                              ) ||
-                                              comment.file_name?.endsWith(
-                                                ".csv",
-                                              ) ? (
-                                              <FileSpreadsheet
-                                                className={`h-5 w-5 ${isOwnComment ? "text-white" : "text-green-500"}`}
-                                              />
-                                            ) : comment.file_type?.includes(
-                                              "word",
-                                            ) ||
-                                              comment.file_name?.endsWith(
-                                                ".doc",
-                                              ) ||
-                                              comment.file_name?.endsWith(
-                                                ".docx",
-                                              ) ? (
-                                              <FileText
-                                                className={`h-5 w-5 ${isOwnComment ? "text-white" : "text-blue-500"}`}
-                                              />
-                                            ) : (
-                                              <FileIcon
-                                                className={`h-5 w-5 ${isOwnComment ? "text-white" : "text-slate-500"}`}
-                                              />
-                                            )}
-                                            <div className="flex-1 min-w-0">
-                                              <p
-                                                className={`text-sm font-medium truncate ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
-                                              >
-                                                {comment.file_name}
-                                              </p>
-                                              {comment.file_size && (
-                                                <p
-                                                  className={`text-xs ${isOwnComment ? "text-white/70" : "text-slate-500 dark:text-slate-400"}`}
-                                                >
-                                                  {(
-                                                    comment.file_size / 1024
-                                                  ).toFixed(1)}{" "}
-                                                  KB
-                                                </p>
-                                              )}
-                                            </div>
-                                            <Download
-                                              className={`h-4 w-4 ${isOwnComment ? "text-white/70" : "text-slate-400"}`}
-                                            />
-                                          </>
-                                        )}
-                                      </a>
+                                    {(comment.file_url || comment.file_name) && (
+                                      <TaskCommentAttachment
+                                        taskId={Number(selectedTask.id)}
+                                        comment={comment}
+                                        isOwnComment={isOwnComment}
+                                        onPreviewImage={setPreviewTaskImage}
+                                      />
                                     )}
 
-                                    {/* Text Comment */}
-                                    {comment.comment && (
-                                      <p
-                                        className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
-                                      >
-                                        {comment.comment}
-                                      </p>
+                                    {/* Inline Comment Editor or Text Comment */}
+                                    {isEditingThisComment ? (
+                                      <div className="space-y-2 mt-1 min-w-0 max-w-full">
+                                        <Textarea
+                                          value={editingCommentText}
+                                          onChange={(e) =>
+                                            setEditingCommentText(
+                                              e.target.value.replace(
+                                                /[^\p{L}\p{N}\p{P}\p{Z}\p{M}\n]/gu,
+                                                "",
+                                              ),
+                                            )
+                                          }
+                                          onPaste={(e) => {
+                                            if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                                              e.preventDefault();
+                                              handleSelectEditCommentFile(e.clipboardData.files[0]);
+                                            }
+                                          }}
+                                          rows={2}
+                                          placeholder="Edit your comment..."
+                                          disabled={isSavingCommentEdit}
+                                          className="w-full min-w-[200px] text-sm bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-600 focus-visible:ring-violet-400"
+                                        />
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <input
+                                              ref={editCommentFileInputRef}
+                                              type="file"
+                                              className="hidden"
+                                              accept={ALLOWED_TASK_IMAGE_ACCEPT}
+                                              onChange={(e) => {
+                                                const nextFile = e.target.files?.[0] || null;
+                                                handleSelectEditCommentFile(nextFile);
+                                                e.target.value = "";
+                                              }}
+                                            />
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={() => editCommentFileInputRef.current?.click()}
+                                              className={`inline-flex items-center gap-1 text-xs px-2 py-1 rounded border transition-colors ${
+                                                isOwnComment
+                                                  ? "border-white/30 bg-white/10 hover:bg-white/20 text-white"
+                                                  : "border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700"
+                                              }`}
+                                              title="Attach or replace image (JPG, JPEG, PNG, WEBP, max 5 MB)"
+                                            >
+                                              <Paperclip className="h-3 w-3 shrink-0" />
+                                              <span>{editingCommentFile ? "Change Image" : "Replace Image"}</span>
+                                            </button>
+                                            {editingCommentFile && (
+                                              <span
+                                                className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded max-w-[140px] ${
+                                                  isOwnComment ? "bg-white/15 text-white" : "bg-slate-200 dark:bg-slate-700"
+                                                }`}
+                                              >
+                                                <span className="truncate">{editingCommentFile.name}</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => setEditingCommentFile(null)}
+                                                  className="shrink-0 hover:opacity-75"
+                                                  title="Remove selected file"
+                                                >
+                                                  <X className="h-3 w-3" />
+                                                </button>
+                                              </span>
+                                            )}
+                                          </div>
+                                          <div className="flex items-center gap-1.5 shrink-0">
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={handleCancelEditComment}
+                                              className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded transition-colors ${
+                                                isOwnComment
+                                                  ? "bg-white/15 hover:bg-white/25 text-white"
+                                                  : "bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600"
+                                              }`}
+                                            >
+                                              <X className="h-3 w-3" />
+                                              Cancel
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isSavingCommentEdit}
+                                              onClick={() => handleSaveEditComment(comment)}
+                                              className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-white transition-colors disabled:opacity-60"
+                                            >
+                                              {isSavingCommentEdit ? (
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                              ) : (
+                                                <Check className="h-3 w-3" />
+                                              )}
+                                              {isSavingCommentEdit ? "Saving..." : "Save"}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      comment.comment && (
+                                        <p
+                                          className={`text-sm leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] min-w-0 max-w-full ${isOwnComment ? "text-white" : "text-slate-800 dark:text-slate-200"}`}
+                                          style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                        >
+                                          {comment.comment}
+                                        </p>
+                                      )
                                     )}
                                     <div className="flex items-center justify-end gap-2 mt-1">
                                       <span
-                                        className={`text-xs ${isOwnComment ? "text-white/80" : "text-slate-500 dark:text-slate-400"}`}
+                                        className={`text-xs shrink-0 ${isOwnComment ? "text-white/80" : "text-slate-500 dark:text-slate-400"}`}
                                       >
                                         {formattedTime}
+                                        {commentEdited && (
+                                          <span className="ml-1 italic opacity-80">(edited)</span>
+                                        )}
                                       </span>
-                                      {isOwnComment && (
-                                        <button
-                                          onClick={() =>
-                                            handleDeleteComment(comment.id)
-                                          }
-                                          className="opacity-0 group-hover:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all"
-                                        >
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
+                                      {isOwnComment && !isEditingThisComment && (
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => handleStartEditComment(comment)}
+                                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all shrink-0"
+                                            title="Edit comment"
+                                          >
+                                            <Pencil className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleDeleteComment(comment.id)
+                                            }
+                                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-white/20 rounded p-0.5 transition-all shrink-0"
+                                            title="Delete comment"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
                                       )}
                                     </div>
                                   </div>
@@ -6502,22 +9269,39 @@ const TaskManagement: React.FC = () => {
                   </div>
 
                   {/* WhatsApp-style Comment Input */}
-                  <div className="p-2 bg-slate-50 dark:bg-slate-900 flex-shrink-0">
+                  <div
+                    className="p-2 bg-slate-50 dark:bg-slate-900 flex-shrink-0 min-w-0 w-full rounded-b-lg"
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                        addValidatedDiscussionFiles(e.dataTransfer.files);
+                      }
+                    }}
+                  >
                     {/* Attached Files Preview */}
                     {attachedFiles.length > 0 && (
-                      <div className="mb-2 flex flex-wrap gap-2 px-2">
+                      <div className="mb-2 flex flex-wrap gap-2 px-2 max-w-full min-w-0">
                         {attachedFiles.map((file, index) => (
                           <div
-                            key={index}
-                            className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2 py-1 rounded-lg border text-xs shadow-sm"
+                            key={`${file.name}-${file.size}-${index}`}
+                            className="flex items-center gap-1.5 bg-white dark:bg-slate-800 px-2 py-1 rounded-lg border text-xs shadow-sm max-w-full min-w-0"
                           >
-                            <Paperclip className="h-3 w-3 text-violet-600" />
-                            <span className="font-medium truncate max-w-[100px]">
+                            <ImageIcon className="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                            <span className="font-medium truncate max-w-[120px]" title={file.name}>
                               {file.name}
                             </span>
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              {formatFileSize(file.size)}
+                            </span>
                             <button
+                              type="button"
                               onClick={() => removeAttachedFile(index)}
-                              className="hover:bg-red-100 dark:hover:bg-red-900 rounded-full p-0.5"
+                              className="hover:bg-red-100 dark:hover:bg-red-900 rounded-full p-0.5 shrink-0"
                             >
                               <XCircle className="h-3 w-3 text-red-500" />
                             </button>
@@ -6527,13 +9311,13 @@ const TaskManagement: React.FC = () => {
                     )}
 
                     {/* WhatsApp-style Input Row */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 min-w-0 w-full">
                       {/* File Upload Button */}
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="p-2 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full transition-colors"
-                        title="Attach file"
+                        className="p-2 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-full transition-colors shrink-0"
+                        title="Attach images (JPG, JPEG, PNG, WEBP, max 5 MB)"
                       >
                         <Paperclip className="h-5 w-5 text-slate-600 dark:text-slate-400" />
                       </button>
@@ -6543,11 +9327,11 @@ const TaskManagement: React.FC = () => {
                         multiple
                         onChange={handleFileSelect}
                         className="hidden"
-                        accept="image/*,.pdf,.doc,.docx,.txt,.csv,.xlsx,.xls,.ppt,.pptx,.zip,.rar"
+                        accept={ALLOWED_TASK_IMAGE_ACCEPT}
                       />
 
                       {/* Input Field */}
-                      <div className="flex-1 bg-white dark:bg-slate-800 rounded-full px-4 py-2 border border-slate-300 dark:border-slate-700 focus-within:border-violet-500 transition-colors">
+                      <div className="flex-1 min-w-0 bg-white dark:bg-slate-800 rounded-full px-4 py-2 border border-slate-300 dark:border-slate-700 focus-within:border-violet-500 transition-colors">
                         <input
                           type="text"
                           placeholder="Type a message"
@@ -6560,13 +9344,19 @@ const TaskManagement: React.FC = () => {
                               ),
                             )
                           }
+                          onPaste={(e) => {
+                            if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+                              e.preventDefault();
+                              addValidatedDiscussionFiles(e.clipboardData.files);
+                            }
+                          }}
                           onKeyPress={(e) => {
                             if (e.key === "Enter" && !e.shiftKey) {
                               e.preventDefault();
                               handlePostComment();
                             }
                           }}
-                          className="w-full bg-transparent outline-none text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                          className="w-full min-w-0 bg-transparent outline-none text-sm placeholder:text-slate-400 dark:placeholder:text-slate-500"
                         />
                       </div>
 
@@ -6577,7 +9367,7 @@ const TaskManagement: React.FC = () => {
                           (!newComment.trim() && attachedFiles.length === 0) ||
                           isPostingComment
                         }
-                        className="p-2.5 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 rounded-full transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg"
+                        className="p-2.5 shrink-0 bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-700 hover:to-purple-700 rounded-full transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg"
                         title="Send message"
                       >
                         {isPostingComment ? (
@@ -6847,6 +9637,21 @@ const TaskManagement: React.FC = () => {
         </DialogContent>
       </Dialog>
 
+      {isAdminUser && (
+        <ExportTaskReportModal
+          open={isTaskReportExportOpen}
+          onOpenChange={setIsTaskReportExportOpen}
+          isAdmin={isAdminUser}
+          employees={exportEmployeeOptions}
+          projects={exportProjectOptions}
+          isEmployeesLoading={isEmployeesLoading}
+          isProjectsLoading={isProjectsLoading}
+          employeeLoadError={employeeLoadError}
+          projectLoadError={projectLoadError}
+          companyContextKey={taskReportCompanyContextKey}
+        />
+      )}
+
       {/* Pass History Dialog */}
       <Dialog
         open={isPassHistoryDialogOpen}
@@ -6941,9 +9746,11 @@ const TaskManagement: React.FC = () => {
 
                       const displayActorName = actorNameFromBackend || actorInfo.name;
 
-                      const timestamp = formatDateTimeIST(
+                      const timestamp = formatInstantInIST(
                         entry.created_at,
                         "MMM dd, yyyy HH:mm",
+                        "—",
+                        { assumeNaiveIST: true },
                       );
 
                       return (
@@ -7041,9 +9848,95 @@ const TaskManagement: React.FC = () => {
 
 
 
+      <Dialog
+        open={Boolean(confirmDeleteEditAttachment)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteEditAttachment(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Mark Image for Deletion?
+            </DialogTitle>
+            <DialogDescription>
+              &ldquo;{confirmDeleteEditAttachment?.name}&rdquo; will be deleted from this task when you click Save Changes. You can undo this change before saving.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmDeleteEditAttachment(null)}
+            >
+              Keep Image
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (confirmDeleteEditAttachment) {
+                  const targetId = confirmDeleteEditAttachment.id;
+                  setEditPendingDeleteIds((prev) =>
+                    prev.includes(targetId) ? prev : [...prev, targetId],
+                  );
+                }
+                setConfirmDeleteEditAttachment(null);
+              }}
+            >
+              Mark for Deletion
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={confirmRemoveAllEditAttachmentsOpen}
+        onOpenChange={setConfirmRemoveAllEditAttachmentsOpen}
+      >
+        <DialogContent className="w-[95vw] max-w-md overflow-hidden p-0 gap-0">
+          <DialogHeader className="!pr-12">
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Trash2 className="h-5 w-5 text-red-600 shrink-0" />
+              Remove All Existing Attachments?
+            </DialogTitle>
+            <DialogDescription>
+              You have marked all {editOriginalDedicatedIds.length} existing attachment(s) for removal. Saving changes will permanently remove them from this task.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="dialog-footer">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setConfirmRemoveAllEditAttachmentsOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setConfirmRemoveAllEditAttachmentsOpen(false);
+                void handleUpdateTask(true);
+              }}
+            >
+              Confirm Remove All
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <TaskImagePreviewDialog
+        image={previewTaskImage}
+        isDownloading={Boolean(
+          previewTaskImage && downloadingAttachmentId === previewTaskImage.id,
+        )}
+        onDownload={handleDownloadTaskAttachment}
+        onClose={() => setPreviewTaskImage(null)}
+      />
     </div >
   );
 };
 
 export default TaskManagement;
-

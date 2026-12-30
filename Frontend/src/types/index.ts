@@ -10,15 +10,18 @@ export interface User {
   joiningDate: string;
   profilePhoto?: string;
   phone?: string;
+  alternatePhone?: string;
   address?: string;
   department?: string;
+  aboutMe?: string;
   managerId?: string;
   teamLeadId?: string;
-  status: "active" | "inactive" | "ex-employee";
+  status: "active" | "inactive" | "ex-employee" | "new-joinee";
   company?: string;
   branches?: string;
   branch_id?: string | number;
   company_id?: string | number;
+  employeeId?: string;
   createdAt: string;
   updatedAt: string;
   isOnline?: boolean;
@@ -56,6 +59,7 @@ export interface AttendanceRecord {
   remarks?: string;
   taskDeadlineReason?: string;
   taskPendingReason?: string; // Deprecated: kept for backward compatibility
+  offlineReason?: string | null;
 
   // New fields from API
   checkInLocationLabel?: string | null;
@@ -103,6 +107,8 @@ export interface Task {
   startDate: string;
   completedDate?: string;
   projectId?: number | null;
+  isOverdue?: boolean | null;
+  is_overdue?: boolean | null;
   tags: string[];
   attachments?: string[];
   comments?: TaskComment[];
@@ -158,16 +164,48 @@ export interface DashboardStats {
 }
 
 // Chat Types
+export interface ChatCallLogPayload {
+  callId?: number;
+  callType: "audio" | "video" | "unknown";
+  callMode?: "individual" | "group";
+  outcome:
+    | "completed"
+    | "ended"
+    | "missed"
+    | "rejected"
+    | "cancelled"
+    | "failed"
+    | "ongoing"
+    | "unknown";
+  eventKind?: "started" | "ended" | "missed" | "rejected" | "cancelled" | "failed" | "ongoing";
+  participantStatus?: string;
+  direction?: "incoming" | "outgoing";
+  durationSeconds?: number | null;
+  initiatedBy?: string;
+  initiatorName?: string;
+  groupName?: string;
+  startedAt?: string;
+  connectedAt?: string;
+  endedAt?: string;
+  canRejoin?: boolean;
+  summaryText?: string;
+}
+
 export interface ChatMessage {
   id: string;
   chatId: string;
   senderId: string;
   senderName: string;
   senderRole: UserRole;
+  senderEmployeeId?: string;
   senderAvatar?: string;
   content: string;
-  messageType: "text" | "emoji" | "file" | "image";
+  messageType: "text" | "emoji" | "file" | "image" | "call_log";
+  isSystemMessage?: boolean;
+  isEditable?: boolean;
   timestamp: string;
+  displayTimeIst?: string;
+  callLog?: ChatCallLogPayload;
   isRead: boolean;
   replyTo?: string; // ID of message being replied to
   editedAt?: string;
@@ -194,11 +232,13 @@ export interface ChatParticipant {
   userId: string;
   userName: string;
   userRole: UserRole;
+  employeeId?: string;
+  profilePhoto?: string;
   branch: string;
   joinedAt: string;
   isAdmin?: boolean; // For group chats
   lastSeen?: string;
-  isOnline: boolean;
+  isOnline?: boolean;
 }
 
 export interface CreateChatRequest {
@@ -330,4 +370,51 @@ export interface SalaryCreateData {
   ifscCode: string;
   workingDays: number;
   paymentMode: string;
+}
+
+// Meeting & Reminder Types
+export interface MeetingParticipant {
+  id?: number;
+  user_id?: number;
+  user_name?: string;
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+export interface MeetingReminderFields {
+  reminder_minutes?: number | null;
+  reminder_sent_at?: string | null;
+  reminderMinutes?: number | null;
+  reminderSentAt?: string | null;
+}
+
+export interface Meeting extends MeetingReminderFields {
+  id: number;
+  meeting_id?: number;
+  title: string;
+  description: string;
+  start_time: string;
+  end_time: string;
+  meeting_url: string;
+  created_by_name?: string;
+  created_by_id?: number;
+  participants?: MeetingParticipant[];
+  type?: "company" | "team" | "project" | "one-to-one" | string;
+  team_name?: string;
+  project_name?: string;
+  team_id?: number;
+  project_id?: number;
+}
+
+export interface ProjectMeeting extends MeetingReminderFields {
+  meeting_id: number;
+  id?: number;
+  project_id?: number;
+  title: string;
+  description?: string;
+  start_time: string;
+  end_time: string;
+  meeting_url: string;
+  participants?: MeetingParticipant[];
 }

@@ -7,16 +7,28 @@ import { useHolidays } from "@/contexts/HolidayContext";
 import { useNotifications } from "@/contexts/NotificationContext";
 import {
   calculateLeaveDays,
+  calculateInclusiveLeaveDays,
+  adjustLeaveBalanceForEdit,
+  isSupportedUnpaidHalfDaySession,
   getLeaveDeductionTypes,
   isLeaveTypeDisabled,
   getAvailableLeaveTypes,
   validateLeaveRequest,
+  getLeaveTimingNotice,
 } from "@/utils/leaveUtils";
+import {
+  ensureYearInOptions,
+  extractYearFromLeaveDate,
+  formatLeaveDaysDisplay,
+  getAffectedLeaveBalanceYears,
+  getLeaveDaysWithinCalendarYear,
+} from "@/utils/leaveBalance";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import {
   Select,
   SelectContent,
@@ -62,6 +74,19 @@ import {
   parseToIST,
   nowIST,
 } from "@/utils/timezone";
+import {
+  extractCalendarYMD,
+  formatCalendarYMD,
+  formatLocalPickerDateToYMD,
+  getISTMonthRangeYMD,
+  getISTTodayAsLocalPickerDate,
+  getISTYearMonthDay,
+  getTodayISTYMD,
+  parseYMDToLocalPickerDate,
+  shiftISTMonthsYMD,
+} from "@/utils/istCalendar";
+import { getSyncedNowDate } from "@/services/serverTime";
+import LeaveBalanceHistoryTab from "@/components/leaves/LeaveBalanceHistoryTab";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -124,9 +149,11 @@ export default function LeaveManagement() {
   const [searchParams, setSearchParams] = useSearchParams();
   const locationState = useLocation();
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(
-    new Date(),
+    () => getISTTodayAsLocalPickerDate(),
   );
-  const [displayedMonth, setDisplayedMonth] = useState<Date>(new Date());
+  const [displayedMonth, setDisplayedMonth] = useState<Date>(
+    () => getISTTodayAsLocalPickerDate(),
+  );
 
   // Refresh holidays on mount to ensure we have the latest data
   useEffect(() => {
@@ -142,9 +169,9 @@ export default function LeaveManagement() {
         // Convert date strings back to Date objects
         return parsed.map((req) => ({
           ...req,
-          startDate: new Date(req.startDate),
-          endDate: new Date(req.endDate),
-          requestDate: new Date(req.requestDate),
+          startDate: parseYMDToLocalPickerDate(req.startDate) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.endDate) || getISTTodayAsLocalPickerDate(),
+          requestDate: parseYMDToLocalPickerDate(req.requestDate) || getISTTodayAsLocalPickerDate(),
         }));
       } catch (error) {
         console.error("Error parsing leave requests:", error);
@@ -191,24 +218,47 @@ export default function LeaveManagement() {
   >(undefined);
   const [customHistoryEndDate, setCustomHistoryEndDate] = useState<
     Date | undefined
-  >(new Date());
+  >(getISTTodayAsLocalPickerDate());
   const [leaveHistoryCustomStartDate, setLeaveHistoryCustomStartDate] =
     useState<Date | undefined>(undefined);
   const [leaveHistoryCustomEndDate, setLeaveHistoryCustomEndDate] = useState<
     Date | undefined
-  >(new Date());
+  >(getISTTodayAsLocalPickerDate());
   const [historyStatusFilter, setHistoryStatusFilter] = useState<
     "all" | "approved" | "rejected"
   >("all");
+  const [approvalSubTab, setApprovalSubTab] =
+    useState<ApprovalSubTab>("pending");
 
 
   const [formData, setFormData] = useState({
     type: "sick",
-    startDate: new Date(),
-    endDate: new Date(),
+    startDate: getISTTodayAsLocalPickerDate(),
+    endDate: getISTTodayAsLocalPickerDate(),
     reason: "",
     unpaidSubType: "full_day" as "full_day" | "half_day_before_lunch" | "half_day_after_lunch",
   });
+  const [leaveTypeError, setLeaveTypeError] = useState<string>("");
+  const [durationError, setDurationError] = useState<string>("");
+  const [reasonError, setReasonError] = useState<string>("");
+  const [editDurationError, setEditDurationError] = useState<string>("");
+  const [editReasonError, setEditReasonError] = useState<string>("");
+  const [defaultOfficeStartTime, setDefaultOfficeStartTime] = useState<string | null>(null);
+  const [shiftStartByDate, setShiftStartByDate] = useState<Record<string, string>>({});
+  const fetchedShiftDatesRef = React.useRef<Set<string>>(new Set());
+
+  const resolveLoginStartTimeForDate = useCallback(
+    (date?: Date | null): string | null => {
+      if (date && !isNaN(date.getTime())) {
+        const key = format(date, "yyyy-MM-dd");
+        if (shiftStartByDate[key]) {
+          return shiftStartByDate[key];
+        }
+      }
+      return defaultOfficeStartTime;
+    },
+    [shiftStartByDate, defaultOfficeStartTime],
+  );
 
   const canApproveLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
   const canViewTeamLeaves = user?.role === "admin" || user?.role === "hr" || user?.role === "manager" || user?.role === "team_lead";
@@ -233,13 +283,13 @@ export default function LeaveManagement() {
           type: (
             req.leave_type || "annual"
           ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
+          startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
           reason: req.reason,
           status: String(
             req.status || "pending",
           ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
+          requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
           isWFH: false,
         }));
 
@@ -284,13 +334,13 @@ export default function LeaveManagement() {
           type: (
             req.leave_type || "annual"
           ).toLowerCase() as LeaveRequest["type"],
-          startDate: new Date(req.start_date),
-          endDate: new Date(req.end_date),
+          startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+          endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
           reason: req.reason,
           status: String(
             req.status || "approved",
           ).toLowerCase() as LeaveRequest["status"],
-          requestDate: new Date(req.start_date),
+          requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
           isWFH: false,
         }));
 
@@ -320,8 +370,8 @@ export default function LeaveManagement() {
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [editingLeave, setEditingLeave] = useState<LeaveRequest | null>(null);
   const [editFormData, setEditFormData] = useState({
-    startDate: new Date(),
-    endDate: new Date(),
+    startDate: getISTTodayAsLocalPickerDate(),
+    endDate: getISTTodayAsLocalPickerDate(),
     reason: "",
   });
   const [isUpdatingLeave, setIsUpdatingLeave] = useState(false);
@@ -343,18 +393,12 @@ export default function LeaveManagement() {
   const [myLeaveCurrentPage, setMyLeaveCurrentPage] = useState(1);
   const [myLeaveItemsPerPage, setMyLeaveItemsPerPage] = useState(10);
 
-  // Leave export states
+  // Leave export states (IST month bounds without double-shifting)
   const [leaveStartDate, setLeaveStartDate] = useState(
-    formatIST(
-      new Date(nowIST().getFullYear(), nowIST().getMonth(), 1),
-      "yyyy-MM-dd",
-    ),
+    () => getISTMonthRangeYMD().startYMD,
   );
   const [leaveEndDate, setLeaveEndDate] = useState(
-    formatIST(
-      new Date(nowIST().getFullYear(), nowIST().getMonth() + 1, 0),
-      "yyyy-MM-dd",
-    ),
+    () => getISTMonthRangeYMD().endYMD,
   );
   const [leaveDepartment, setLeaveDepartment] = useState("all");
   const [leaveFormat, setLeaveFormat] = useState<"pdf" | "csv">("pdf");
@@ -408,14 +452,11 @@ export default function LeaveManagement() {
       return;
     }
 
-    // Check if any date is in the past
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // Check if any date is in the past (Asia/Kolkata calendar date)
+    const todayYmd = getTodayISTYMD();
 
     const hasPastDates = holidayForm.dates.some((d) => {
-      const selected = new Date(d);
-      selected.setHours(0, 0, 0, 0);
-      return selected < today;
+      return formatLocalPickerDateToYMD(d) < todayYmd;
     });
 
     if (hasPastDates) {
@@ -432,10 +473,11 @@ export default function LeaveManagement() {
       // Use Promise.all to add multiple holidays concurrently
       await Promise.all(
         holidayForm.dates.map(async (d) => {
-          // Use local date handling to avoid timezone shifts
-          const dateStr = format(d, "yyyy-MM-dd");
-          // Create date at noon to avoid boundary issues
-          const normalizedDate = new Date(dateStr + "T12:00:00");
+          const dateStr = formatLocalPickerDateToYMD(d);
+          const normalizedDate = parseYMDToLocalPickerDate(dateStr);
+          if (!normalizedDate) {
+            throw new Error("Invalid holiday date selected.");
+          }
 
           await addHoliday({
             date: normalizedDate,
@@ -469,7 +511,8 @@ export default function LeaveManagement() {
   const handleDayClick = (date: Date | undefined) => {
     if (!date) return;
 
-    const holiday = holidays.find((h) => isSameDay(h.date, date));
+    const targetYmd = formatLocalPickerDateToYMD(date);
+    const holiday = holidays.find((h) => extractCalendarYMD(h.date) === targetYmd);
     if (holiday) {
       // If clicking on a holiday, show the dialog but don't change selected date
       setSelectedHoliday(holiday);
@@ -704,7 +747,30 @@ export default function LeaveManagement() {
     }
   };
 
-  const { leaveBalance, loadLeaveBalance } = useLeaveBalance();
+  const {
+    leaveBalance,
+    currentISTYear,
+    availableYears,
+    getBalanceEntryForYear,
+    loadLeaveBalance,
+    fetchLeaveBalanceForYear,
+    refreshLeaveBalance,
+    invalidateLeaveBalanceYears,
+  } = useLeaveBalance();
+
+  const [selectedBalanceYear, setSelectedBalanceYear] = useState<number>(currentISTYear);
+  const hasPinnedBalanceYearRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!hasPinnedBalanceYearRef.current) {
+      setSelectedBalanceYear(currentISTYear);
+    }
+  }, [currentISTYear]);
+
+  const balanceYearOptions = useMemo(
+    () => ensureYearInOptions(availableYears, selectedBalanceYear),
+    [availableYears, selectedBalanceYear],
+  );
 
   // Leave Allocation Configuration (Admin only)
   const [leaveAllocationConfig, setLeaveAllocationConfig] = useState({
@@ -851,17 +917,39 @@ export default function LeaveManagement() {
   const canExport = ["admin", "hr"].includes(user?.role || "");
   // Admins should not have an option to apply for leave from the admin dashboard
   const canApply = user?.role !== "admin";
+  // Only Admin and HR can access the Leave Balance & History tab
+  const canViewLeaveBalanceHistory = ["admin", "hr"].includes(
+    (user?.role || "").trim().toLowerCase(),
+  );
+
+  useEffect(() => {
+    if (!user || !canApply) return;
+    const controller = new AbortController();
+    void fetchLeaveBalanceForYear(selectedBalanceYear, { signal: controller.signal });
+    return () => controller.abort();
+  }, [user, canApply, selectedBalanceYear, fetchLeaveBalanceForYear]);
+
+  const selectedBalanceEntry = getBalanceEntryForYear(selectedBalanceYear);
+  const isViewingHistoricalBalance = selectedBalanceYear !== currentISTYear;
+  const displayedBalance = selectedBalanceEntry.balance;
 
   // determine default tab based on available tabs for the current user
-  const getDefaultTab = () => {
+  const getDefaultTab = useCallback(() => {
     return canApply
       ? "request"
       : canApproveLeaves || canViewTeamLeaves
         ? "approvals"
         : "calendar";
-  };
+  }, [canApply, canApproveLeaves, canViewTeamLeaves]);
 
   const [activeTab, setActiveTab] = useState(getDefaultTab());
+
+  // Prevent unauthorized roles from staying on restricted tabs
+  useEffect(() => {
+    if (activeTab === "balance-history" && !canViewLeaveBalanceHistory) {
+      setActiveTab(getDefaultTab());
+    }
+  }, [activeTab, canViewLeaveBalanceHistory, getDefaultTab]);
 
   // Handle navigation from HR Dashboard or Manager Dashboard with viewMode/tab state
   useEffect(() => {
@@ -871,8 +959,17 @@ export default function LeaveManagement() {
     } | null;
     if (state?.viewMode === "approvals" || state?.tab === "approvals") {
       setActiveTab("approvals");
+    } else if (
+      state?.viewMode === "balance-history" ||
+      state?.tab === "balance-history"
+    ) {
+      if (canViewLeaveBalanceHistory) {
+        setActiveTab("balance-history");
+      } else {
+        setActiveTab(getDefaultTab());
+      }
     }
-  }, [locationState.state]);
+  }, [locationState.state, canViewLeaveBalanceHistory, getDefaultTab]);
 
   // Save leave requests to localStorage whenever they change
   useEffect(() => {
@@ -903,6 +1000,126 @@ export default function LeaveManagement() {
 
     loadDepartments();
   }, [user?.department]);
+
+  // Fetch employee's assigned shift start times and effective office timing
+  useEffect(() => {
+    if (!user?.id) return;
+    let isCancelled = false;
+
+    const loadEmployeeLoginTimings = async () => {
+      try {
+        let resolvedDefault: string | null = null;
+        try {
+          const effective = await apiService.getEffectiveOfficeTiming(user?.department || undefined);
+          if (effective && typeof effective.start_time === "string" && effective.start_time.trim()) {
+            resolvedDefault = effective.start_time.trim();
+          }
+        } catch {
+          // Fall back to full office-hours list when /effective is unavailable
+        }
+
+        if (!resolvedDefault) {
+          try {
+            const timings = await apiService.getOfficeTimings();
+            if (Array.isArray(timings)) {
+              const userDept = (user?.department || "").trim().toLowerCase();
+              const activeTimings = timings.filter((t: any) => t && t.is_active !== false && t.start_time);
+              const deptMatch = userDept
+                ? activeTimings.find((t: any) => String(t.department || "").trim().toLowerCase() === userDept)
+                : undefined;
+              const globalMatch = activeTimings.find((t: any) => !t.department || String(t.department).trim() === "");
+              const picked = deptMatch || globalMatch;
+              if (picked?.start_time) {
+                resolvedDefault = String(picked.start_time).trim();
+              }
+            }
+          } catch {
+            // Keep null when no office timing endpoint returns a start time
+          }
+        }
+
+        if (!isCancelled && resolvedDefault) {
+          setDefaultOfficeStartTime(resolvedDefault);
+        }
+      } catch {
+        // Ignore non-fatal timing fetch errors
+      }
+
+      try {
+        const start = getISTTodayAsLocalPickerDate();
+        const end = getISTTodayAsLocalPickerDate();
+        end.setDate(end.getDate() + 30);
+        const startStr = format(start, "yyyy-MM-dd");
+        const endStr = format(end, "yyyy-MM-dd");
+        const schedule = await apiService.getMyShiftSchedule(startStr, endStr);
+        if (!isCancelled && schedule) {
+          const entries = [
+            ...(Array.isArray(schedule.assignments) ? schedule.assignments : []),
+            ...(Array.isArray(schedule.upcoming_shifts) ? schedule.upcoming_shifts : []),
+            ...(Array.isArray(schedule.past_shifts) ? schedule.past_shifts : []),
+          ];
+          const mapped: Record<string, string> = {};
+          entries.forEach((item: any) => {
+            const dateKey = typeof item?.assignment_date === "string" ? item.assignment_date.slice(0, 10) : "";
+            const startTime = typeof item?.shift?.start_time === "string" ? item.shift.start_time.trim() : "";
+            if (dateKey && startTime) {
+              mapped[dateKey] = startTime;
+            }
+          });
+          for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+            fetchedShiftDatesRef.current.add(format(d, "yyyy-MM-dd"));
+          }
+          if (Object.keys(mapped).length > 0) {
+            setShiftStartByDate((prev) => ({ ...prev, ...mapped }));
+          }
+        }
+      } catch {
+        // Ignore when user has no shift assignments
+      }
+    };
+
+    void loadEmployeeLoginTimings();
+    return () => {
+      isCancelled = true;
+    };
+  }, [user?.id, user?.department]);
+
+  // Fetch shift start time if selected start date falls outside initial 30-day schedule window
+  useEffect(() => {
+    const targetDate = isEditDialogOpen ? editFormData.startDate : formData.startDate;
+    if (!user?.id || !targetDate || isNaN(targetDate.getTime())) return;
+    const dateKey = format(targetDate, "yyyy-MM-dd");
+    if (fetchedShiftDatesRef.current.has(dateKey)) return;
+    fetchedShiftDatesRef.current.add(dateKey);
+
+    let isCancelled = false;
+    apiService
+      .getMyShiftSchedule(dateKey, dateKey)
+      .then((schedule) => {
+        if (isCancelled || !schedule) return;
+        const entries = [
+          ...(Array.isArray(schedule.assignments) ? schedule.assignments : []),
+          ...(Array.isArray(schedule.upcoming_shifts) ? schedule.upcoming_shifts : []),
+          ...(Array.isArray(schedule.past_shifts) ? schedule.past_shifts : []),
+        ];
+        const matched = entries.find(
+          (item: any) => typeof item?.assignment_date === "string" && item.assignment_date.slice(0, 10) === dateKey && item?.shift?.start_time,
+        );
+        if (matched?.shift?.start_time) {
+          setShiftStartByDate((prev) => ({
+            ...prev,
+            [dateKey]: String(matched.shift.start_time).trim(),
+          }));
+        }
+      })
+      .catch(() => {
+        // Keep fallback effective office timing
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [user?.id, formData.startDate, editFormData.startDate, isEditDialogOpen]);
 
   const loadLeaveRequests = useCallback(
     async (
@@ -936,12 +1153,12 @@ export default function LeaveManagement() {
             employeeName: user?.name || String(req.user_id),
             department: user?.department || "",
             type: leaveType,
-            startDate: new Date(req.start_date),
-            endDate: new Date(req.end_date),
+            startDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+            endDate: parseYMDToLocalPickerDate(req.end_date) || getISTTodayAsLocalPickerDate(),
             reason: req.reason,
             status,
-            requestDate: new Date(req.start_date),
-            duration_days: 1,
+            requestDate: parseYMDToLocalPickerDate(req.start_date) || getISTTodayAsLocalPickerDate(),
+            duration_days: Number(req.duration_days) || 1,
             leave_session: req.leave_session,
           };
         });
@@ -1015,7 +1232,7 @@ export default function LeaveManagement() {
       });
 
       // Reload leave balance to reflect new configuration
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
     } catch (error) {
       console.error("Error saving leave allocation config:", error);
       toast({
@@ -1075,7 +1292,26 @@ export default function LeaveManagement() {
     const leaveId = searchParams.get("leaveId");
 
     if (tabParam) {
-      setActiveTab(tabParam);
+      if (tabParam === "balance-history" && !canViewLeaveBalanceHistory) {
+        toast({
+          title: "Access Restricted",
+          description: "Leave Balance & History is accessible only to Admin and HR.",
+          variant: "destructive",
+        });
+        setActiveTab(getDefaultTab());
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete("tab");
+        setSearchParams(nextParams, { replace: true });
+      } else if (
+        tabParam === "approvals" &&
+        !(canApproveLeaves || canViewTeamLeaves)
+      ) {
+        setActiveTab(getDefaultTab());
+      } else if (tabParam === "request" && !canApply) {
+        setActiveTab(getDefaultTab());
+      } else {
+        setActiveTab(tabParam);
+      }
     }
 
     // If leaveId is provided, highlight the specific request
@@ -1091,7 +1327,15 @@ export default function LeaveManagement() {
         }
       }, 300);
     }
-  }, [searchParams]);
+  }, [
+    searchParams,
+    setSearchParams,
+    canViewLeaveBalanceHistory,
+    canApproveLeaves,
+    canViewTeamLeaves,
+    canApply,
+    getDefaultTab,
+  ]);
   // Tabs and permission logic consolidated below near line 1560
 
   const handleSubmitRequest = async () => {
@@ -1104,15 +1348,96 @@ export default function LeaveManagement() {
       return;
     }
 
+    const trimmedReason = formData.reason.trim();
+    const nextLeaveTypeError = !formData.type?.trim() ? "Leave Type is required" : "";
+
+    let nextDurationError = "";
+    if (!formData.startDate || !formData.endDate || isNaN(formData.startDate.getTime()) || isNaN(formData.endDate.getTime())) {
+      nextDurationError = "Duration is required";
+    } else {
+      const normalizedStart = new Date(formData.startDate);
+      normalizedStart.setHours(0, 0, 0, 0);
+      const normalizedEnd = new Date(formData.endDate);
+      normalizedEnd.setHours(0, 0, 0, 0);
+      if (normalizedEnd < normalizedStart) {
+        nextDurationError = "End date cannot be earlier than start date";
+      }
+    }
+
+    let nextReasonError = "";
+    if (!trimmedReason) {
+      nextReasonError = "Reason is required";
+    } else if (!["sick", "unpaid"].includes(formData.type) && trimmedReason.length < 10) {
+      nextReasonError = "Leave reason must be at least 10 characters long";
+    }
+
+    setLeaveTypeError(nextLeaveTypeError);
+    setDurationError(nextDurationError);
+    setReasonError(nextReasonError);
+
+    if (nextLeaveTypeError || nextDurationError || nextReasonError) {
+      const firstTargetId = nextLeaveTypeError
+        ? "leave-type-trigger"
+        : nextDurationError
+          ? "leave-duration-group"
+          : "leave-reason";
+      const firstMessage = nextLeaveTypeError || nextDurationError || nextReasonError;
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(firstTargetId);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (el && typeof el.focus === "function") {
+          try {
+            el.focus({ preventScroll: true });
+          } catch {
+            el.focus();
+          }
+        }
+      });
+      toast({
+        title: "Validation Error",
+        description: firstMessage,
+        variant: "destructive",
+      });
+      return;
+    }
+
+    // Map unpaidSubType to session before validateLeaveRequest so multi-day half-day is rejected before API submission
+    const pendingLeaveSession =
+      formData.type === "unpaid"
+        ? formData.unpaidSubType === "half_day_before_lunch"
+          ? "before_lunch"
+          : formData.unpaidSubType === "half_day_after_lunch"
+            ? "after_lunch"
+            : null
+        : null;
+
+    // Apply/validate strictly against operational balance (never historical view selection)
+    const applyTargetYear = extractYearFromLeaveDate(formData.startDate) ?? currentISTYear;
+    const targetYearEntry =
+      applyTargetYear > currentISTYear
+        ? getBalanceEntryForYear(applyTargetYear)
+        : null;
+    const operationalApplyBalance =
+      targetYearEntry && targetYearEntry.lastFetchedAt && targetYearEntry.hasData
+        ? targetYearEntry.balance
+        : leaveBalance;
+
     const validation = validateLeaveRequest(
       formData.type,
       formData.startDate,
       formData.endDate,
-      leaveBalance,
+      operationalApplyBalance,
       formData.reason,
+      {
+        officeStartTime: resolveLoginStartTimeForDate(formData.startDate),
+        leaveSession: pendingLeaveSession,
+      },
     );
 
     if (!validation.valid) {
+      if (validation.error && validation.error.toLowerCase().includes("half-day")) {
+        setDurationError(validation.error);
+      }
       toast({
         title: "Request Invalid",
         description: validation.error,
@@ -1137,16 +1462,12 @@ export default function LeaveManagement() {
           ? `[${unpaidSubTypeLabel}] ${formData.reason}`
           : formData.reason;
 
-      // Map unpaidSubType to session and duration as per API spec
-      let leaveSession: string | null = null;
+      // Map unpaidSubType to session and per-day duration unit (1 full-day, 0.5 unpaid half-day)
+      const leaveSession: string | null = pendingLeaveSession;
       let durationDays = calculateLeaveDays(formData.startDate, formData.endDate);
 
       if (formData.type === "unpaid") {
-        if (formData.unpaidSubType === "half_day_before_lunch") {
-          leaveSession = "before_lunch";
-          durationDays = 0.5;
-        } else if (formData.unpaidSubType === "half_day_after_lunch") {
-          leaveSession = "after_lunch";
+        if (leaveSession === "before_lunch" || leaveSession === "after_lunch") {
           durationDays = 0.5;
         } else {
           durationDays = 1;
@@ -1158,11 +1479,11 @@ export default function LeaveManagement() {
       // Only include the fields the API actually expects in the request body.
       const leaveRequestData = {
         user_id: String(user.id),
-        start_date: format(formData.startDate, "yyyy-MM-dd"),
-        end_date: format(formData.endDate, "yyyy-MM-dd"),
+        start_date: formatLocalPickerDateToYMD(formData.startDate),
+        end_date: formatLocalPickerDateToYMD(formData.endDate),
         reason: reasonWithSubType,
         leave_type: formData.type,
-        duration_days: 1,
+        duration_days: durationDays,
         leave_session: leaveSession,
       };
 
@@ -1180,13 +1501,25 @@ export default function LeaveManagement() {
         endDate: formData.endDate,
         reason: formData.reason,
         status: "pending",
-        requestDate: new Date(),
+        requestDate: getSyncedNowDate(),
       };
 
-      // Refresh leave history from API to get the latest data
+      // Refresh leave history and affected calendar year balances from API
+      const affectedYears = getAffectedLeaveBalanceYears(
+        formData.startDate,
+        formData.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       try {
         await loadLeaveRequests(leaveHistoryPeriod);
-        await loadLeaveBalance();
+        await refreshLeaveBalance(currentISTYear);
+        if (
+          selectedBalanceYear !== currentISTYear &&
+          affectedYears.includes(selectedBalanceYear)
+        ) {
+          await refreshLeaveBalance(selectedBalanceYear);
+        }
       } catch (refreshError) {
         console.error("Error refreshing leave requests:", refreshError);
         // Fallback: add to local state if refresh fails
@@ -1199,7 +1532,7 @@ export default function LeaveManagement() {
           formData.type.charAt(0).toUpperCase() + formData.type.slice(1);
         addNotification({
           title: "Leave Request Submitted",
-          message: `Your ${leaveType} leave request from ${formatDateIST(formData.startDate)} to ${formatDateIST(formData.endDate)} has been submitted for approval`,
+          message: `Your ${leaveType} leave request from ${formatLocalPickerDateToYMD(formData.startDate)} to ${formatLocalPickerDateToYMD(formData.endDate)} has been submitted for approval`,
           type: "leave",
           metadata: {
             leaveId: String(response.leave_id),
@@ -1217,16 +1550,22 @@ export default function LeaveManagement() {
       // Reset form
       setFormData({
         type: "sick",
-        startDate: new Date(),
-        endDate: new Date(),
+        startDate: getISTTodayAsLocalPickerDate(),
+        endDate: getISTTodayAsLocalPickerDate(),
         reason: "",
         unpaidSubType: "full_day",
       });
+      setLeaveTypeError("");
+      setDurationError("");
+      setReasonError("");
     } catch (error) {
       console.error("Error submitting leave request:", error);
       toast({
         title: "Error",
-        description: "Failed to submit leave request. Please try again.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to submit leave request. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -1277,13 +1616,23 @@ export default function LeaveManagement() {
       // This ensures both approved and rejected requests appear in Recent Decisions
       setApprovalHistory((prev) => [updatedRequest, ...prev]);
 
-      // Refresh records to ensure consistency
+      // Refresh records and affected balance years to ensure consistency
+      const affectedYears = getAffectedLeaveBalanceYears(
+        request.startDate,
+        request.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       try {
         await Promise.all([
           loadLeaveRequests(leaveHistoryPeriod),
           fetchApprovals(),
           fetchApprovalHistory(),
-          loadLeaveBalance(),
+          refreshLeaveBalance(currentISTYear),
+          ...(selectedBalanceYear !== currentISTYear &&
+          affectedYears.includes(selectedBalanceYear)
+            ? [refreshLeaveBalance(selectedBalanceYear)]
+            : []),
         ]);
       } catch (refreshError) {
         console.error("Error refreshing leave requests:", refreshError);
@@ -1302,7 +1651,7 @@ export default function LeaveManagement() {
           request.type.charAt(0).toUpperCase() + request.type.slice(1);
         addNotification({
           title: `Leave ${status === "approved" ? "Approved" : "Rejected"}`,
-          message: `Your ${leaveType} leave request from ${formatDateIST(request.startDate)} to ${formatDateIST(request.endDate)} has been ${statusText} by ${user.name}`,
+          message: `Your ${leaveType} leave request from ${formatLocalPickerDateToYMD(request.startDate)} to ${formatLocalPickerDateToYMD(request.endDate)} has been ${statusText} by ${user.name}`,
           type: "leave",
           metadata: {
             leaveId: request.id,
@@ -1380,34 +1729,43 @@ export default function LeaveManagement() {
       endDate: leave.endDate,
       reason: leave.reason,
     });
+    setEditDurationError("");
+    setEditReasonError("");
     setIsEditDialogOpen(true);
   };
 
   const handleEditSubmit = async () => {
     if (!editingLeave) return;
-    // Adjust balance to account for the days currently locked by this pending request
-    // This allows users to reschedule leave even if they have 0 remaining balance (because this request is consuming it)
-    const adjustedBalance = { ...leaveBalance };
+    // Restore original days ONLY if editing an approved paid leave that was deducted
+    const adjustedBalance = adjustLeaveBalanceForEdit(leaveBalance, editingLeave);
 
-    // Deep clone the specific balance objects we might modify to avoid mutating state
-    if (editingLeave.type !== "unpaid") {
-      const originalDays = calculateLeaveDays(
-        editingLeave.startDate,
-        editingLeave.endDate,
-      );
+    const trimmedEditReason = editFormData.reason.trim();
+    let nextEditDurationError = "";
+    if (!editFormData.startDate || !editFormData.endDate) {
+      nextEditDurationError = "Start and end dates are required";
+    } else if (
+      formatLocalPickerDateToYMD(editFormData.endDate) <
+      formatLocalPickerDateToYMD(editFormData.startDate)
+    ) {
+      nextEditDurationError = "End date cannot be earlier than start date";
+    }
 
-      // Clone annual as it's always affected/checked
-      adjustedBalance.annual = { ...leaveBalance.annual };
-      adjustedBalance.annual.remaining += originalDays;
+    let nextEditReasonError = "";
+    if (!trimmedEditReason) {
+      nextEditReasonError = "Reason is required";
+    } else if (!["sick", "unpaid"].includes(editingLeave.type) && trimmedEditReason.length < 10) {
+      nextEditReasonError = "Leave reason must be at least 10 characters long";
+    }
 
-      // Clone and update specific type if it exists
-      if (editingLeave.type === "sick") {
-        adjustedBalance.sick = { ...leaveBalance.sick };
-        adjustedBalance.sick.remaining += originalDays;
-      } else if (editingLeave.type === "casual") {
-        adjustedBalance.casual = { ...leaveBalance.casual };
-        adjustedBalance.casual.remaining += originalDays;
-      }
+    setEditDurationError(nextEditDurationError);
+    setEditReasonError(nextEditReasonError);
+    if (nextEditDurationError || nextEditReasonError) {
+      toast({
+        title: "Validation Error",
+        description: nextEditDurationError || nextEditReasonError,
+        variant: "destructive",
+      });
+      return;
     }
 
     const validation = validateLeaveRequest(
@@ -1416,9 +1774,16 @@ export default function LeaveManagement() {
       editFormData.endDate,
       adjustedBalance,
       editFormData.reason,
+      {
+        officeStartTime: resolveLoginStartTimeForDate(editFormData.startDate),
+        leaveSession: editingLeave.leave_session,
+      },
     );
 
     if (!validation.valid) {
+      if (validation.error && validation.error.toLowerCase().includes("half-day")) {
+        setEditDurationError(validation.error);
+      }
       toast({
         title: "Update Invalid",
         description: validation.error,
@@ -1429,21 +1794,50 @@ export default function LeaveManagement() {
 
     setIsUpdatingLeave(true);
     try {
+      const editSpanDays = calculateInclusiveLeaveDays(
+        editFormData.startDate,
+        editFormData.endDate,
+      );
       let durationDays = calculateLeaveDays(editFormData.startDate, editFormData.endDate);
-      if (editingLeave.type === "unpaid" && editingLeave.leave_session) {
+      if (
+        editingLeave.type === "unpaid" &&
+        isSupportedUnpaidHalfDaySession(editingLeave.leave_session) &&
+        editSpanDays === 1
+      ) {
         durationDays = 0.5;
       }
 
       await apiService.updateLeaveRequest(editingLeave.id, {
-        start_date: format(editFormData.startDate, "yyyy-MM-dd"),
-        end_date: format(editFormData.endDate, "yyyy-MM-dd"),
+        start_date: formatLocalPickerDateToYMD(editFormData.startDate),
+        end_date: formatLocalPickerDateToYMD(editFormData.endDate),
         reason: editFormData.reason,
         leave_type: editingLeave.type,
-        duration_days: 1,
+        duration_days: durationDays,
         leave_session: editingLeave.leave_session,
       });
+      const affectedYears = Array.from(
+        new Set([
+          ...getAffectedLeaveBalanceYears(
+            editingLeave.startDate,
+            editingLeave.endDate,
+            currentISTYear,
+          ),
+          ...getAffectedLeaveBalanceYears(
+            editFormData.startDate,
+            editFormData.endDate,
+            currentISTYear,
+          ),
+        ]),
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       await loadLeaveRequests(leaveHistoryPeriod);
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
+      if (
+        selectedBalanceYear !== currentISTYear &&
+        affectedYears.includes(selectedBalanceYear)
+      ) {
+        await refreshLeaveBalance(selectedBalanceYear);
+      }
       toast({
         title: "Leave Updated",
         description: "Your leave request has been updated successfully.",
@@ -1454,7 +1848,10 @@ export default function LeaveManagement() {
       console.error("Error updating leave request:", error);
       toast({
         title: "Error",
-        description: "Failed to update leave request. Please try again.",
+        description:
+          error instanceof Error && error.message
+            ? error.message
+            : "Failed to update leave request. Please try again.",
         variant: "destructive",
       });
     } finally {
@@ -1499,9 +1896,21 @@ export default function LeaveManagement() {
     try {
       await apiService.deleteLeaveRequest(leaveToDelete.id);
 
-      // Refresh the leave requests and balance
+      // Refresh the leave requests and affected year balance
+      const affectedYears = getAffectedLeaveBalanceYears(
+        leaveToDelete.startDate,
+        leaveToDelete.endDate,
+        currentISTYear,
+      );
+      invalidateLeaveBalanceYears(affectedYears);
       await loadLeaveRequests(leaveHistoryPeriod);
-      await loadLeaveBalance();
+      await refreshLeaveBalance(currentISTYear);
+      if (
+        selectedBalanceYear !== currentISTYear &&
+        affectedYears.includes(selectedBalanceYear)
+      ) {
+        await refreshLeaveBalance(selectedBalanceYear);
+      }
 
       // Show success message
       toast({
@@ -1556,7 +1965,10 @@ export default function LeaveManagement() {
       .filter(Boolean);
 
     // 1. Apply Visibility Rules (Admin: all, HR: manager/tl/emp, Manager: tl/emp in dept)
+    // Recent Decisions excludes pending requests
     const visibleHistory = approvalHistory.filter((req) => {
+      const reqStatus = String(req.status || "").toLowerCase();
+      if (reqStatus !== "approved" && reqStatus !== "rejected") return false;
       if (userRole === "admin") return true;
       const role = normalize(req.role || "");
 
@@ -1591,90 +2003,54 @@ export default function LeaveManagement() {
       return false;
     });
 
-    const now = new Date();
-    let startDate: Date;
-    let endDate: Date = new Date(now.getFullYear() + 2, 11, 31, 23, 59, 59);
+    const { year: istYear, month: istMonth } = getISTYearMonthDay();
+    const { endYMD: currentMonthEndYMD } = getISTMonthRangeYMD();
+    let startYMD: string | null = null;
+    let endYMD = `${String(istYear + 2).padStart(4, "0")}-12-31`;
 
     const period = String(historyFilter || "").toLowerCase();
 
     switch (period) {
       case "all":
-        startDate = new Date(0);
+        startYMD = null;
         break;
       case "current_month":
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = getISTMonthRangeYMD().startYMD;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_3_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(3).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_6_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(6).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_1_year":
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${String(istYear - 1).padStart(4, "0")}-${String(istMonth).padStart(2, "0")}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "custom":
         if (customHistoryStartDate && customHistoryEndDate) {
-          startDate = new Date(
-            customHistoryStartDate.getFullYear(),
-            customHistoryStartDate.getMonth(),
-            customHistoryStartDate.getDate(),
-            0,
-            0,
-            0,
-          );
-          endDate = new Date(
-            customHistoryEndDate.getFullYear(),
-            customHistoryEndDate.getMonth(),
-            customHistoryEndDate.getDate(),
-            23,
-            59,
-            59,
-          );
+          startYMD = formatLocalPickerDateToYMD(customHistoryStartDate);
+          endYMD = formatLocalPickerDateToYMD(customHistoryEndDate);
         } else {
-          startDate = new Date(0);
+          startYMD = null;
         }
         break;
       default:
-        startDate = new Date(0);
+        startYMD = null;
         break;
     }
 
     let filtered = visibleHistory.filter((request) => {
-      const requestDate = new Date(request.startDate);
-      return requestDate >= startDate && requestDate <= endDate;
+      if (!startYMD) return true;
+      const requestYMD =
+        request.startDate instanceof Date
+          ? formatLocalPickerDateToYMD(request.startDate)
+          : extractCalendarYMD(request.startDate);
+      if (!requestYMD) return false;
+      return requestYMD >= startYMD && requestYMD <= endYMD;
     });
 
     // 2. Apply Status Filter
@@ -1717,6 +2093,9 @@ export default function LeaveManagement() {
 
     return approvalRequests
       .filter((req) => {
+        if (String(req.status || "pending").toLowerCase() !== "pending") {
+          return false;
+        }
         if (userRole === "admin") return true;
         const role = normalize(req.role || "");
 
@@ -1777,7 +2156,7 @@ export default function LeaveManagement() {
   // Reset pagination when filters change
   useEffect(() => {
     setApprovalCurrentPage(1);
-  }, [approvalRequests.length]);
+  }, [getFilteredApprovalRequests.length]);
 
   useEffect(() => {
     setHistoryCurrentPage(1);
@@ -1801,57 +2180,30 @@ export default function LeaveManagement() {
     const userLeaves = leaveRequests.filter(
       (req) => String(req.employeeId) === String(user?.id),
     );
-    const now = new Date();
-    let startDate: Date;
-    let endDate: Date = new Date(now.getFullYear() + 2, 11, 31, 23, 59, 59); // default: 2 years in future
+    const { year: istYear, month: istMonth } = getISTYearMonthDay();
+    const { startYMD: currentMonthStartYMD, endYMD: currentMonthEndYMD } = getISTMonthRangeYMD();
+    let startYMD: string | null = null;
+    let endYMD = `${String(istYear + 2).padStart(4, "0")}-12-31`; // default: 2 years in future
 
     switch (leaveHistoryPeriod) {
       case "all":
-        startDate = new Date(0);
+        startYMD = null;
         break;
       case "current_month":
-        startDate = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = currentMonthStartYMD;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_3_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 3, 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(3).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_6_months":
-        startDate = new Date(now.getFullYear(), now.getMonth() - 6, 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${shiftISTMonthsYMD(6).slice(0, 7)}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "last_1_year":
-        startDate = new Date(now.getFullYear() - 1, now.getMonth(), 1, 0, 0, 0);
-        endDate = new Date(
-          now.getFullYear(),
-          now.getMonth() + 1,
-          0,
-          23,
-          59,
-          59,
-        );
+        startYMD = `${String(istYear - 1).padStart(4, "0")}-${String(istMonth).padStart(2, "0")}-01`;
+        endYMD = currentMonthEndYMD;
         break;
       case "custom":
         if (!leaveHistoryCustomStartDate || !leaveHistoryCustomEndDate) {
@@ -1861,22 +2213,8 @@ export default function LeaveManagement() {
             return timeB - timeA;
           });
         }
-        startDate = new Date(
-          leaveHistoryCustomStartDate.getFullYear(),
-          leaveHistoryCustomStartDate.getMonth(),
-          leaveHistoryCustomStartDate.getDate(),
-          0,
-          0,
-          0,
-        );
-        endDate = new Date(
-          leaveHistoryCustomEndDate.getFullYear(),
-          leaveHistoryCustomEndDate.getMonth(),
-          leaveHistoryCustomEndDate.getDate(),
-          23,
-          59,
-          59,
-        );
+        startYMD = formatLocalPickerDateToYMD(leaveHistoryCustomStartDate);
+        endYMD = formatLocalPickerDateToYMD(leaveHistoryCustomEndDate);
         break;
       default:
         return userLeaves.sort((a, b) => {
@@ -1887,8 +2225,13 @@ export default function LeaveManagement() {
     }
 
     const filtered = userLeaves.filter((request) => {
-      const requestDate = new Date(request.startDate);
-      return requestDate >= startDate && requestDate <= endDate;
+      if (!startYMD) return true;
+      const requestYMD =
+        request.startDate instanceof Date
+          ? formatLocalPickerDateToYMD(request.startDate)
+          : extractCalendarYMD(request.startDate);
+      if (!requestYMD) return false;
+      return requestYMD >= startYMD && requestYMD <= endYMD;
     });
 
     return filtered.sort((a, b) => {
@@ -1904,29 +2247,36 @@ export default function LeaveManagement() {
     leaveHistoryCustomEndDate,
   ]);
 
-  // Calculate true totals across all leave types since annual might only represent the annual bucket
-  const totalAllocated = leaveBalance.annual.allocated || 0;
-  const totalUsed = leaveBalance.annual.used || 0;
-  const totalRemaining = Math.max(0, totalAllocated - totalUsed);
+  // Calculate totals strictly from the currently displayed balance year (never cross-contaminating years)
+  const totalAllocated = displayedBalance.annual.allocated || 0;
+  const totalRemaining = displayedBalance.annual.remaining ?? 0;
 
-  // Calculate total unpaid days applied (including pending) from history to ensure visibility
+  // Scope unpaid applied count to overlapping days within the selected display calendar year
   const totalUnpaidApplied = useMemo(() => {
     return leaveRequests
-      .filter((req) =>
-        (req.type === "unpaid" || String(req.type).toLowerCase().includes("loss of pay")) &&
-        (req.status === "approved" || req.status === "pending") &&
-        String(req.employeeId) === String(user?.id)
+      .filter(
+        (req) =>
+          (req.type === "unpaid" || String(req.type).toLowerCase().includes("loss of pay")) &&
+          (req.status === "approved" || req.status === "pending") &&
+          String(req.employeeId) === String(user?.id),
       )
       .reduce((acc, req) => {
-        return acc + calculateLeaveDays(new Date(req.startDate), new Date(req.endDate));
+        const spanDays = calculateInclusiveLeaveDays(req.startDate, req.endDate);
+        const session = (req.leave_session || "").toLowerCase();
+        const isHalfDay =
+          spanDays === 1 &&
+          (session === "before_lunch" || session === "after_lunch" || req.duration_days === 0.5);
+        const rawDays = isHalfDay ? 0.5 : spanDays;
+        return acc + getLeaveDaysWithinCalendarYear(req.startDate, req.endDate, rawDays, selectedBalanceYear);
       }, 0);
-  }, [leaveRequests, user?.id]);
+  }, [leaveRequests, user?.id, selectedBalanceYear]);
 
   // Calculate total columns for tabs based on user permissions
   const colsClass = useMemo(() => {
     let count = 1; // Start with 'Leave Calendar' which is always visible
     if (canApply) count++;
     if (canApproveLeaves || canViewTeamLeaves) count++;
+    if (canViewLeaveBalanceHistory) count++;
 
     switch (count) {
       case 1:
@@ -1934,11 +2284,20 @@ export default function LeaveManagement() {
       case 2:
         return "grid-cols-2";
       case 3:
-        return "grid-cols-3";
+        return "grid-cols-1 sm:grid-cols-3";
+      case 4:
+        return "grid-cols-2 md:grid-cols-4";
       default:
-        return "grid-cols-3";
+        return "grid-cols-1 sm:grid-cols-3";
     }
-  }, [canApply, canApproveLeaves, canViewTeamLeaves]);
+  }, [canApply, canApproveLeaves, canViewTeamLeaves, canViewLeaveBalanceHistory]);
+
+  const handleTabChange = (nextTab: string) => {
+    if (nextTab === "balance-history" && !canViewLeaveBalanceHistory) {
+      return;
+    }
+    setActiveTab(nextTab);
+  };
 
   return (
     <div className="w-full space-y-6">
@@ -1973,14 +2332,14 @@ export default function LeaveManagement() {
         )}
       </div>
 
-      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
         <TabsList
-          className={`grid w-full ${colsClass} h-14 bg-white dark:bg-gray-900 border-2 border-[#000000] rounded-2xl p-1 gap-1 shadow-lg`}
+          className={`grid w-full ${colsClass} min-h-14 h-auto bg-white dark:bg-gray-900 border-2 border-[#000000] rounded-2xl p-1 gap-1 shadow-lg`}
         >
           {canApply && (
             <TabsTrigger
               value="request"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
               style={{}}
             >
               Apply Leave
@@ -1989,7 +2348,7 @@ export default function LeaveManagement() {
           {(canApproveLeaves || canViewTeamLeaves) && (
             <TabsTrigger
               value="approvals"
-              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-green-600 data-[state=active]:to-emerald-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
               style={{}}
             >
               {canApproveLeaves ? "Approvals" : "Team Leaves"}
@@ -1997,42 +2356,140 @@ export default function LeaveManagement() {
           )}
           <TabsTrigger
             value="calendar"
-            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-md"
+            className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-purple-600 data-[state=active]:to-pink-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
             style={{}}
           >
             Leave Calendar
           </TabsTrigger>
+          {canViewLeaveBalanceHistory && (
+            <TabsTrigger
+              value="balance-history"
+              className="data-[state=active]:bg-gradient-to-r data-[state=active]:from-indigo-600 data-[state=active]:to-violet-600 data-[state=active]:text-white data-[state=active]:shadow-lg data-[state=active]:font-semibold text-black dark:text-white data-[state=inactive]:font-bold text-[14px] transition-all duration-300 rounded-xl py-2.5"
+              style={{}}
+            >
+              Leave Balance &amp; History
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {canApply && (
           <TabsContent value="request" className="space-y-4">
+            {/* Balance Calendar Year Bar */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-sm">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span className="text-sm font-black text-black dark:text-white">
+                  Leave Balance — {selectedBalanceYear}
+                </span>
+                <span
+                  className={cn(
+                    "px-2.5 py-0.5 rounded-full text-xs font-bold border",
+                    isViewingHistoricalBalance
+                      ? "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200"
+                      : "bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200",
+                  )}
+                >
+                  {isViewingHistoricalBalance ? "Historical Year (View Only)" : "Current IST Year"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Label htmlFor="leave-balance-year-select" className="text-xs font-bold text-black dark:text-white whitespace-nowrap">
+                  Calendar Year:
+                </Label>
+                <Select
+                  value={String(selectedBalanceYear)}
+                  onValueChange={(value) => {
+                    const nextYear = Number(value);
+                    if (Number.isInteger(nextYear)) {
+                      hasPinnedBalanceYearRef.current = nextYear !== currentISTYear;
+                      setSelectedBalanceYear(nextYear);
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    id="leave-balance-year-select"
+                    className="h-9 w-[115px] bg-white dark:bg-slate-800 border-2 border-[#000000] text-xs font-bold text-black dark:text-white rounded-xl"
+                  >
+                    <SelectValue placeholder="Year" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {balanceYearOptions.map((yr) => (
+                      <SelectItem key={yr} value={String(yr)}>
+                        {yr}{yr === currentISTYear ? " (Current)" : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {selectedBalanceEntry.error && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{selectedBalanceEntry.error}</span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => refreshLeaveBalance(selectedBalanceYear)}
+                  className="h-7 px-3 text-xs font-bold border-rose-400 text-rose-800 hover:bg-rose-100"
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+
+            {isViewingHistoricalBalance &&
+              !selectedBalanceEntry.isLoading &&
+              !selectedBalanceEntry.error && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:bg-amber-950/40 dark:border-amber-800 dark:text-amber-200">
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    {selectedBalanceEntry.isEmpty
+                      ? `No leave balance records were returned for calendar year ${selectedBalanceYear}. `
+                      : ""}
+                    Leave usage reflects calendar year {selectedBalanceYear}. Allocated and remaining balances are calculated using the current leave allocation policy. Apply Leave continues using your {currentISTYear} balance.
+                  </span>
+                </div>
+              )}
+
             {/* Leave Balance Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {[
                 {
                   label: "Total Leaves",
-                  value: `${totalRemaining}/${totalAllocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(totalRemaining)}/${formatLeaveDaysDisplay(totalAllocated)}`,
                   icon: CalendarDays,
                   iconColor: "text-blue-600",
                   iconBg: "bg-blue-50",
                 },
                 {
                   label: "Sick Leave",
-                  value: `${leaveBalance.sick.remaining}/${leaveBalance.sick.allocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(displayedBalance.sick.remaining)}/${formatLeaveDaysDisplay(displayedBalance.sick.allocated)}`,
                   icon: AlertCircle,
                   iconColor: "text-rose-600",
                   iconBg: "bg-rose-50",
                 },
                 {
                   label: "Casual Leave",
-                  value: `${leaveBalance.casual.remaining}/${leaveBalance.casual.allocated}`,
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : `${formatLeaveDaysDisplay(displayedBalance.casual.remaining)}/${formatLeaveDaysDisplay(displayedBalance.casual.allocated)}`,
                   icon: Clock,
                   iconColor: "text-emerald-600",
                   iconBg: "bg-emerald-50",
                 },
                 {
                   label: "Unpaid Leave",
-                  value: Math.max(leaveBalance.unpaid.used, totalUnpaidApplied),
+                  value: selectedBalanceEntry.isLoading
+                    ? "..."
+                    : formatLeaveDaysDisplay(Math.max(displayedBalance.unpaid.used, totalUnpaidApplied)),
                   icon: FileText,
                   iconColor: "text-slate-600",
                   iconBg: "bg-slate-100",
@@ -2072,35 +2529,59 @@ export default function LeaveManagement() {
                       <div className="flex items-start gap-2">
                         <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
                         <p>
-                          <strong>Sick & Unpaid Leaves:</strong> can be applied at any time.
+                          <strong>Sick Leave:</strong> Must be applied at least 2 hours before office start time.
                         </p>
                       </div>
                       <div className="flex items-start gap-2">
                         <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
                         <p>
-                          <strong>Other Leaves:</strong> must be applied at least 24 hours in advance.
+                          <strong>Unpaid Leave:</strong> Can be applied at any time.
+                        </p>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <div className="h-1 w-1 rounded-full bg-amber-500 mt-1.5 flex-shrink-0" />
+                        <p>
+                          <strong>Other Leaves:</strong> Must be applied at least 24 hours in advance.
                         </p>
                       </div>
                     </div>
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
-                    <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Leave Type</Label>
+              <CardContent className="pt-6 space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="space-y-2 min-w-0">
+                    <Label htmlFor="leave-type-trigger" className="text-[14px] font-bold text-black dark:text-white">
+                      Leave Type <span className="text-red-500">*</span>
+                    </Label>
                     <Select
                       value={formData.type === "unpaid" ? `unpaid:${formData.unpaidSubType}` : formData.type}
                       onValueChange={(value) => {
+                        setLeaveTypeError("");
                         if (value.startsWith("unpaid:")) {
                           const subType = value.split(":")[1] as "full_day" | "half_day_before_lunch" | "half_day_after_lunch";
                           setFormData({ ...formData, type: "unpaid", unpaidSubType: subType });
+                          if (formData.reason.trim()) {
+                            setReasonError("");
+                          }
                         } else {
                           setFormData({ ...formData, type: value, unpaidSubType: "full_day" });
+                          if (value === "sick") {
+                            if (formData.reason.trim()) setReasonError("");
+                          } else if (formData.reason.trim().length > 0 && formData.reason.trim().length < 10) {
+                            setReasonError("Leave reason must be at least 10 characters long");
+                          }
                         }
                       }}
                     >
-                      <SelectTrigger className="text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]" style={{}}>
+                      <SelectTrigger
+                        id="leave-type-trigger"
+                        aria-invalid={Boolean(leaveTypeError)}
+                        className={cn(
+                          "h-10 text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]",
+                          leaveTypeError && "border-red-500 focus:ring-red-500"
+                        )}
+                      >
                         <SelectValue placeholder="Select Leave Type" />
                       </SelectTrigger>
                       <SelectContent>
@@ -2117,7 +2598,7 @@ export default function LeaveManagement() {
                           Casual Leave{" "}
                           {leaveBalance.casual.remaining <= 0
                             ? "(No balance)"
-                            : `(${leaveBalance.casual.remaining} days)`}
+                            : `(${formatLeaveDaysDisplay(leaveBalance.casual.remaining)} days)`}
                         </SelectItem>
                         <SelectItem value="maternity">
                           Maternity Leave
@@ -2139,73 +2620,104 @@ export default function LeaveManagement() {
                         </SelectGroup>
                       </SelectContent>
                     </Select>
+                    {leaveTypeError && (
+                      <p className="text-xs font-semibold text-red-500">{leaveTypeError}</p>
+                    )}
                   </div>
-                  <div className="space-y-2">
-                    <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Duration</Label>
-                    <div className="flex gap-2 text-[14px] text-black dark:text-white font-medium" style={{}}>
-                      <div className="flex-1">
+                  <div id="leave-duration-group" tabIndex={-1} className="space-y-2 min-w-0">
+                    <Label className="text-[14px] font-bold text-black dark:text-white">
+                      Duration <span className="text-red-500">*</span>
+                    </Label>
+                    <div className="flex flex-col sm:flex-row gap-2 text-[14px] text-black dark:text-white font-medium">
+                      <div className="flex-1 min-w-0">
                         <DatePicker
                           date={formData.startDate}
-                          onDateChange={(date) =>
-                            date &&
-                            setFormData({ ...formData, startDate: date })
-                          }
+                          onDateChange={(date) => {
+                            if (date) {
+                              setFormData({ ...formData, startDate: date });
+                              setDurationError("");
+                            }
+                          }}
+                          className={cn(
+                            "h-10 border-2 rounded-xl",
+                            durationError ? "border-red-500" : "border-[#000000]"
+                          )}
                         />
                       </div>
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <DatePicker
                           date={formData.endDate}
-                          onDateChange={(date) =>
-                            date && setFormData({ ...formData, endDate: date })
-                          }
+                          onDateChange={(date) => {
+                            if (date) {
+                              setFormData({ ...formData, endDate: date });
+                              setDurationError("");
+                            }
+                          }}
+                          className={cn(
+                            "h-10 border-2 rounded-xl",
+                            durationError ? "border-red-500" : "border-[#000000]"
+                          )}
                         />
                       </div>
                     </div>
+                    {durationError && (
+                      <p className="text-xs font-semibold text-red-500">{durationError}</p>
+                    )}
                   </div>
                 </div>
 
                 {/* Dynamic validation feedback */}
                 {(() => {
+                  const spanDays = calculateInclusiveLeaveDays(
+                    formData.startDate,
+                    formData.endDate,
+                  );
                   const leaveDays =
-                    Math.ceil(
-                      (formData.endDate.getTime() -
-                        formData.startDate.getTime()) /
-                      (1000 * 60 * 60 * 24),
-                    ) + 1;
-                  const now = new Date();
-                  const startDate = new Date(formData.startDate);
-                  const timeDifference = startDate.getTime() - now.getTime();
-                  const hoursDifference = timeDifference / (1000 * 60 * 60);
+                    formData.type === "unpaid" &&
+                      formData.unpaidSubType !== "full_day" &&
+                      spanDays === 1
+                      ? 0.5
+                      : spanDays;
+
+                  const timingCheck = getLeaveTimingNotice(
+                    formData.type,
+                    formData.startDate,
+                    {
+                      officeStartTime: resolveLoginStartTimeForDate(formData.startDate),
+                      leaveSession:
+                        formData.type === "unpaid" && formData.unpaidSubType !== "full_day"
+                          ? formData.unpaidSubType
+                          : null,
+                    },
+                  );
 
                   const validationMessages: {
                     type: "error" | "success";
                     message: string;
                   }[] = [];
 
-                  // Check advance notice requirements for other leaves
-                  if (!['sick', 'unpaid'].includes(formData.type)) {
-                    if (hoursDifference < 24 && hoursDifference >= 0) {
-                      const hoursRemaining = Math.ceil(24 - hoursDifference);
-                      validationMessages.push({
-                        type: "error",
-                        message: `Leave must be applied 24 hours in advance. Please select a date at least ${hoursRemaining} hours from now.`,
-                      });
-                    }
-                  }
-
-                  // Show success message when valid
-                  if (validationMessages.length === 0 && leaveDays > 0) {
-                    if (['sick', 'unpaid'].includes(formData.type)) {
-                      validationMessages.push({
-                        type: "success",
-                        message: `Valid ${formData.type} leave request for ${leaveDays} day${leaveDays === 1 ? "" : "s"}.`,
-                      });
-                    } else if (hoursDifference >= 24) {
-                      validationMessages.push({
-                        type: "success",
-                        message: `Valid leave request with ${Math.floor(hoursDifference)} hours advance notice.`,
-                      });
-                    }
+                  if (
+                    formData.type === "unpaid" &&
+                    formData.unpaidSubType !== "full_day" &&
+                    spanDays > 1
+                  ) {
+                    validationMessages.push({
+                      type: "error",
+                      message:
+                        "Half-day leave is only allowed for a single day. Please select the same start and end date.",
+                    });
+                  } else if (!timingCheck.valid && timingCheck.error) {
+                    validationMessages.push({
+                      type: "error",
+                      message: timingCheck.error,
+                    });
+                  } else if (leaveDays > 0) {
+                    validationMessages.push({
+                      type: "success",
+                      message:
+                        timingCheck.noticeText ||
+                        `Valid ${formData.type} leave request for ${leaveDays} day${leaveDays === 1 ? "" : "s"}.`,
+                    });
                   }
 
                   return validationMessages.length > 0 ? (
@@ -2231,59 +2743,98 @@ export default function LeaveManagement() {
                 })()}
 
                 <div className="space-y-2">
-                  <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>Reason *</Label>
+                  <Label htmlFor="leave-reason" className="text-[14px] font-bold text-black dark:text-white">
+                    Reason <span className="text-red-500">*</span>
+                  </Label>
                   <Textarea
+                    id="leave-reason"
                     maxLength={200}
                     value={formData.reason}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const sanitized = e.target.value.replace(
+                        /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+                        "",
+                      );
                       setFormData({
                         ...formData,
-                        reason: e.target.value.replace(
-                          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                          "",
-                        ),
-                      })
-                    }
+                        reason: sanitized,
+                      });
+                      const trimmed = sanitized.trim();
+                      if (!trimmed) {
+                        setReasonError("Reason is required");
+                      } else if (!['sick', 'unpaid'].includes(formData.type) && trimmed.length < 10) {
+                        setReasonError("Leave reason must be at least 10 characters long");
+                      } else {
+                        setReasonError("");
+                      }
+                    }}
+                    onBlur={() => {
+                      const trimmed = formData.reason.trim();
+                      if (!trimmed) {
+                        setReasonError("Reason is required");
+                      } else if (!['sick', 'unpaid'].includes(formData.type) && trimmed.length < 10) {
+                        setReasonError("Leave reason must be at least 10 characters long");
+                      } else {
+                        setReasonError("");
+                      }
+                    }}
+                    required
+                    aria-invalid={Boolean(reasonError || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length > 0 && formData.reason.trim().length < 10))}
                     placeholder="Please provide a reason for your leave request (minimum 10 characters)."
                     rows={3}
                     className={cn(
-                      "text-[14px] text-black dark:text-white font-medium border-2 border-[#000000]",
-                      formData.reason.trim().length > 0 &&
-                        formData.reason.trim().length < 10
-                        ? "border-red-500"
-                        : ""
+                      "text-[14px] text-black dark:text-white font-medium border-2",
+                      reasonError || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length > 0 && formData.reason.trim().length < 10)
+                        ? "border-red-500 focus-visible:ring-red-500"
+                        : "border-[#000000]"
                     )}
-                    style={{}}
                   />
-                  <div className="flex justify-between text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                     {!['sick', 'unpaid'].includes(formData.type) ? (
                       <>
                         <span
-                          className={`text-[12px] font-bold ${formData.reason.trim().length < 10 ? "text-[#EF4444]" : "text-[#16A34A]"}`}
+                          className={`text-[12px] font-bold ${formData.reason.trim().length === 0 && !reasonError
+                            ? "text-slate-500"
+                            : formData.reason.trim().length < 10
+                              ? "text-[#EF4444]"
+                              : "text-[#16A34A]"
+                            }`}
                         >
                           {formData.reason.trim().length < 10
                             ? `${formData.reason.trim().length}/10 characters (minimum required)`
                             : `${formData.reason.trim().length}/200 characters`}
                         </span>
-                        {formData.reason.trim().length < 10 &&
-                          formData.reason.trim().length > 0 && (
-                            <span className="text-red-500 text-xs">
-                              Minimum 10 characters required
-                            </span>
-                          )}
+                        {reasonError && (
+                          <span className="text-red-500 text-xs font-semibold">
+                            {reasonError}
+                          </span>
+                        )}
                       </>
                     ) : (
-                      <span className="text-[12px] font-bold text-[#16A34A]">
-                        {formData.reason.trim().length}/200 characters
-                      </span>
+                      <>
+                        <span
+                          className={`text-[12px] font-bold ${reasonError
+                            ? "text-[#EF4444]"
+                            : formData.reason.trim().length > 0
+                              ? "text-[#16A34A]"
+                              : "text-slate-500"
+                            }`}
+                        >
+                          {formData.reason.trim().length}/200 characters
+                        </span>
+                        {reasonError && (
+                          <span className="text-red-500 text-xs font-semibold">
+                            {reasonError}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
                 <Button
                   onClick={handleSubmitRequest}
-                  disabled={isSubmitting || (!['sick', 'unpaid'].includes(formData.type) && formData.reason.trim().length < 10)}
+                  disabled={isSubmitting}
                   className="gap-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 shadow-md disabled:opacity-50 text-[14px]"
-                  style={{}}
                 >
                   <CalendarIcon className="h-4 w-4" />
                   {isSubmitting ? "Submitting..." : "Submit Request"}
@@ -2294,7 +2845,7 @@ export default function LeaveManagement() {
             {/* My Leave History - Premium UI */}
             <Card className="border-2 border-[#000000] shadow-xl rounded-2xl bg-gradient-to-br from-white to-slate-50 dark:from-slate-900 dark:to-slate-800 overflow-hidden">
               <CardHeader className="border-b bg-gradient-to-r from-indigo-50 via-purple-50 to-pink-50 dark:from-indigo-950 dark:via-purple-950 dark:to-pink-950">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg">
                       <CalendarDays className="h-6 w-6 text-white" />
@@ -2394,12 +2945,19 @@ export default function LeaveManagement() {
                         myLeaveCurrentPage * myLeaveItemsPerPage,
                       )
                       .map((request) => {
+                        const spanDays = calculateInclusiveLeaveDays(
+                          request.startDate,
+                          request.endDate,
+                        );
+                        const session = (request.leave_session || "").toLowerCase();
                         const daysCount =
-                          Math.ceil(
-                            (request.endDate.getTime() -
-                              request.startDate.getTime()) /
-                            (1000 * 60 * 60 * 24),
-                          ) + 1;
+                          request.type === "unpaid" &&
+                            spanDays === 1 &&
+                            (session === "before_lunch" ||
+                              session === "after_lunch" ||
+                              request.duration_days === 0.5)
+                            ? 0.5
+                            : spanDays;
                         const statusConfig = {
                           pending: {
                             bg: "bg-amber-50 dark:bg-amber-950",
@@ -2428,7 +2986,7 @@ export default function LeaveManagement() {
                         return (
                           <div
                             key={request.id}
-                            className={`flex items-start justify-between gap-4 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-900 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors`}
+                            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-900 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors`}
                           >
                             <div className="flex items-start gap-3 flex-1 min-w-0">
                               <div
@@ -2462,7 +3020,7 @@ export default function LeaveManagement() {
                                 </div>
                                 <p className="text-[12px] font-bold text-black dark:text-white flex items-start gap-2" style={{}}>
                                   <FileText className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                                  <span className="line-clamp-2 break-words overflow-wrap-anywhere whitespace-pre-wrap">
+                                  <span className="line-clamp-2 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap">
                                     {request.reason}
                                   </span>
                                 </p>
@@ -2539,18 +3097,18 @@ export default function LeaveManagement() {
         )}
 
         <TabsContent value="calendar">
-          <Card className="border-2 border-[#000000] shadow-lg">
+          <Card className="border-2 border-[#000000] shadow-xl rounded-2xl overflow-hidden">
             <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
               <CardTitle className="text-[16px] font-black text-black dark:text-white" style={{}}>
                 Leave Calendar
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-6">
+            <CardContent className="p-6 space-y-6">
               {/* Admin holiday management UI */}
               {user?.role === "admin" && (
-                <div className="mb-6 space-y-6 mt-4">
+                <div className="space-y-6">
                   {/* Leave Allocation Configuration Panel */}
-                  <div className="p-6 border-2 border-[#000000] rounded-xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg">
+                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-purple-50 via-indigo-50 to-blue-50 dark:from-purple-950 dark:via-indigo-950 dark:to-blue-950 shadow-lg min-w-0 overflow-hidden">
                     <div className="flex items-start justify-between gap-3 mb-4">
                       <div>
                         <h3 className="text-[16px] font-black text-black dark:text-white mb-1 flex items-center gap-2" style={{}}>
@@ -2565,7 +3123,7 @@ export default function LeaveManagement() {
                       </div>
                     </div>
 
-                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mt-6">
+                    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 items-start mt-6">
                       <div className="space-y-2">
                         <Label className="text-[14px] font-bold text-black dark:text-white" style={{}}>
                           Total Annual Leave
@@ -2673,7 +3231,7 @@ export default function LeaveManagement() {
                       </p>
                     </div>
 
-                    <div className="mt-6 flex items-center gap-3">
+                    <div className="mt-6 flex flex-wrap items-center gap-3">
                       <Button
                         onClick={handleSaveLeaveAllocationConfig}
                         disabled={isSavingLeaveConfig}
@@ -2691,7 +3249,7 @@ export default function LeaveManagement() {
                   </div>
 
                   {user?.role === "admin" && (
-                    <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-950 dark:to-yellow-950 shadow-md">
+                    <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-amber-50 to-yellow-50 dark:from-amber-950 dark:to-yellow-950 shadow-md min-w-0 overflow-hidden">
                       <h3 className="text-[16px] font-black text-black dark:text-white mb-3 flex items-center gap-2" style={{}}>
                         Set Company Holidays
                       </h3>
@@ -2776,44 +3334,50 @@ export default function LeaveManagement() {
                           </div>
                         </div>
                       </div>
-                      <div className="mt-4">
+                      <div className="mt-4 min-w-0">
                         <h4 className="text-[16px] font-black text-black dark:text-white mb-2" style={{}}>Current Holidays:</h4>
                         {holidays.length === 0 ? (
                           <p className="text-sm text-muted-foreground">
                             No holidays configured yet.
                           </p>
                         ) : (
-                          <ul className="space-y-2">
+                          <ul className="space-y-2.5 min-w-0">
                             {holidays.map((h) => (
                               <li
-                                key={h.id || h.date.toISOString()}
-                                className="flex items-center justify-between gap-2 p-2 bg-white dark:bg-slate-800 rounded border-2 border-[#000000]"
+                                key={h.id || extractCalendarYMD(h.date) || h.name}
+                                className="flex items-start sm:items-center justify-between gap-3 p-3 bg-white dark:bg-slate-800 rounded-xl border-2 border-[#000000] min-w-0 shadow-sm"
                               >
-                                <span className="flex-1 text-[14px] text-black dark:text-white font-bold" style={{}}>
-                                  {h.name} -{" "}
-                                  <span className="font-medium">{format(h.date, "MMMM dd, yyyy")}</span>
-                                  {h.description && (
-                                    <span className="text-[14px] text-black dark:text-white font-medium ml-2">
-                                      ({h.description})
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="text-[14px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere] [word-break:break-word]">
+                                      {h.name}
                                     </span>
+                                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 shrink-0">
+                                      {formatCalendarYMD(h.date, "MMMM dd, yyyy", "")}
+                                    </span>
+                                    {h.is_recurring && (
+                                      <Badge
+                                        variant="secondary"
+                                        className="text-[11px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300 border-0 shrink-0"
+                                      >
+                                        Recurring
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  {h.description && (
+                                    <p className="text-xs text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
+                                      {h.description}
+                                    </p>
                                   )}
-                                  {h.is_recurring && (
-                                    <Badge
-                                      variant="secondary"
-                                      className="ml-2 text-[12px] text-black dark:text-white font-medium bg-slate-100 dark:bg-slate-700"
-                                      style={{}}
-                                    >
-                                      Recurring
-                                    </Badge>
-                                  )}
-                                </span>
+                                </div>
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20"
+                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 shrink-0 h-8 w-8 rounded-lg self-center"
                                   onClick={() =>
                                     h.id && handleRemoveHoliday(h.id)
                                   }
+                                  title="Delete holiday"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
@@ -2825,7 +3389,7 @@ export default function LeaveManagement() {
                     </div>
                   )}
 
-                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-slate-900 dark:to-indigo-950 shadow-md">
+                  <div className="p-6 border-2 border-[#000000] rounded-2xl bg-gradient-to-r from-sky-50 to-indigo-50 dark:from-slate-900 dark:to-indigo-950 shadow-md min-w-0 overflow-hidden">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <h3 className="text-[16px] font-black text-black dark:text-white mb-1 flex items-center gap-2" style={{}}>
@@ -2941,7 +3505,7 @@ export default function LeaveManagement() {
                         </Button>
                       </div>
                     </div>
-                    <div className="mt-4">
+                    <div className="mt-4 min-w-0">
                       <h4 className="text-[16px] font-black text-black dark:text-white mb-2" style={{}}>
                         Active Week-off Rules
                       </h4>
@@ -2950,37 +3514,40 @@ export default function LeaveManagement() {
                           No department-specific week-offs defined yet.
                         </p>
                       ) : (
-                        <div className="space-y-2">
+                        <div className="space-y-2.5 min-w-0">
                           {Object.entries(weekOffConfig).map(
                             ([dept, config]) => (
                               <div
                                 key={dept}
-                                className="flex items-center justify-between rounded-lg border-2 border-[#000000] bg-white/70 dark:bg-slate-950/60 px-3 py-2 text-sm"
+                                className="flex items-center justify-between gap-3 rounded-xl border-2 border-[#000000] bg-white dark:bg-slate-950/60 p-3 text-sm min-w-0 shadow-sm"
                               >
-                                <div>
-                                  <p className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                                <div className="flex-1 min-w-0 space-y-0.5">
+                                  <p className="text-[14px] font-black text-black dark:text-white break-words [overflow-wrap:anywhere]" style={{}}>
                                     {dept}
                                   </p>
-                                  <p className="text-[12px] text-black dark:text-white font-medium" style={{}}>
+                                  <p className="text-[12px] text-slate-600 dark:text-slate-400 font-medium break-words [overflow-wrap:anywhere]" style={{}}>
                                     Weekly off:{" "}
-                                    {config.days
-                                      .map((day) => {
-                                        const cleanDay = day
-                                          .replace(/[^\p{L}]/gu, "")
-                                          .toLowerCase();
-                                        return (
-                                          weekDayLabels[cleanDay] ||
-                                          day.replace(/[^\p{L}]/gu, "")
-                                        );
-                                      })
-                                      .join(", ")}
+                                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                      {config.days
+                                        .map((day) => {
+                                          const cleanDay = day
+                                            .replace(/[^\p{L}]/gu, "")
+                                            .toLowerCase();
+                                          return (
+                                            weekDayLabels[cleanDay] ||
+                                            day.replace(/[^\p{L}]/gu, "")
+                                          );
+                                        })
+                                        .join(", ")}
+                                    </span>
                                   </p>
                                 </div>
                                 <Button
                                   size="icon"
                                   variant="ghost"
-                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20"
+                                  className="text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 shrink-0 h-8 w-8 rounded-lg self-center"
                                   onClick={() => handleRemoveWeekOff(dept)}
+                                  title="Delete rule"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </Button>
@@ -2994,101 +3561,92 @@ export default function LeaveManagement() {
                 </div>
               )}
               {/* Calendar with holidays highlighted */}
-              <div className="xl:col-span-12 space-y-6">
-                <div className="relative group p-0 rounded-3xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-2xl shadow-indigo-100 dark:shadow-none transition-all duration-300">
-                  <div className="relative">
-                    <CalendarWithSelect
-                      key={`calendar-${holidays.length}-${Object.keys(weekOffConfig).length}`}
-                      mode="single"
-                      selected={selectedDate}
-                      onSelect={handleDayClick}
-                      currentMonth={displayedMonth}
-                      onMonthChange={setDisplayedMonth}
-                      className="rounded-2xl bg-transparent w-full"
-                      classNames={{
-                        months: "w-full",
-                        month: "w-full space-y-4",
-                        table: "w-full",
-                        head_row: "flex w-full",
-                        head_cell: "flex-1 h-12 text-base font-black border-b-2 border-black/5",
-                        row: "flex w-full",
-                        cell: "flex-1 h-24 md:h-32 border-b border-r border-black/5 relative p-0",
-                        day: "h-full w-full rounded-none flex flex-col items-end p-2 text-lg font-black hover:bg-slate-50 transition-all",
-                      }}
-                      modifiers={{
-                        holiday: holidays.flatMap((h) => {
-                          const dates: Date[] = [h.date];
-                          if (h.is_recurring) {
-                            // Add occurrence in the currently displayed year
-                            const displayedYear = displayedMonth.getFullYear();
-                            const recurringDate = new Date(displayedYear, h.date.getMonth(), h.date.getDate());
-                            // Also add current calendar year if different
-                            const currentYear = new Date().getFullYear();
-                            if (displayedYear !== h.date.getFullYear()) {
-                              dates.push(recurringDate);
-                            }
-                            if (currentYear !== h.date.getFullYear() && currentYear !== displayedYear) {
-                              dates.push(new Date(currentYear, h.date.getMonth(), h.date.getDate()));
-                            }
+              <div className="space-y-6">
+                <div className="relative p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#000000] shadow-lg overflow-hidden transition-all duration-300">
+                  <CalendarWithSelect
+                    key={`calendar-${holidays.length}-${Object.keys(weekOffConfig).length}`}
+                    mode="single"
+                    selected={selectedDate}
+                    onSelect={handleDayClick}
+                    currentMonth={displayedMonth}
+                    onMonthChange={setDisplayedMonth}
+                    className="rounded-xl bg-transparent w-full"
+                    classNames={{
+                      day: "h-9 w-full max-w-[44px] mx-auto rounded-lg flex items-center justify-center text-sm sm:text-base font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-all",
+                    }}
+                    modifiers={{
+                      holiday: holidays.flatMap((h) => {
+                        const basePickerDate = parseYMDToLocalPickerDate(extractCalendarYMD(h.date));
+                        if (!basePickerDate) return [];
+                        const dates: Date[] = [basePickerDate];
+                        if (h.is_recurring) {
+                          const displayedYear = displayedMonth.getFullYear();
+                          const recurringDate = new Date(displayedYear, basePickerDate.getMonth(), basePickerDate.getDate());
+                          const currentYear = getISTYearMonthDay().year;
+                          if (displayedYear !== basePickerDate.getFullYear()) {
+                            dates.push(recurringDate);
                           }
-                          return dates;
-                        }),
-                        weekOff: (date) =>
-                          userWeekOffDays.some(
-                            (day) =>
-                              weekDayIndexMap[day.toLowerCase()] ===
-                              date.getDay(),
-                          ),
-                        leave: leaveRequests
-                          .filter((r) => r.status === "approved")
-                          .reduce((acc: Date[], r) => {
-                            const start = new Date(r.startDate);
-                            const end = new Date(r.endDate);
-                            const curr = new Date(start);
-                            while (curr <= end) {
-                              acc.push(new Date(curr));
-                              curr.setDate(curr.getDate() + 1);
-                            }
-                            return acc;
-                          }, []),
-                      }}
-                      modifiersClassNames={{
-                        holiday:
-                          "bg-gradient-to-br from-rose-50 to-red-50 text-rose-600 border-l-4 border-l-rose-500",
-                        weekOff:
-                          "bg-slate-50/50 text-slate-400 border-l-4 border-l-slate-300",
-                        leave:
-                          "bg-indigo-50 text-indigo-600 border-l-4 border-l-indigo-500",
-                      }}
-                    />
-                  </div>
+                          if (currentYear !== basePickerDate.getFullYear() && currentYear !== displayedYear) {
+                            dates.push(new Date(currentYear, basePickerDate.getMonth(), basePickerDate.getDate()));
+                          }
+                        }
+                        return dates;
+                      }),
+                      weekOff: (date) =>
+                        userWeekOffDays.some(
+                          (day) =>
+                            weekDayIndexMap[day.toLowerCase()] ===
+                            date.getDay(),
+                        ),
+                      leave: leaveRequests
+                        .filter((r) => r.status === "approved")
+                        .reduce((acc: Date[], r) => {
+                          const start = new Date(r.startDate);
+                          const end = new Date(r.endDate);
+                          const curr = new Date(start);
+                          while (curr <= end) {
+                            acc.push(new Date(curr));
+                            curr.setDate(curr.getDate() + 1);
+                          }
+                          return acc;
+                        }, []),
+                    }}
+                    modifiersClassNames={{
+                      holiday:
+                        "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-2 border-rose-500",
+                      weekOff:
+                        "bg-slate-100 dark:bg-slate-800/70 text-slate-500 dark:text-slate-400 border border-dashed border-slate-400 dark:border-slate-600",
+                      leave:
+                        "bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-2 border-indigo-500",
+                    }}
+                  />
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch">
                   {/* Legend */}
                   <div className="md:col-span-4">
-                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full">
-                      <CardHeader className="pb-3 border-b border-slate-50 dark:border-slate-800 bg-slate-50/30">
+                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full flex flex-col">
+                      <CardHeader className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
                         <CardTitle className="text-[16px] font-black text-black dark:text-white flex items-center gap-2 uppercase tracking-widest" style={{}}>
                           <AlertCircle className="h-4 w-4 text-black dark:text-white" />
                           Color Guide
                         </CardTitle>
                       </CardHeader>
-                      <CardContent className="pt-4 space-y-4">
+                      <CardContent className="p-6 space-y-4 flex-1">
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded bg-rose-500 shadow-sm" />
+                          <div className="h-4 w-4 rounded bg-rose-500 shadow-sm shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Company Holidays
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded border-2 border-dashed border-black dark:border-white bg-slate-100" />
+                          <div className="h-4 w-4 rounded border-2 border-dashed border-black dark:border-white bg-slate-100 shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Weekly-Off Days
                           </span>
                         </div>
                         <div className="flex items-center gap-3">
-                          <div className="h-4 w-4 rounded bg-indigo-500" />
+                          <div className="h-4 w-4 rounded bg-indigo-500 shrink-0" />
                           <span className="text-[14px] text-black dark:text-white font-black uppercase tracking-wider" style={{}}>
                             Your Approved Leaves
                           </span>
@@ -3099,8 +3657,8 @@ export default function LeaveManagement() {
 
                   {/* Holiday List */}
                   <div className="md:col-span-8">
-                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden">
-                      <CardHeader className="pb-4 border-b border-slate-50 dark:border-slate-800">
+                    <Card className="rounded-2xl border-2 border-[#000000] shadow-xl bg-white dark:bg-slate-900 overflow-hidden h-full flex flex-col">
+                      <CardHeader className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
                         <div className="flex items-center justify-between">
                           <CardTitle className="text-[16px] font-black text-black dark:text-white flex items-center gap-2" style={{}}>
                             <CalendarIcon className="h-5 w-5 text-red-500" />
@@ -3108,7 +3666,7 @@ export default function LeaveManagement() {
                           </CardTitle>
                         </div>
                       </CardHeader>
-                      <CardContent className="pt-6">
+                      <CardContent className="p-6 flex-1">
                         {(() => {
                           // Expand recurring holidays to the currently displayed year before filtering
                           const displayedYear = displayedMonth.getFullYear();
@@ -3135,7 +3693,7 @@ export default function LeaveManagement() {
 
                           if (monthHolidays.length === 0) {
                             return (
-                              <div className="flex flex-col items-center justify-center py-6 text-center">
+                              <div className="h-full min-h-[120px] flex flex-col items-center justify-center py-6 text-center">
                                 <p className="text-[14px] text-black dark:text-white font-medium" style={{}}>
                                   No company holidays scheduled for this month
                                 </p>
@@ -3154,7 +3712,7 @@ export default function LeaveManagement() {
                                     setIsHolidayDialogOpen(true);
                                   }}
                                 >
-                                  <div className="flex flex-col items-center justify-center h-12 w-12 rounded-lg bg-slate-50 border-2 border-[#000000]">
+                                  <div className="flex flex-col items-center justify-center h-12 w-12 rounded-lg bg-slate-50 border-2 border-[#000000] shrink-0">
                                     <span className="text-[10px] font-bold uppercase">{format(h.date, "MMM")}</span>
                                     <span className="text-[18px] font-black leading-none">{format(h.date, "dd")}</span>
                                   </div>
@@ -3178,187 +3736,199 @@ export default function LeaveManagement() {
 
         {(canApproveLeaves || canViewTeamLeaves) && (
           <TabsContent value="approvals">
-            <Card className="border-2 border-[#000000] shadow-xl rounded-2xl overflow-hidden">
-              <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
-                <CardTitle className="text-[16px] font-bold text-black dark:text-white" style={{}}>
-                  {canApproveLeaves
-                    ? "Leave Approval Requests"
-                    : "Team Leave Requests"}
-                </CardTitle>
+            <Card className="border-2 border-[#000000] dark:border-slate-700 shadow-xl rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
+              <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <CardTitle className="text-xl font-bold text-black dark:text-white" style={{}}>
+                    {approvalSubTab === "pending"
+                      ? canApproveLeaves
+                        ? "Leave Approval Requests"
+                        : "Team Leave Requests"
+                      : "Recent Decisions"}
+                  </CardTitle>
+                  <ApprovalSubTabs
+                    activeSubTab={approvalSubTab}
+                    onChange={setApprovalSubTab}
+                    pendingCount={getFilteredApprovalRequests.length}
+                  />
+                </div>
               </CardHeader>
-              <CardContent>
-                <div className="space-y-6">
-                  {approvalRequests.length === 0 ? (
-                    <div className="text-center py-8 text-muted-foreground">
-                      <AlertCircle className="h-12 w-12 mx-auto mb-2 opacity-50" />
-                      <p>No leave requests to display</p>
-                    </div>
-                  ) : (
-                    paginatedApprovalRequests.map((request) => {
-                      return (
-                        <div
-                          key={request.id}
-                          id={`leave-request-${request.id}`}
-                          className="border-2 border-[#000000] rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-900 hover:shadow-md"
-                        >
-                          <div className="flex flex-col lg:flex-row lg:items-start gap-4">
-                            <div className="space-y-3 flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <User className="h-4 w-4 flex-shrink-0" />
-                                <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
-                                  {request.employeeName}
-                                </span>
-                                {request.role && (
+              <CardContent className="pt-6">
+                {approvalSubTab === "pending" && (
+                  <div className="space-y-6">
+                    {getFilteredApprovalRequests.length === 0 ? (
+                      <div className="text-center py-8 text-muted-foreground">
+                        <AlertCircle className="h-12 w-12 mx-auto mb-2 opacity-50" />
+                        <p>No pending leave requests to display</p>
+                      </div>
+                    ) : (
+                      paginatedApprovalRequests.map((request) => {
+                        return (
+                          <div
+                            key={request.id}
+                            id={`leave-request-${request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 transition-all duration-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 hover:shadow-md"
+                          >
+                            <div className="flex flex-col lg:flex-row lg:items-start gap-4">
+                              <div className="space-y-3 flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <User className="h-4 w-4 flex-shrink-0" />
+                                  <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
+                                    {request.employeeName}
+                                  </span>
+                                  {request.role && (
+                                    <Badge
+                                      variant="outline"
+                                      className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10 dark:border-slate-600"
+                                      style={{}}
+                                    >
+                                      {request.role}
+                                    </Badge>
+                                  )}
                                   <Badge
-                                    variant="outline"
-                                    className="text-[12px] uppercase font-bold text-black dark:text-white border-black/10"
+                                    className={cn(getLeaveTypeColor(request.type), "text-[12px] font-bold bg-transparent border-0 p-0 text-black dark:text-white shadow-none")}
                                     style={{}}
                                   >
-                                    {request.role}
+                                    {request.type}
                                   </Badge>
-                                )}
-                                <Badge
-                                  className={cn(getLeaveTypeColor(request.type), "text-[12px] font-bold bg-transparent border-0 p-0 text-black dark:text-white shadow-none")}
-                                  style={{}}
-                                >
-                                  {request.type}
-                                </Badge>
-                                <span className="text-[12px] text-black dark:text-white font-bold" style={{}}>
-                                  ID: {request.employeeId}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap" style={{}}>
-                                <div className="flex items-center gap-1">
-                                  <FileText className="h-3 w-3" />
-                                  <span>{request.department}</span>
-                                </div>
-                                <div className="flex items-center gap-1">
-                                  <CalendarDays className="h-3 w-3" />
-                                  <span>
-                                    {format(request.startDate, "MMM dd")} -{" "}
-                                    {format(request.endDate, "MMM dd, yyyy")}
+                                  <span className="text-[12px] text-black dark:text-white font-bold" style={{}}>
+                                    ID: {request.employeeId}
                                   </span>
                                 </div>
-                                <div className="flex items-center gap-1">
-                                  <Clock className="h-3 w-3" />
-                                  <span>
-                                    {Math.ceil(
-                                      (request.endDate.getTime() -
-                                        request.startDate.getTime()) /
-                                      (1000 * 60 * 60 * 24),
-                                    ) + 1}{" "}
-                                    days
-                                  </span>
+                                <div className="flex items-center gap-4 text-[12px] text-black dark:text-white font-bold flex-wrap" style={{}}>
+                                  <div className="flex items-center gap-1">
+                                    <FileText className="h-3 w-3" />
+                                    <span>{request.department}</span>
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <CalendarDays className="h-3 w-3" />
+                                    <span>
+                                      {format(request.startDate, "MMM dd")} -{" "}
+                                      {format(request.endDate, "MMM dd, yyyy")}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1">
+                                    <Clock className="h-3 w-3" />
+                                    <span>
+                                      {Math.ceil(
+                                        (request.endDate.getTime() -
+                                          request.startDate.getTime()) /
+                                        (1000 * 60 * 60 * 24),
+                                      ) + 1}{" "}
+                                      days
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="text-sm">
-                                <div className="flex items-start gap-2">
-                                  <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap" style={{}}>Reason:</span>
-                                  <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2" style={{}}>
-                                    <TruncatedText
-                                      text={request.reason}
-                                      maxLength={200}
-                                      textClassName="whitespace-pre-wrap break-words"
-                                    />
+                                <div className="text-sm">
+                                  <div className="flex items-start gap-2">
+                                    <span className="text-[14px] font-bold text-black dark:text-white whitespace-nowrap" style={{}}>Reason:</span>
+                                    <div className="text-black dark:text-white text-[12px] font-bold line-clamp-2" style={{}}>
+                                      <TruncatedText
+                                        text={request.reason}
+                                        maxLength={200}
+                                        textClassName="whitespace-pre-wrap break-words"
+                                      />
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-2 flex-shrink-0">
-                              {request.status === "pending" &&
-                                canApproveLeaves ? (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
-                                    style={{}}
-                                    onClick={() =>
-                                      handleApproveReject(
-                                        request.id,
-                                        "approved",
-                                      )
-                                    }
-                                    disabled={approvingLeaveId === request.id}
-                                  >
-                                    <CheckCircle className="h-4 w-4 flex-shrink-0" />
-                                    <span className="whitespace-nowrap">
-                                      {approvingLeaveId === request.id
-                                        ? "Processing..."
-                                        : "Approve"}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
-                                    style={{}}
-                                    onClick={() =>
-                                      handleApproveReject(
-                                        request.id,
-                                        "rejected",
-                                      )
-                                    }
-                                    disabled={approvingLeaveId === request.id}
-                                  >
-                                    <XCircle className="h-4 w-4 flex-shrink-0" />
-                                    <span className="whitespace-nowrap">
-                                      {approvingLeaveId === request.id
-                                        ? "Processing..."
-                                        : "Reject"}
-                                    </span>
-                                  </Button>
-                                </>
-                              ) : (
-                                <div className="flex flex-col gap-2 w-full">
-                                  <Badge
-                                    className={`w-full px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 text-center ${getStatusBadgeStyle(request.status)}`}
-                                    style={{}}
-                                  >
-                                    {request.status.charAt(0).toUpperCase() +
-                                      request.status.slice(1)}
-                                  </Badge>
-                                  {request.status !== "pending" &&
-                                    request.approvedBy && (
-                                      <span className="text-[12px] text-black dark:text-white font-bold text-center" style={{}}>
-                                        by {request.approvedBy}
+                              <div className="flex items-center gap-2 flex-shrink-0">
+                                {request.status === "pending" &&
+                                  canApproveLeaves ? (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
+                                      style={{}}
+                                      onClick={() =>
+                                        handleApproveReject(
+                                          request.id,
+                                          "approved",
+                                        )
+                                      }
+                                      disabled={approvingLeaveId === request.id}
+                                    >
+                                      <CheckCircle className="h-4 w-4 flex-shrink-0" />
+                                      <span className="whitespace-nowrap">
+                                        {approvingLeaveId === request.id
+                                          ? "Processing..."
+                                          : "Approve"}
                                       </span>
-                                    )}
-                                </div>
-                              )}
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      className="w-28 px-4 h-9 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 text-white font-bold shadow-md hover:shadow-lg transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center text-[12px]"
+                                      style={{}}
+                                      onClick={() =>
+                                        handleApproveReject(
+                                          request.id,
+                                          "rejected",
+                                        )
+                                      }
+                                      disabled={approvingLeaveId === request.id}
+                                    >
+                                      <XCircle className="h-4 w-4 flex-shrink-0" />
+                                      <span className="whitespace-nowrap">
+                                        {approvingLeaveId === request.id
+                                          ? "Processing..."
+                                          : "Reject"}
+                                      </span>
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <div className="flex flex-col gap-2 w-full">
+                                    <Badge
+                                      className={`w-full px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 text-center ${getStatusBadgeStyle(request.status)}`}
+                                      style={{}}
+                                    >
+                                      {request.status.charAt(0).toUpperCase() +
+                                        request.status.slice(1)}
+                                    </Badge>
+                                    {request.status !== "pending" &&
+                                      request.approvedBy && (
+                                        <span className="text-[12px] text-black dark:text-white font-bold text-center" style={{}}>
+                                          by {request.approvedBy}
+                                        </span>
+                                      )}
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })
-                  )}
+                        );
+                      })
+                    )}
 
-                  {/* Pagination for Approval Requests */}
-                  {approvalRequests.length > 0 && (
-                    <div className="mt-6 px-2">
-                      <Pagination
-                        currentPage={approvalCurrentPage}
-                        totalPages={approvalTotalPages}
-                        totalItems={approvalRequests.length}
-                        itemsPerPage={approvalItemsPerPage}
-                        onPageChange={setApprovalCurrentPage}
-                        onItemsPerPageChange={setApprovalItemsPerPage}
-                        showItemsPerPage={true}
-                        showEntriesInfo={true}
-                      />
-                    </div>
-                  )}
+                    {/* Pagination for Approval Requests */}
+                    {getFilteredApprovalRequests.length > 0 && (
+                      <div className="mt-6 px-2">
+                        <Pagination
+                          currentPage={approvalCurrentPage}
+                          totalPages={approvalTotalPages}
+                          totalItems={getFilteredApprovalRequests.length}
+                          itemsPerPage={approvalItemsPerPage}
+                          onPageChange={setApprovalCurrentPage}
+                          onItemsPerPageChange={setApprovalItemsPerPage}
+                          showItemsPerPage={true}
+                          showEntriesInfo={true}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
-                  <div className="pt-6 border-t mt-6">
-                    <h3 className="text-[16px] font-black text-black dark:text-white mb-3" style={{}}>Recent Decisions</h3>
-                    {/* Filters row with labels below heading */}
+                {approvalSubTab === "decisions" && (
+                  <div>
+                    {/* Filters row */}
                     <div className="flex flex-wrap items-end gap-3 mb-4">
                       <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Duration</span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Duration</span>
                         <div className="flex items-center gap-2">
                           <Select
                             value={historyFilter}
                             onValueChange={setHistoryFilter}
                           >
-                            <SelectTrigger className="w-[160px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000]" style={{}}>
+                            <SelectTrigger className="w-[160px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000] dark:border-slate-700" style={{}}>
                               <SelectValue placeholder="Select period" />
                             </SelectTrigger>
                             <SelectContent>
@@ -3384,7 +3954,7 @@ export default function LeaveManagement() {
                                     setCustomHistoryStartDate(undefined);
                                   }
                                 }}
-                                className="h-9 w-[150px] border-2 border-[#000000] text-[13px] font-bold text-black dark:text-white"
+                                className="h-9 w-[150px] border-2 border-[#000000] dark:border-slate-700 text-[13px] font-bold text-black dark:text-white"
                               />
                               <Input
                                 type="date"
@@ -3399,19 +3969,19 @@ export default function LeaveManagement() {
                                   }
                                 }}
                                 min={customHistoryStartDate ? format(customHistoryStartDate, "yyyy-MM-dd") : undefined}
-                                className="h-9 w-[150px] border-2 border-[#000000] text-[13px] font-bold text-black dark:text-white"
+                                className="h-9 w-[150px] border-2 border-[#000000] dark:border-slate-700 text-[13px] font-bold text-black dark:text-white"
                               />
                             </>
                           )}
                         </div>
                       </div>
                       <div className="flex flex-col gap-1">
-                        <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Status</span>
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Status</span>
                         <Select
                           value={historyStatusFilter}
                           onValueChange={(val: any) => setHistoryStatusFilter(val)}
                         >
-                          <SelectTrigger className="w-[130px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000]" style={{}}>
+                          <SelectTrigger className="w-[130px] h-9 bg-white dark:bg-gray-950 text-[14px] text-black dark:text-white font-bold border-2 border-[#000000] dark:border-slate-700" style={{}}>
                             <SelectValue placeholder="Status" />
                           </SelectTrigger>
                           <SelectContent>
@@ -3421,7 +3991,6 @@ export default function LeaveManagement() {
                           </SelectContent>
                         </Select>
                       </div>
-
                     </div>
 
                     {getFilteredApprovalHistory.length === 0 ? (
@@ -3437,10 +4006,11 @@ export default function LeaveManagement() {
                           {paginatedApprovalHistory.map((request, idx) => (
                             <div
                               key={`hist-${request.isWFH ? "wfh" : "leave"}-${request.id}-${idx}`}
-                              className="border-2 border-[#000000] rounded-lg p-3 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                              id={`leave-request-${request.id}`}
+                              className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                             >
-                              <div className="text-sm flex-1">
-                                <div className="flex items-center gap-2 mb-1">
+                              <div className="text-sm flex-1 min-w-0">
+                                <div className="flex items-center gap-2 mb-1 flex-wrap">
                                   <span className="text-[14px] font-black text-black dark:text-white" style={{}}>
                                     {request.employeeName}
                                   </span>
@@ -3461,8 +4031,13 @@ export default function LeaveManagement() {
                                   {format(request.endDate, "MMM dd, yyyy")} •{" "}
                                   {request.department}
                                 </div>
+                                {request.reason && (
+                                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 line-clamp-2 break-words">
+                                    {request.reason}
+                                  </p>
+                                )}
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <Badge
                                   className={`px-4 py-1.5 text-[12px] font-bold capitalize transition-all duration-300 flex items-center gap-2 ${getStatusBadgeStyle(request.status)}`}
                                   style={{}}
@@ -3497,9 +4072,18 @@ export default function LeaveManagement() {
                       </div>
                     )}
                   </div>
-                </div>
+                )}
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {canViewLeaveBalanceHistory && (
+          <TabsContent value="balance-history" className="space-y-4">
+            <LeaveBalanceHistoryTab
+              availableDepartments={departmentOptions}
+              allocationConfigFallback={leaveAllocationConfig}
+            />
           </TabsContent>
         )}
       </Tabs>
@@ -3655,47 +4239,71 @@ export default function LeaveManagement() {
           <div className="space-y-4 py-2">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label className="text-sm font-semibold">Start Date</Label>
+                <Label className="text-sm font-semibold">Start Date <span className="text-red-500">*</span></Label>
                 <DatePicker
                   date={editFormData.startDate}
-                  onDateChange={(date) =>
-                    date &&
-                    setEditFormData((prev) => ({ ...prev, startDate: date }))
-                  }
+                  onDateChange={(date) => {
+                    if (date) {
+                      setEditFormData((prev) => ({ ...prev, startDate: date }));
+                      setEditDurationError("");
+                    }
+                  }}
                   placeholder="Select start date"
                 />
               </div>
               <div className="space-y-2">
-                <Label className="text-sm font-semibold">End Date</Label>
+                <Label className="text-sm font-semibold">End Date <span className="text-red-500">*</span></Label>
                 <DatePicker
                   date={editFormData.endDate}
-                  onDateChange={(date) =>
-                    date &&
-                    setEditFormData((prev) => ({ ...prev, endDate: date }))
-                  }
+                  onDateChange={(date) => {
+                    if (date) {
+                      setEditFormData((prev) => ({ ...prev, endDate: date }));
+                      setEditDurationError("");
+                    }
+                  }}
                   placeholder="Select end date"
                 />
               </div>
             </div>
+            {editDurationError ? (
+              <p className="text-red-500 text-xs font-semibold -mt-2">{editDurationError}</p>
+            ) : editingLeave?.type === "unpaid" &&
+              isSupportedUnpaidHalfDaySession(editingLeave.leave_session) &&
+              calculateInclusiveLeaveDays(editFormData.startDate, editFormData.endDate) > 1 ? (
+              <p className="text-red-500 text-xs font-semibold -mt-2">
+                Half-day leave is only allowed for a single day. Please select the same start and end date.
+              </p>
+            ) : null}
             <div>
-              <Label>Reason *</Label>
+              <Label htmlFor="edit-leave-reason">Reason <span className="text-red-500">*</span></Label>
               <Textarea
+                id="edit-leave-reason"
                 maxLength={200}
                 value={editFormData.reason}
-                onChange={(e) =>
+                onChange={(e) => {
+                  const sanitized = e.target.value.replace(
+                    /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
+                    "",
+                  );
                   setEditFormData((prev) => ({
                     ...prev,
-                    reason: e.target.value.replace(
-                      /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                      "",
-                    ),
-                  }))
-                }
+                    reason: sanitized,
+                  }));
+                  const trimmed = sanitized.trim();
+                  if (!trimmed) {
+                    setEditReasonError("Reason is required");
+                  } else if (editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) && trimmed.length < 10) {
+                    setEditReasonError("Leave reason must be at least 10 characters long");
+                  } else {
+                    setEditReasonError("");
+                  }
+                }}
                 rows={4}
+                required
+                aria-invalid={Boolean(editReasonError)}
                 placeholder="Update the reason for your leave request (minimum 10 characters)."
                 className={
-                  editFormData.reason.trim().length > 0 &&
-                    editFormData.reason.trim().length < 10
+                  editReasonError || (editFormData.reason.trim().length > 0 && editFormData.reason.trim().length < 10)
                     ? "border-red-500"
                     : ""
                 }
@@ -3704,23 +4312,29 @@ export default function LeaveManagement() {
                 {editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) ? (
                   <>
                     <span
-                      className={`${editFormData.reason.trim().length < 10 ? "text-red-500" : "text-green-600"}`}
+                      className={`${editFormData.reason.trim().length === 0 && !editReasonError ? "text-slate-500" : editFormData.reason.trim().length < 10 ? "text-red-500" : "text-green-600"}`}
                     >
                       {editFormData.reason.trim().length < 10
                         ? `${editFormData.reason.trim().length}/10 characters (minimum required)`
                         : `${editFormData.reason.trim().length}/200 characters`}
                     </span>
-                    {editFormData.reason.trim().length < 10 &&
-                      editFormData.reason.trim().length > 0 && (
-                        <span className="text-red-500 text-xs">
-                          Minimum 10 characters required
-                        </span>
-                      )}
+                    {editReasonError && (
+                      <span className="text-red-500 text-xs font-semibold">
+                        {editReasonError}
+                      </span>
+                    )}
                   </>
                 ) : (
-                  <span className="text-green-600">
-                    {editFormData.reason.trim().length}/200 characters
-                  </span>
+                  <>
+                    <span className={editReasonError ? "text-red-500" : editFormData.reason.trim().length > 0 ? "text-green-600" : "text-slate-500"}>
+                      {editFormData.reason.trim().length}/200 characters
+                    </span>
+                    {editReasonError && (
+                      <span className="text-red-500 text-xs font-semibold">
+                        {editReasonError}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -3735,9 +4349,7 @@ export default function LeaveManagement() {
             </Button>
             <Button
               onClick={handleEditSubmit}
-              disabled={
-                isUpdatingLeave || (editingLeave && !['sick', 'unpaid'].includes(editingLeave.type) && editFormData.reason.trim().length < 10)
-              }
+              disabled={isUpdatingLeave}
             >
               {isUpdatingLeave ? "Saving..." : "Save Changes"}
             </Button>
@@ -3792,7 +4404,7 @@ export default function LeaveManagement() {
                     <p className="text-xs font-semibold text-red-600 dark:text-red-400 uppercase tracking-wide">
                       Reason
                     </p>
-                    <p className="text-sm text-red-700 dark:text-red-300 mt-1 line-clamp-2 break-words overflow-wrap-anywhere whitespace-pre-wrap">
+                    <p className="text-sm text-red-700 dark:text-red-300 mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap">
                       {leaveToDelete.reason}
                     </p>
                   </div>
@@ -3840,20 +4452,20 @@ export default function LeaveManagement() {
             </DialogTitle>
           </DialogHeader>
           {selectedHoliday && (
-            <div className="space-y-4 py-4">
-              <div className="bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950 dark:to-rose-950 rounded-lg p-4 border-2 border-[#000000]">
-                <h3 className="text-2xl font-bold text-red-700 dark:text-red-300 mb-2">
+            <div className="space-y-4 py-4 min-w-0">
+              <div className="bg-gradient-to-r from-red-50 to-rose-50 dark:from-red-950 dark:to-rose-950 rounded-xl p-4 border-2 border-[#000000] min-w-0">
+                <h3 className="text-2xl font-bold text-red-700 dark:text-red-300 mb-2 break-words [overflow-wrap:anywhere] [word-break:break-word]">
                   {selectedHoliday.name}
                 </h3>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3">
-                  <CalendarDays className="h-4 w-4" />
-                  <span className="font-semibold">
-                    {format(selectedHoliday.date, "EEEE, MMMM dd, yyyy")}
+                <div className="flex items-center gap-2 text-sm text-muted-foreground mb-3 min-w-0">
+                  <CalendarDays className="h-4 w-4 shrink-0" />
+                  <span className="font-semibold break-words [overflow-wrap:anywhere]">
+                    {formatCalendarYMD(selectedHoliday.date, "EEEE, MMMM dd, yyyy", "")}
                   </span>
                 </div>
                 {selectedHoliday.description && (
-                  <div className="mt-3 pt-3 border-t border-red-200 dark:border-red-800">
-                    <p className="text-sm text-slate-700 dark:text-slate-300">
+                  <div className="mt-3 pt-3 border-t border-red-200 dark:border-red-800 min-w-0">
+                    <p className="text-sm text-slate-700 dark:text-slate-300 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
                       {selectedHoliday.description}
                     </p>
                   </div>

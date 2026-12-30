@@ -12,6 +12,7 @@ interface PaginationProps {
   onItemsPerPageChange?: (itemsPerPage: number) => void;
   showItemsPerPage?: boolean;
   showEntriesInfo?: boolean;
+  entriesLabel?: string;
   className?: string;
 }
 
@@ -24,6 +25,7 @@ export function Pagination({
   onItemsPerPageChange,
   showItemsPerPage = true,
   showEntriesInfo = true,
+  entriesLabel = 'entries',
   className = ''
 }: PaginationProps) {
   const startItem = totalItems === 0 ? 0 : (currentPage - 1) * itemsPerPage + 1;
@@ -63,7 +65,7 @@ export function Pagination({
       <div className="flex items-center gap-4 text-sm font-bold text-black dark:text-white" style={{ fontFamily: 'Inter, system-ui, -apple-system, sans-serif' }}>
         {showEntriesInfo && (
           <span>
-            Showing {startItem} to {endItem} of {totalItems} entries
+            Showing {startItem}–{endItem} of {totalItems} {entriesLabel}
           </span>
         )}
         {showItemsPerPage && onItemsPerPageChange && (

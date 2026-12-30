@@ -1,83 +1,109 @@
 /**
  * useDesktopNotification — React hook
  * ─────────────────────────────────────
- * Abstracts the Browser Notification API.
- *
- * • Requests permission lazily on first use (never on mount).
- * • Returns a `sendDesktopNotification` function safe to call anytime.
- * • Respects the `notificationsEnabled` localStorage flag.
+ * Abstracts Browser Web Notifications + Service Worker delivery and
+ * reactive user preference / permission state for Staffly.
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  DESKTOP_PREF_CHANGED_EVENT,
+  DesktopNotificationPayload,
+  getDesktopNotificationPermission,
+  isDesktopNotificationsEnabled,
+  isDesktopNotificationsSupported,
+  requestDesktopNotificationPermission,
+  setDesktopNotificationsEnabled,
+  showNativeDesktopNotification,
+} from '@/utils/desktopNotifications';
 
-const STORAGE_KEY = 'notificationsEnabled';
-
-function areNotificationsEnabled(): boolean {
-    try {
-        const stored = localStorage.getItem(STORAGE_KEY);
-        return stored === null ? true : stored === 'true';
-    } catch {
-        return true;
-    }
+export interface SendDesktopNotificationOptions extends NotificationOptions {
+  url?: string;
+  state?: { chatId?: string; senderId?: string };
+  notificationId?: string;
+  type?: string;
+  force?: boolean;
 }
 
 export function useDesktopNotification() {
-    const permissionRef = useRef<NotificationPermission | null>(null);
+  const [supported] = useState<boolean>(() => isDesktopNotificationsSupported());
+  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getDesktopNotificationPermission()
+  );
+  const [desktopEnabled, setDesktopEnabledState] = useState<boolean>(() =>
+    isDesktopNotificationsEnabled()
+  );
 
-    /** Requests Notification permission if not already granted/denied. */
-    const requestPermission = useCallback(async (): Promise<NotificationPermission> => {
-        if (!('Notification' in window)) return 'denied';
-        if (Notification.permission !== 'default') {
-            permissionRef.current = Notification.permission;
-            return Notification.permission;
-        }
-        const perm = await Notification.requestPermission();
-        permissionRef.current = perm;
-        return perm;
-    }, []);
+  useEffect(() => {
+    const syncState = () => {
+      setPermission(getDesktopNotificationPermission());
+      setDesktopEnabledState(isDesktopNotificationsEnabled());
+    };
 
-    /**
-     * Shows a desktop notification if permission is granted.
-     * Automatically requests permission on first call.
-     */
-    const sendDesktopNotification = useCallback(
-        async (title: string, options?: NotificationOptions) => {
-            if (!areNotificationsEnabled()) return;
-            if (!('Notification' in window)) return;
+    window.addEventListener(DESKTOP_PREF_CHANGED_EVENT, syncState);
+    window.addEventListener('storage', syncState);
+    window.addEventListener('focus', syncState);
+    document.addEventListener('visibilitychange', syncState);
 
-            // Ensure permission is fetched
-            if (permissionRef.current === null) {
-                permissionRef.current = Notification.permission;
-            }
+    return () => {
+      window.removeEventListener(DESKTOP_PREF_CHANGED_EVENT, syncState);
+      window.removeEventListener('storage', syncState);
+      window.removeEventListener('focus', syncState);
+      document.removeEventListener('visibilitychange', syncState);
+    };
+  }, []);
 
-            // Auto-request if still at default
-            if (permissionRef.current === 'default') {
-                permissionRef.current = await requestPermission();
-            }
+  /** Requests Notification permission cleanly without nagging on dismissed states unless `force` is true. */
+  const requestPermission = useCallback(
+    async (options?: { force?: boolean }): Promise<NotificationPermission | 'unsupported'> => {
+      const result = await requestDesktopNotificationPermission(options);
+      setPermission(result);
+      return result;
+    },
+    []
+  );
 
-            if (permissionRef.current !== 'granted') return;
+  /** Updates desktop notification preference and requests browser permission when enabling. */
+  const setDesktopEnabled = useCallback(
+    async (enabled: boolean): Promise<{ enabled: boolean; permission: NotificationPermission | 'unsupported' }> => {
+      setDesktopNotificationsEnabled(enabled);
+      setDesktopEnabledState(isDesktopNotificationsEnabled());
+      if (enabled) {
+        const perm = await requestPermission({ force: true });
+        return { enabled: true, permission: perm };
+      }
+      return { enabled: false, permission: getDesktopNotificationPermission() };
+    },
+    [requestPermission]
+  );
 
-            try {
-                // Only fire when the tab is not active
-                if (document.visibilityState === 'visible') return;
+  /**
+   * Shows a desktop notification if enabled, permission is granted, and Staffly
+   * is running in a background tab, minimized browser window, or unfocused window.
+   */
+  const sendDesktopNotification = useCallback(
+    async (title: string, options?: SendDesktopNotificationOptions): Promise<boolean> => {
+      const payload: DesktopNotificationPayload = {
+        title,
+        body: options?.body,
+        tag: options?.tag,
+        url: options?.url,
+        state: options?.state,
+        notificationId: options?.notificationId,
+        type: options?.type,
+        force: options?.force,
+      };
+      return showNativeDesktopNotification(payload);
+    },
+    []
+  );
 
-                const n = new Notification(title, {
-                    icon: '/favicon.ico',
-                    badge: '/favicon.ico',
-                    silent: true, // We play our own sound via Web Audio API
-                    ...options,
-                });
-
-                // Auto-close after 5 seconds
-                setTimeout(() => n.close(), 5000);
-            } catch (e) {
-                if (import.meta.env.DEV) {
-                    console.warn('[useDesktopNotification] Failed to show notification:', e);
-                }
-            }
-        },
-        [requestPermission],
-    );
-
-    return { sendDesktopNotification, requestPermission };
+  return {
+    supported,
+    permission,
+    desktopEnabled,
+    setDesktopEnabled,
+    sendDesktopNotification,
+    requestPermission,
+  };
 }

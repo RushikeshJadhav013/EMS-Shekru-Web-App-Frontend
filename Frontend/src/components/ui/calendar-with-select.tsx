@@ -4,8 +4,8 @@ import { Calendar } from "@/components/ui/calendar";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DayPicker } from "react-day-picker";
-import { nowIST } from "@/utils/timezone";
 import { useHolidays } from "@/contexts/HolidayContext";
+import { extractCalendarYMD, getISTTodayAsLocalPickerDate } from "@/utils/istCalendar";
 import { cn } from "@/lib/utils";
 
 type CalendarWithSelectProps = React.ComponentProps<typeof DayPicker> & {
@@ -16,7 +16,7 @@ type CalendarWithSelectProps = React.ComponentProps<typeof DayPicker> & {
 };
 
 export function CalendarWithSelect({
-  currentMonth = nowIST(),
+  currentMonth = getISTTodayAsLocalPickerDate(),
   onMonthChange,
   minDate,
   showHolidayIndicator = true,
@@ -70,12 +70,12 @@ export function CalendarWithSelect({
     return currentYear < minYear || (currentYear === minYear && currentMonthIndex <= minMonthIndex);
   }, [minDate, currentYear, currentMonthIndex]);
 
-  // Create modifiers for holidays
+  // Create modifiers for holidays using IST calendar keys
   const modifiers = React.useMemo(() => {
     const holidayDates: Record<string, boolean> = {};
     holidays.forEach((holiday) => {
-      const dateKey = holiday.date.toISOString().split('T')[0];
-      holidayDates[dateKey] = true;
+      const dateKey = extractCalendarYMD(holiday.date);
+      if (dateKey) holidayDates[dateKey] = true;
     });
     return holidayDates;
   }, [holidays]);
@@ -83,8 +83,8 @@ export function CalendarWithSelect({
   const modifiersClassNames = React.useMemo(() => {
     const classNameMap: Record<string, string> = {};
     holidays.forEach((holiday) => {
-      const dateKey = holiday.date.toISOString().split('T')[0];
-      classNameMap[dateKey] = "holiday-day";
+      const dateKey = extractCalendarYMD(holiday.date);
+      if (dateKey) classNameMap[dateKey] = "holiday-day";
     });
     return classNameMap;
   }, [holidays]);

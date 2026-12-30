@@ -60,10 +60,26 @@ import {
   Video,
   RefreshCcw,
   ArrowRight,
+  BellRing,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiService, API_BASE_URL } from "@/lib/api";
-import { formatDateIST } from "@/utils/timezone";
+import {
+  formatCalendarYMD,
+  formatInstantInIST,
+} from "@/utils/istCalendar";
+import { useISTTodayYMD } from "@/hooks/useServerTime";
+import {
+  extractTaskBackendOverdue,
+  resolveEffectiveTaskStatus,
+  resolveTaskOverdue,
+} from "@/utils/taskOverdue";
+import {
+  normalizeMeetingListResponse,
+  normalizeMeetingReminderMinutes,
+  normalizeMeetingReminderSentAt,
+} from "@/utils/meetingReminders";
+import { formatReminderDurationLabel } from "@/utils/meetingReminderUI";
 
 const TASK_STATUSES = [
   "Pending",
@@ -114,6 +130,20 @@ interface Employee {
 // ─────────────────────────────────────────
 // Task form component — Multi-assignee
 // ─────────────────────────────────────────
+interface TaskFormError {
+  task_name?: string;
+  start_date?: string;
+  due_date?: string;
+  assigned_to_ids?: string;
+}
+
+interface CreateFormErrors {
+  name?: string;
+  start_date?: string;
+  end_date?: string;
+  tasks?: Record<number, TaskFormError>;
+}
+
 interface TaskFormSectionProps {
   taskList: TaskFormRow[];
   assignableEmployees: Employee[];
@@ -121,6 +151,7 @@ interface TaskFormSectionProps {
   toggleTaskAssignee: (index: number, userId: number) => void;
   removeTaskRow: (index: number) => void;
   addTaskRow: () => void;
+  taskErrors?: Record<number, TaskFormError>;
 }
 
 const TaskFormSection = ({
@@ -130,150 +161,245 @@ const TaskFormSection = ({
   toggleTaskAssignee,
   removeTaskRow,
   addTaskRow,
+  taskErrors,
 }: TaskFormSectionProps) => {
   return (
     <div className="space-y-4">
-      <div className="space-y-3 prose-slate overflow-x-auto scrollbar-visible pb-2 px-1">
-        <div className="min-w-[800px] space-y-3">
-          {taskList.map((task, index) => (
-            <div
-              key={index}
-              className="p-3 bg-slate-50 dark:bg-slate-900 rounded-xl border-2 border-[#000000] space-y-3 shadow-sm"
-            >
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                <div className="md:col-span-6 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight pl-1">Name</p>
-                  <Input
-                    placeholder="Task name *"
-                    value={task.task_name}
-                    onChange={(e) =>
-                      updateTaskRow(index, "task_name", e.target.value)
-                    }
-                    className="h-12 shadow-inner text-sm"
-                  />
-                </div>
-                <div className="md:col-span-6 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight pl-1">Priority</p>
-                  <div className="flex gap-2">
-                    <Select
-                      value={task.priority}
-                      onValueChange={(v) => updateTaskRow(index, "priority", v)}
-                    >
-                      <SelectTrigger className="h-12 text-sm shadow-inner">
-                        <SelectValue placeholder="Priority" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {PRIORITY_OPTIONS.map((opt) => (
-                          <SelectItem key={opt} value={opt}>
-                            {opt}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-
-                    {taskList.length > 1 && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-12 w-12 hover:bg-red-50 hover:text-red-600 border border-slate-100 dark:border-slate-800 rounded-lg flex-shrink-0"
-                        onClick={() => removeTaskRow(index)}
-                      >
-                        <Trash2 className="h-5 w-5" />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                <div className="md:col-span-6 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight pl-1">Start Date</p>
-                  <Input
-                    type="date"
-                    value={task.start_date || ""}
-                    onChange={(e) =>
-                      updateTaskRow(index, "start_date", e.target.value)
-                    }
-                    className="h-12 shadow-inner text-sm"
-                  />
-                </div>
-                <div className="md:col-span-6 space-y-1.5">
-                  <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-tight pl-1">Due Date</p>
-                  <Input
-                    type="date"
-                    value={task.due_date || ""}
-                    onChange={(e) =>
-                      updateTaskRow(index, "due_date", e.target.value)
-                    }
-                    className="h-12 shadow-inner text-sm"
-                  />
-                </div>
-
+      <div className="space-y-3.5">
+        {taskList.map((task, index) => {
+          const rowError = taskErrors?.[index];
+          return (
+          <div
+            key={index}
+            className="p-4 bg-slate-50/70 dark:bg-slate-900/60 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3.5 shadow-sm transition-all hover:border-slate-300 dark:hover:border-slate-700"
+          >
+            {/* Task Card Header */}
+            <div className="flex items-center justify-between pb-2 border-b border-slate-200/60 dark:border-slate-800/60">
+              <div className="flex items-center gap-2">
+                <span className="flex h-5 w-5 rounded-full bg-violet-100 dark:bg-violet-900/50 text-violet-600 dark:text-violet-400 text-xs items-center justify-center font-bold">
+                  {index + 1}
+                </span>
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wide">
+                  Task #{index + 1}
+                </span>
               </div>
-              {/* Description */}
-              <Input
-                placeholder="Description (optional)"
-                value={task.description || ""}
-                onChange={(e) =>
-                  updateTaskRow(index, "description", e.target.value)
-                }
-                className="text-xs shadow-inner"
-              />
-              {/* Multi-employee assignee */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                    Assign to employees *
+              {taskList.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg flex items-center gap-1"
+                  onClick={() => removeTaskRow(index)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remove</span>
+                </Button>
+              )}
+            </div>
+
+            {/* Main Form Fields */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 min-w-0">
+              {/* Task Name */}
+              <div className="sm:col-span-8 space-y-1.5 min-w-0">
+                <Label htmlFor={`task-name-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                  Task Name <span className="text-red-500 font-bold">*</span>
+                </Label>
+                <Input
+                  id={`task-name-${index}`}
+                  placeholder="e.g. Design Landing Page UI"
+                  value={task.task_name}
+                  onChange={(e) =>
+                    updateTaskRow(index, "task_name", e.target.value)
+                  }
+                  aria-invalid={Boolean(rowError?.task_name)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.task_name
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
+                />
+                {rowError?.task_name && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.task_name}
                   </p>
+                )}
+              </div>
+
+              {/* Priority */}
+              <div className="sm:col-span-4 space-y-1.5 min-w-0">
+                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Priority
+                </Label>
+                <Select
+                  value={task.priority}
+                  onValueChange={(v) => updateTaskRow(index, "priority", v)}
+                >
+                  <SelectTrigger className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500">
+                    <SelectValue placeholder="Priority" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {PRIORITY_OPTIONS.map((opt) => (
+                      <SelectItem key={opt} value={opt}>
+                        {opt}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {/* Start Date */}
+              <div className="sm:col-span-6 space-y-1.5 min-w-0">
+                <Label htmlFor={`task-start-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  <span>Start Date</span>
+                  <span className="text-red-500 font-bold">*</span>
+                </Label>
+                <Input
+                  id={`task-start-${index}`}
+                  type="date"
+                  value={task.start_date || ""}
+                  onChange={(e) =>
+                    updateTaskRow(index, "start_date", e.target.value)
+                  }
+                  aria-invalid={Boolean(rowError?.start_date)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.start_date
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
+                />
+                {rowError?.start_date && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.start_date}
+                  </p>
+                )}
+              </div>
+
+              {/* Due Date */}
+              <div className="sm:col-span-6 space-y-1.5 min-w-0">
+                <Label htmlFor={`task-due-${index}`} className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  <span>Due Date</span>
+                  <span className="text-red-500 font-bold">*</span>
+                </Label>
+                <Input
+                  id={`task-due-${index}`}
+                  type="date"
+                  value={task.due_date || ""}
+                  onChange={(e) =>
+                    updateTaskRow(index, "due_date", e.target.value)
+                  }
+                  aria-invalid={Boolean(rowError?.due_date)}
+                  className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                    rowError?.due_date
+                      ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                      : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                  }`}
+                />
+                {rowError?.due_date && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.due_date}
+                  </p>
+                )}
+              </div>
+
+              {/* Description */}
+              <div className="sm:col-span-12 space-y-1.5 min-w-0">
+                <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Description <span className="text-slate-400 font-normal">(optional)</span>
+                </Label>
+                <Input
+                  placeholder="Brief description of task requirements and deliverables..."
+                  value={task.description || ""}
+                  onChange={(e) =>
+                    updateTaskRow(index, "description", e.target.value)
+                  }
+                  className="w-full h-10 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-violet-500"
+                />
+              </div>
+
+              {/* Assign to Employees */}
+              <div className="sm:col-span-12 space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <Label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Users className="h-3.5 w-3.5 shrink-0 text-violet-500" /> Assign To Team Member(s) <span className="text-red-500 font-bold">*</span>
+                  </Label>
                   {task.assigned_to_ids.length > 0 && (
-                    <Badge className="text-[10px] bg-violet-600 text-white border-0 px-2 py-0.5">
+                    <Badge className="text-[11px] bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300 border-0 px-2 py-0.5 font-medium">
                       {task.assigned_to_ids.length} selected
                     </Badge>
                   )}
                 </div>
-                <div className="max-h-40 overflow-y-auto border-2 border-[#000000] rounded-xl divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-950 shadow-inner">
+
+                <div
+                  id={`task-assignees-${index}`}
+                  tabIndex={-1}
+                  className={`max-h-36 overflow-y-auto border rounded-xl divide-y divide-slate-100 dark:divide-slate-800/60 bg-white dark:bg-slate-950 shadow-inner focus:outline-none ${
+                    rowError?.assigned_to_ids
+                      ? "border-red-500 ring-1 ring-red-500"
+                      : "border-slate-200 dark:border-slate-800"
+                  }`}
+                >
                   {assignableEmployees.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-6 text-slate-400 gap-1">
+                    <div className="flex flex-col items-center justify-center py-5 text-slate-400 gap-1">
                       <User className="h-5 w-5 opacity-20" />
-                      <p className="text-[10px]">No employees found.</p>
+                      <p className="text-xs">No team members available. Add team members in Step 2.</p>
                     </div>
                   ) : (
-                    assignableEmployees.map((emp) => (
-                      <label
-                        key={emp.user_id}
-                        className="flex items-center gap-2.5 px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-900 cursor-pointer transition-colors"
-                      >
-                        <Checkbox
-                          checked={task.assigned_to_ids.includes(emp.user_id)}
-                          onCheckedChange={() =>
-                            toggleTaskAssignee(index, emp.user_id)
-                          }
-                          className="h-5 w-5 data-[state=checked]:bg-violet-600 data-[state=checked]:border-violet-600"
-                        />
-                        <div className="h-6 w-6 rounded-full bg-gradient-to-br from-violet-400 to-indigo-500 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 shadow-sm">
-                          {emp.name?.[0]?.toUpperCase()}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
-                            {emp.name}
-                          </p>
-                          <p className="text-[10px] text-slate-400 capitalize truncate">
-                            {emp.role || "Employee"}
-                          </p>
-                        </div>
-                      </label>
-                    ))
+                    assignableEmployees.map((emp) => {
+                      const isChecked = task.assigned_to_ids.includes(emp.user_id);
+                      return (
+                        <label
+                          key={emp.user_id}
+                          className={`flex items-center gap-2.5 px-3 py-2 cursor-pointer transition-colors ${isChecked
+                            ? "bg-violet-50/60 dark:bg-violet-950/30"
+                            : "hover:bg-slate-50 dark:hover:bg-slate-900"
+                            }`}
+                        >
+                          <Checkbox
+                            checked={isChecked}
+                            onCheckedChange={() =>
+                              toggleTaskAssignee(index, emp.user_id)
+                            }
+                            className="h-4 w-4 data-[state=checked]:bg-violet-600 data-[state=checked]:border-violet-600 rounded"
+                          />
+                          <div className="h-6 w-6 rounded-full bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0 shadow-sm">
+                            {emp.name?.[0]?.toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                              {emp.name}
+                            </p>
+                            {(emp.role || emp.department) && (
+                              <p className="text-[10px] text-slate-400 capitalize truncate">
+                                {[emp.role, emp.department].filter(Boolean).join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })
                   )}
                 </div>
+                {rowError?.assigned_to_ids && (
+                  <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                    {rowError.assigned_to_ids}
+                  </p>
+                )}
               </div>
             </div>
-          ))}
-        </div>
+          </div>
+          );
+        })}
       </div>
-      <Button
-        variant="outline"
 
+      <Button
+        type="button"
+        variant="outline"
         onClick={addTaskRow}
-        className="gap-2 w-full border-dashed py-5 border-slate-300 dark:border-slate-600 text-slate-500 hover:text-violet-600 hover:border-violet-300 hover:bg-violet-50 transition-all rounded-xl"
+        className="w-full py-5 border-2 border-dashed border-violet-200 dark:border-violet-900/50 text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-violet-950/30 hover:border-violet-400 transition-all rounded-xl font-medium flex items-center justify-center gap-2"
       >
-        <Plus className="h-5 w-5" /> Add Another Task Row
+        <Plus className="h-4 w-4" /> Add Another Task Row
       </Button>
     </div>
   );
@@ -303,6 +429,9 @@ interface ProjectTask {
   assigned_by?: number | string;
   assigned_by_name?: string;
   priority?: "Low" | "Medium" | "High" | "Urgent";
+  rawStatus?: string;
+  isOverdue?: boolean | null;
+  is_overdue?: boolean | null;
   status:
   | "Pending"
   | "In Progress"
@@ -319,6 +448,10 @@ interface ProjectMeeting {
   start_time: string;
   end_time: string;
   meeting_url: string;
+  reminder_minutes?: number | null;
+  reminder_sent_at?: string | null;
+  reminderMinutes?: number | null;
+  reminderSentAt?: string | null;
 }
 
 interface Project {
@@ -441,22 +574,94 @@ function statusColor(s?: string) {
 }
 
 const normalizeRole = (role: string | null | undefined): string => {
-  const normalized = role?.trim().toLowerCase();
-  switch (normalized) {
-    case "admin":
-      return "admin";
-    case "hr":
-      return "hr";
-    case "manager":
-      return "manager";
-    case "teamlead":
-    case "team_lead":
-      return "team_lead";
-    case "employee":
-    default:
-      return "employee";
+  const normalized = role?.trim().toLowerCase().replace(/[\s-]+/g, "_") || "";
+  if (normalized === "admin") return "admin";
+  if (normalized === "hr") return "hr";
+  if (normalized === "manager") return "manager";
+  if (normalized === "teamlead" || normalized === "team_lead" || normalized.includes("lead")) {
+    return "team_lead";
   }
+  return "employee";
 };
+
+function formatSafeDate(date?: string | null, pattern = "MMM dd, yyyy"): string {
+  return formatCalendarYMD(date, pattern, "—");
+}
+
+function normalizeProjectTask(
+  t: any,
+  membersList: Array<{ user_id?: number | string; name?: string }> = [],
+  employeesList: Employee[] = [],
+): ProjectTask {
+  const rawStatus = t.status || "Pending";
+  const normStatus = normalizeStatus(rawStatus);
+  const backendIsOverdue = extractTaskBackendOverdue(t);
+  let effectiveStatus = rawStatus;
+
+  if (normStatus !== "Archived") {
+    const resolvedStatusKey = resolveEffectiveTaskStatus({
+      is_overdue: backendIsOverdue,
+      status: rawStatus,
+      due_date: t.due_date,
+    });
+    if (resolvedStatusKey === "overdue") {
+      effectiveStatus = "Overdue";
+    } else if (resolvedStatusKey === "in-progress") {
+      effectiveStatus = "In Progress";
+    } else if (resolvedStatusKey === "completed") {
+      effectiveStatus = "Completed";
+    } else if (resolvedStatusKey === "cancelled") {
+      effectiveStatus = "Cancelled";
+    } else {
+      effectiveStatus = "Pending";
+    }
+  }
+
+  const assigneeId = t.assigned_to ?? t.user_id;
+  const matchedAssignee =
+    assigneeId !== undefined && assigneeId !== null
+      ? membersList.find((m) => String(m.user_id) === String(assigneeId)) ||
+        employeesList.find((e) => String(e.user_id) === String(assigneeId))
+      : undefined;
+
+  const matchedAssigner =
+    t.assigned_by !== undefined && t.assigned_by !== null
+      ? membersList.find((m) => String(m.user_id) === String(t.assigned_by)) ||
+        employeesList.find((e) => String(e.user_id) === String(t.assigned_by))
+      : undefined;
+
+  const resolvedAssignedToName =
+    t.assigned_to_name ||
+    t.assignee_name ||
+    t.assigned_name ||
+    t.employee_name ||
+    t.user_name ||
+    (t.assigned_to_first_name
+      ? `${t.assigned_to_first_name} ${t.assigned_to_last_name || ""}`.trim()
+      : null) ||
+    matchedAssignee?.name ||
+    undefined;
+
+  const resolvedAssignedByName =
+    (t.assigned_by_name && isNaN(Number(t.assigned_by_name))
+      ? t.assigned_by_name
+      : null) ||
+    matchedAssigner?.name ||
+    t.assigned_by_name ||
+    undefined;
+
+  return {
+    ...t,
+    task_id: t.task_id ?? t.id,
+    task_name: t.task_name || t.title || t.name || "Untitled Task",
+    assigned_to_name: resolvedAssignedToName,
+    assigned_by_name: resolvedAssignedByName,
+    rawStatus,
+    isOverdue: backendIsOverdue,
+    is_overdue: backendIsOverdue,
+    status: effectiveStatus,
+  };
+}
 
 function statusLabel(s?: string) {
   const status = normalizeStatus(s);
@@ -490,42 +695,37 @@ function TaskRow({
   onPass?: (task: ProjectTask) => void;
 }) {
   const { user } = useAuth();
+  const syncedTodayYMD = useISTTodayYMD();
   const id = task.task_id ?? task.id ?? 0;
 
-  // Detect overdue automatically
+  // Detect overdue using backend `is_overdue` first with Asia/Kolkata calendar fallback
   const isOverdue = useMemo(() => {
-    const status = normalizeStatus(task.status);
-    if (status === "Completed" || status === "Cancelled")
-      return false;
-    if (!task.due_date) return false;
-    const due = new Date(task.due_date);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return due < today;
-  }, [task.due_date, task.status]);
+    return resolveTaskOverdue(task, { todayISTOverride: syncedTodayYMD });
+  }, [task, syncedTodayYMD]);
 
   const effectiveStatus = isOverdue
     ? "Overdue"
-    : normalizeStatus(task.status) === "todo"
-      ? "Pending"
-      : normalizeStatus(task.status);
+    : (() => {
+        const s = normalizeStatus(task.rawStatus ?? task.status);
+        if (s === "todo" || s === "Overdue") return "Pending";
+        return s;
+      })();
 
   // Buttons Need to Appear For Person Who Assigned Tasks or has management role
-  const normalizedUserRole = useMemo(() => {
-    const role = user?.role?.toLowerCase() || "";
-    if (role === "admin") return "admin";
-    if (role === "hr") return "hr";
-    if (role.includes("manager")) return "manager";
-    if (role.includes("lead")) return "team_lead";
-    return "employee";
-  }, [user?.role]);
+  const normalizedUserRole = useMemo(
+    () => normalizeRole(user?.role),
+    [user?.role],
+  );
+  const isTeamLead = normalizedUserRole === "team_lead";
 
-  // isAssigner: user is admin/hr/manager/team_lead OR the person who assigned the task
+  // isAssigner: user is admin/hr/manager OR the person who assigned the task
   const isAssigner = Boolean(
     user?.id &&
     (String(task.assigned_by) === String(user.id) ||
-      ["admin", "hr", "manager", "team_lead"].includes(normalizedUserRole))
+      ["admin", "hr", "manager"].includes(normalizedUserRole))
   );
+  // Hide Edit, Reassign/Refresh, and Delete action icons from Team Lead profile only
+  const canEditOrManageTaskRow = !isTeamLead && isAssigner;
   // isAssignee: the task is directly assigned to the logged-in user
   const isAssignedToMe = String(task.user_id || task.assigned_to) === String(user?.id);
 
@@ -577,10 +777,10 @@ function TaskRow({
         </div>
       </TableCell>
       <TableCell className="text-xs font-bold text-slate-600 dark:text-slate-400 tabular-nums">
-        {task.start_date ? formatDateIST(task.start_date, "MMM dd, yyyy") : "—"}
+        {formatSafeDate(task.start_date)}
       </TableCell>
       <TableCell className={`text-xs font-bold tabular-nums ${isOverdue ? 'text-red-600' : 'text-slate-600 dark:text-slate-400'}`}>
-        {task.due_date ? formatDateIST(task.due_date, "MMM dd, yyyy") : "—"}
+        {formatSafeDate(task.due_date)}
       </TableCell>
       <TableCell>
         {(canManageProjects || isAssignedToMe || isAssigner) ? (
@@ -648,7 +848,7 @@ function TaskRow({
               <ArrowRight className="h-4 w-4" />
             </Button>
           )}
-          {isAssigner && (
+          {canEditOrManageTaskRow && (
             <>
               {onEdit && (
                 <Button
@@ -738,14 +938,21 @@ function ProjectCard({
   onPassTask?: (task: ProjectTask) => void;
 }) {
   const { user } = useAuth();
+  const syncedTodayYMD = useISTTodayYMD();
   const [expanded, setExpanded] = useState(false);
   const tasks = project.tasks || [];
   const members = project.members || [];
   const todoCount = tasks.filter((t) => {
-    const s = normalizeStatus(t.status);
-    return s === "Pending" || s === "todo" || s === "Overdue";
+    const s = normalizeStatus(t.rawStatus ?? t.status);
+    return (
+      s === "Pending" ||
+      s === "todo" ||
+      resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD })
+    );
   }).length;
-  const overdueCount = tasks.filter((t) => normalizeStatus(t.status) === "Overdue").length;
+  const overdueCount = tasks.filter((t) =>
+    resolveTaskOverdue(t, { todayISTOverride: syncedTodayYMD }),
+  ).length;
   const completedCount = tasks.filter((t) => normalizeStatus(t.status) === "Completed").length;
   const cancelledCount = tasks.filter((t) => normalizeStatus(t.status) === "Cancelled").length;
 
@@ -754,50 +961,57 @@ function ProjectCard({
       <CardContent className="p-0">
         {/* ── Card Header ── */}
         <div className="p-5">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} className="truncate">
+          <div className="flex flex-col lg:grid lg:grid-cols-[minmax(0,1.35fr)_175px_minmax(0,1fr)] lg:items-center gap-4 lg:gap-6 min-w-0">
+            <div className="min-w-0 w-full">
+              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                <h3
+                  style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}
+                  className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]"
+                >
                   {project.name}
                 </h3>
                 <Badge
-                  className={`capitalize border-0 text-[12px] px-2 py-0.5 ${statusColor(project.status)}`}
+                  className={`shrink-0 capitalize border-0 text-[12px] px-2 py-0.5 ${statusColor(project.status)}`}
                 >
                   {statusLabel(project.status)}
                 </Badge>
               </div>
               {project.description && (
-                <p style={{ color: "#000000", fontSize: "12px" }} className="mt-1 line-clamp-2">
+                <p
+                  style={{ color: "#000000", fontSize: "12px" }}
+                  className="mt-1 line-clamp-2 break-words [overflow-wrap:anywhere] overflow-hidden leading-relaxed"
+                >
                   {project.description}
                 </p>
               )}
               {/* Dates */}
               {(project.start_date || project.end_date) && (
-                <div className="flex items-center gap-3 mt-2"
-                  style={{ color: "#000000", fontSize: "12px" }}>
+                <div
+                  className="flex flex-wrap items-center gap-3 mt-2 min-w-0"
+                  style={{ color: "#000000", fontSize: "12px" }}
+                >
                   <span className="flex items-center gap-1">
-                    <CalendarDays className="h-3 w-3" />
-                    {project.start_date
-                      ? formatDateIST(project.start_date, "MMM dd, yyyy")
-                      : "—"}
+                    <CalendarDays className="h-3 w-3 shrink-0" />
+                    {formatSafeDate(project.start_date, "MMM dd, yyyy")}
                     {" → "}
-                    {project.end_date
-                      ? formatDateIST(project.end_date, "MMM dd, yyyy")
-                      : "—"}
+                    {formatSafeDate(project.end_date, "MMM dd, yyyy")}
                   </span>
                 </div>
               )}
               {/* Person in Charge */}
               {(project.person_in_charge_name || project.pic_name) && (
-                <div className="flex items-center gap-1.5 mt-2 bg-indigo-50 dark:bg-indigo-900/20 px-2 py-0.5 rounded-md w-fit border border-indigo-100 dark:border-indigo-800">
-                  <User className="h-3 w-3 text-indigo-500" />
-                  <span style={{ color: "#000000", fontSize: "12px", fontWeight: "bold" }} className="uppercase tracking-tighter">
+                <div className="flex items-center gap-1.5 mt-2 bg-indigo-50 dark:bg-indigo-900/20 px-2 py-0.5 rounded-md w-fit max-w-full border border-indigo-100 dark:border-indigo-800">
+                  <User className="h-3 w-3 shrink-0 text-indigo-500" />
+                  <span
+                    style={{ color: "#000000", fontSize: "12px", fontWeight: "bold" }}
+                    className="uppercase tracking-tighter truncate"
+                  >
                     PIC: {project.person_in_charge_name || project.pic_name}
                   </span>
                 </div>
               )}
             </div>
-            <div className="flex-1 flex justify-center">
+            <div className="flex lg:justify-center shrink-0">
               {(() => {
                 const role = normalizeRole(user?.role);
                 const isPIC = String(user?.id) === String(project.person_in_charge_id || project.pic_id);
@@ -808,33 +1022,33 @@ function ProjectCard({
                     value={normalizeStatus(project.status)}
                     onValueChange={(v) => onProjectStatusChange(project.project_id, v)}
                   >
-                    <SelectTrigger className="h-7 border-none bg-slate-50 dark:bg-slate-900/40 rounded-full px-1.5 text-[9px] font-bold uppercase tracking-tighter w-fit min-w-[75px] focus:ring-0 shadow-sm border-slate-100 dark:border-slate-800">
+                    <SelectTrigger className="h-8 w-auto min-w-[140px] max-w-full border border-black bg-slate-50 dark:bg-slate-900/40 rounded-full px-3 py-1 text-xs font-extrabold uppercase tracking-wide whitespace-nowrap focus:ring-0 shadow-sm [&>span]:!flex [&>span]:items-center [&>span]:gap-1.5 [&>span]:whitespace-nowrap">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="rounded-xl shadow-xl border-slate-100 dark:border-slate-800">
-                      <SelectItem value="Pending">
-                        <span className="flex items-center gap-1 text-amber-600 text-[9px] font-black uppercase">
-                          <Clock className="h-3 w-3" /> Pending
+                      <SelectItem value="Pending" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-amber-600 text-xs font-extrabold uppercase">
+                          <Clock className="h-3.5 w-3.5 shrink-0" /> Pending
                         </span>
                       </SelectItem>
-                      <SelectItem value="In Progress">
-                        <span className="flex items-center gap-1 text-blue-600 text-[9px] font-black uppercase">
-                          <Clock className="h-3 w-3" /> In Progress
+                      <SelectItem value="In Progress" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-blue-600 text-xs font-extrabold uppercase">
+                          <Clock className="h-3.5 w-3.5 shrink-0" /> In Progress
                         </span>
                       </SelectItem>
-                      <SelectItem value="Completed">
-                        <span className="flex items-center gap-1 text-emerald-600 text-[9px] font-black uppercase">
-                          <CheckCircle2 className="h-3 w-3" /> Completed
+                      <SelectItem value="Completed" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-emerald-600 text-xs font-extrabold uppercase">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" /> Completed
                         </span>
                       </SelectItem>
-                      <SelectItem value="Archived">
-                        <span className="flex items-center gap-1 text-slate-600 text-[9px] font-black uppercase">
-                          <ArchiveIcon className="h-3 w-3" /> Archived
+                      <SelectItem value="Archived" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-slate-600 text-xs font-extrabold uppercase">
+                          <ArchiveIcon className="h-3.5 w-3.5 shrink-0" /> Archived
                         </span>
                       </SelectItem>
-                      <SelectItem value="Cancelled">
-                        <span className="flex items-center gap-1 text-red-600 text-[9px] font-black uppercase">
-                          <XCircle className="h-3 w-3" /> Cancelled
+                      <SelectItem value="Cancelled" className="cursor-pointer py-1.5">
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-red-600 text-xs font-extrabold uppercase">
+                          <XCircle className="h-3.5 w-3.5 shrink-0" /> Cancelled
                         </span>
                       </SelectItem>
                     </SelectContent>
@@ -843,7 +1057,7 @@ function ProjectCard({
             </div>
 
             {/* Actions */}
-            <div className="flex-1 flex items-center justify-end gap-1 flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-start lg:justify-end gap-1 shrink-0">
               <Button
                 variant="ghost"
                 size="icon"
@@ -1039,29 +1253,9 @@ function ProjectCard({
                   role === "team_lead" || // Team Lead (on every project)
                   (role === "manager" && isPIC); // Manager PIC
 
-                if (canAddMember) {
-                  return (
-                    <button
-                      onClick={onManageMembers}
-                      className="flex items-center justify-center h-6 w-6 rounded-full hover:bg-blue-50 text-blue-600 hover:text-blue-700 transition-colors"
-                      title="Add Member"
-                    >
-                      <UserPlus className="h-4 w-4" />
-                    </button>
-                  );
-                }
                 return null;
               })()}
-
-              {/* Full View Details Link (Always visible for all profiles) */}
-              <button
-                onClick={onView}
-                className="flex items-center gap-1.5 font-bold hover:underline decoration-violet-300 underline-offset-4"
-                style={{ color: "#2563EB", fontSize: "12px" }}
-              >
-                <Eye className="h-4 w-4" />
-                View details
-              </button>
+            
             </div>
           </div>
         </div>
@@ -1119,6 +1313,8 @@ export default function ProjectManagement() {
   const [memberSearch, setMemberSearch] = useState("");
   // Task list (for create + assign dialog)
   const [taskList, setTaskList] = useState<TaskFormRow[]>([emptyTask()]);
+  const [createErrors, setCreateErrors] = useState<CreateFormErrors>({});
+  const [assignTaskErrors, setAssignTaskErrors] = useState<Record<number, TaskFormError>>({});
   // Manage members dialog
   const [addMemberId, setAddMemberId] = useState("");
 
@@ -1137,16 +1333,25 @@ export default function ProjectManagement() {
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 8;
+  const syncedTodayYMD = useISTTodayYMD();
+  const lastISTDateRef = React.useRef<string>(syncedTodayYMD);
 
   const fetchProjects = async () => {
     setIsLoading(true);
     try {
       const data = await apiService.getProjects();
-      const projectList = Array.isArray(data) ? data : data?.projects || [];
-      const normalizedProjects = projectList.map((p: any) => ({
-        ...p,
-        members: (p.members || []).map((m: any) => ({
+      const projectList = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.projects)
+          ? data.projects
+          : Array.isArray(data?.data)
+            ? data.data
+            : [];
+      const normalizedProjects = projectList.map((p: any) => {
+        const pId = p.project_id ?? p.id;
+        const normalizedMembers = (p.members || []).map((m: any) => ({
           ...m,
+          role: m.role || m.user_role || m.project_role || "member",
           name:
             m.name ||
             m.employee_name ||
@@ -1162,33 +1367,10 @@ export default function ProjectManagement() {
             m.position ||
             m.title ||
             null,
-        })),
-        tasks: (p.tasks || [])
-          .map((t: any) => {
-            const normStatus = normalizeStatus(t.status || "Pending");
-            let effectiveStatus = t.status || "Pending";
+        }));
 
-            // Detect overdue automatically
-            if (
-              normStatus !== "Completed" &&
-              normStatus !== "Cancelled" &&
-              t.due_date
-            ) {
-              const due = new Date(t.due_date);
-              const today = new Date();
-              today.setHours(0, 0, 0, 0);
-              if (due < today) {
-                effectiveStatus = "Overdue";
-              }
-            }
-
-            return {
-              ...t,
-              status: effectiveStatus,
-            };
-          })
+        const normalizedTasks = (p.tasks || [])
           .filter((t: any) => {
-            const pId = p.project_id || p.id;
             const tPid =
               t.project_id ??
               t.projectId ??
@@ -1197,8 +1379,16 @@ export default function ProjectManagement() {
             // If task has no project ID info, we assume it belongs if it was returned in the project's payload
             if (tPid === undefined || tPid === null) return true;
             return String(tPid) === String(pId);
-          }),
-      }));
+          })
+          .map((t: any) => normalizeProjectTask(t, normalizedMembers, employees));
+
+        return {
+          ...p,
+          project_id: pId,
+          members: normalizedMembers,
+          tasks: normalizedTasks,
+        };
+      });
       setProjects(normalizedProjects);
     } catch (err: any) {
       toast({
@@ -1235,13 +1425,23 @@ export default function ProjectManagement() {
           };
         }),
       );
-    } catch (_) { }
+    } catch (error) {
+      console.error("Failed to fetch project employees:", error);
+    }
   };
 
   useEffect(() => {
     fetchProjects();
     fetchEmployees();
   }, []);
+
+  useEffect(() => {
+    if (!syncedTodayYMD || syncedTodayYMD === lastISTDateRef.current) {
+      return;
+    }
+    lastISTDateRef.current = syncedTodayYMD;
+    void fetchProjects();
+  }, [syncedTodayYMD]);
 
   const filteredProjects = useMemo(
     () =>
@@ -1279,7 +1479,19 @@ export default function ProjectManagement() {
     setSelectedMemberIds([]);
     setMemberSearch("");
     setTaskList([emptyTask()]);
+    setCreateErrors({});
     setAddMemberId("");
+  };
+
+  const focusErrorField = (elementId: string) => {
+    requestAnimationFrame(() => {
+      const target = document.getElementById(elementId);
+      if (!target) return;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (typeof target.focus === "function") {
+        target.focus({ preventScroll: true });
+      }
+    });
   };
 
   const toggleMember = (id: number) =>
@@ -1288,11 +1500,48 @@ export default function ProjectManagement() {
     );
 
   const addTaskRow = () => setTaskList((prev) => [...prev, emptyTask()]);
-  const updateTaskRow = (index: number, field: keyof TaskFormRow, value: any) =>
+  const updateTaskRow = (index: number, field: keyof TaskFormRow, value: any) => {
     setTaskList((prev) =>
       prev.map((t, i) => (i === index ? { ...t, [field]: value } : t)),
     );
-  const toggleTaskAssignee = (index: number, userId: number) =>
+    const clearRowErrors = (row: TaskFormError): TaskFormError => {
+      const nextRow = { ...row };
+      if (field === "task_name") {
+        delete nextRow.task_name;
+      } else if (field === "start_date") {
+        delete nextRow.start_date;
+        if (nextRow.due_date === "Due date cannot be earlier than start date.") {
+          delete nextRow.due_date;
+        }
+      } else if (field === "due_date") {
+        delete nextRow.due_date;
+      }
+      return nextRow;
+    };
+
+    if (field === "task_name" || field === "start_date" || field === "due_date") {
+      setCreateErrors((prev) => {
+        const current = prev.tasks?.[index];
+        if (!current) return prev;
+        const nextRow = clearRowErrors(current);
+        const nextTasks = { ...prev.tasks, [index]: nextRow };
+        if (Object.keys(nextRow).length === 0) delete nextTasks[index];
+        return {
+          ...prev,
+          tasks: Object.keys(nextTasks).length > 0 ? nextTasks : undefined,
+        };
+      });
+      setAssignTaskErrors((prev) => {
+        const current = prev[index];
+        if (!current) return prev;
+        const nextRow = clearRowErrors(current);
+        const next = { ...prev, [index]: nextRow };
+        if (Object.keys(nextRow).length === 0) delete next[index];
+        return next;
+      });
+    }
+  };
+  const toggleTaskAssignee = (index: number, userId: number) => {
     setTaskList((prev) =>
       prev.map((t, i) => {
         if (i !== index) return t;
@@ -1302,9 +1551,31 @@ export default function ProjectManagement() {
         return { ...t, assigned_to_ids: ids };
       }),
     );
+    setCreateErrors((prev) => {
+      if (!prev.tasks?.[index]?.assigned_to_ids) return prev;
+      const nextRow = { ...prev.tasks[index] };
+      delete nextRow.assigned_to_ids;
+      const nextTasks = { ...prev.tasks, [index]: nextRow };
+      if (Object.keys(nextRow).length === 0) delete nextTasks[index];
+      return {
+        ...prev,
+        tasks: Object.keys(nextTasks).length > 0 ? nextTasks : undefined,
+      };
+    });
+    setAssignTaskErrors((prev) => {
+      if (!prev[index]?.assigned_to_ids) return prev;
+      const nextRow = { ...prev[index] };
+      delete nextRow.assigned_to_ids;
+      const next = { ...prev, [index]: nextRow };
+      if (Object.keys(nextRow).length === 0) delete next[index];
+      return next;
+    });
+  };
   const removeTaskRow = (index: number) => {
     if (taskList.length === 1) return;
     setTaskList((prev) => prev.filter((_, i) => i !== index));
+    setCreateErrors((prev) => ({ ...prev, tasks: undefined }));
+    setAssignTaskErrors({});
   };
 
   const assignableEmployees = useMemo(() => {
@@ -1351,14 +1622,85 @@ export default function ProjectManagement() {
 
   // ── Handlers ──
   const handleCreate = async () => {
+    const errors: CreateFormErrors = {};
+    let firstErrorElementId: string | null = null;
+
     if (!formData.name.trim()) {
+      errors.name = "Project name is required.";
+      firstErrorElementId = "cp_name";
+    }
+
+    if (!formData.start_date) {
+      errors.start_date = "Start date is required.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_start";
+    }
+
+    if (!formData.end_date) {
+      errors.end_date = "End date is required.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_end";
+    } else if (
+      formData.start_date &&
+      formData.end_date < formData.start_date
+    ) {
+      errors.end_date = "End date cannot be earlier than start date.";
+      if (!firstErrorElementId) firstErrorElementId = "cp_end";
+    }
+
+    const taskErrs: Record<number, TaskFormError> = {};
+    taskList.forEach((t, index) => {
+      const hasTaskInput =
+        Boolean(t.task_name.trim()) ||
+        Boolean(t.description.trim()) ||
+        Boolean(t.start_date) ||
+        Boolean(t.due_date) ||
+        t.assigned_to_ids.length > 0;
+
+      if (!hasTaskInput && taskList.length === 1) {
+        return;
+      }
+
+      const rowErr: TaskFormError = {};
+      if (!t.task_name.trim()) {
+        rowErr.task_name = "Task name is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
+      }
+      if (!t.start_date) {
+        rowErr.start_date = "Start date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-start-${index}`;
+      }
+      if (!t.due_date) {
+        rowErr.due_date = "Due date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      } else if (t.start_date && t.due_date < t.start_date) {
+        rowErr.due_date = "Due date cannot be earlier than start date.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      }
+      if (t.assigned_to_ids.length === 0) {
+        rowErr.assigned_to_ids = "Please select at least one team member.";
+        if (!firstErrorElementId) firstErrorElementId = `task-assignees-${index}`;
+      }
+      if (Object.keys(rowErr).length > 0) {
+        taskErrs[index] = rowErr;
+      }
+    });
+
+    if (Object.keys(taskErrs).length > 0) {
+      errors.tasks = taskErrs;
+    }
+
+    if (errors.name || errors.start_date || errors.end_date || errors.tasks) {
+      setCreateErrors(errors);
       toast({
-        title: "Error",
-        description: "Project name is required",
+        title: "Missing Required Fields",
+        description: "Please fill in the highlighted required fields.",
         variant: "destructive",
       });
+      if (firstErrorElementId) {
+        focusErrorField(firstErrorElementId);
+      }
       return;
     }
+
     if (!formData.person_in_charge_id) {
       toast({
         title: "Error",
@@ -1367,6 +1709,8 @@ export default function ProjectManagement() {
       });
       return;
     }
+
+    setCreateErrors({});
     setIsCreating(true);
     try {
       // status mapping for creation
@@ -1412,7 +1756,7 @@ export default function ProjectManagement() {
 
         // 2. Assign tasks using Bulk API
         for (const t of taskList) {
-          if (!t.task_name.trim() || t.assigned_to_ids.length === 0) continue;
+          if (!t.task_name.trim() || !t.start_date || !t.due_date || t.assigned_to_ids.length === 0) continue;
 
           try {
             await apiService.assignBulkTasks({
@@ -1568,52 +1912,20 @@ export default function ProjectManagement() {
         return String(pId) === String(projectId);
       });
 
-      // Normalize task field names — backend may use `title` instead of `task_name`,
-      // and assignee name may be in several different fields
-      const tasks = tasksArr.map((t: any) => {
-        const normStatus = normalizeStatus(t.status || "Pending");
-        let effectiveStatus = t.status || "Pending";
-
-        // Detect overdue automatically
-        if (normStatus !== "Completed" && normStatus !== "Cancelled" && t.due_date) {
-          const due = new Date(t.due_date);
-          const now = new Date();
-          // Reset time to start of day for inclusive comparison if needed, 
-          // but here we just follow the same logic as TaskRow
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          if (due < today) {
-            effectiveStatus = "Overdue";
-          }
-        }
-
-        return {
-          ...t,
-          task_id: t.task_id || t.id,
-          task_name: t.task_name || t.title || t.name || "Untitled Task",
-          assigned_to_name:
-            t.assigned_to_name ||
-            t.assignee_name ||
-            t.assigned_name ||
-            t.employee_name ||
-            t.user_name ||
-            (t.assigned_to_first_name
-              ? `${t.assigned_to_first_name} ${t.assigned_to_last_name || ""}`.trim()
-              : null) ||
-            null,
-          status: effectiveStatus,
-        };
-      });
-
       // Normalise Meetings — getProjectMeetings returns any[] directly
       const meetingsRaw =
         meetingsRes.status === "fulfilled" ? meetingsRes.value : null;
-      const meetings: any[] = Array.isArray(meetingsRaw) ? meetingsRaw : [];
+      const meetings: ProjectMeeting[] = Array.isArray(meetingsRaw)
+        ? (normalizeMeetingListResponse(meetingsRaw, {
+            projectId,
+          }) as ProjectMeeting[])
+        : [];
 
       const localProject = projects.find((p) => p.project_id === projectId);
 
       const normalizedMembers = members.map((m: any) => ({
         ...m,
+        role: m.role || m.user_role || m.project_role || "member",
         name:
           m.name ||
           m.employee_name ||
@@ -1629,31 +1941,51 @@ export default function ProjectManagement() {
           m.position ||
           m.title ||
           employees.find((e) => String(e.user_id) === String(m.user_id))?.designation ||
+          m.user_role ||
           m.role ||
           "Member",
       }));
+
+      const effectiveMembers =
+        membersRes.status === "fulfilled"
+          ? normalizedMembers
+          : localProject?.members || [];
+
+      if (tasksRes.status === "rejected") {
+        console.warn("Failed to fetch project tasks:", tasksRes.reason);
+      }
+
+      const tasks = tasksArr.map((t: any) =>
+        normalizeProjectTask(t, effectiveMembers, employees),
+      );
+
+      const fallbackTasks = (
+        Array.isArray(projectData?.tasks)
+          ? projectData.tasks
+          : localProject?.tasks || []
+      ).map((t: any) => normalizeProjectTask(t, effectiveMembers, employees));
+
+      const resolvedTasks =
+        tasksRes.status === "fulfilled" ? tasks : fallbackTasks;
 
       const normalized: Project = {
         ...(localProject || {}),
         ...projectData,
         project_id: projectId,
-        members:
-          membersRes.status === "fulfilled"
-            ? normalizedMembers
-            : localProject?.members || [],
-        tasks: tasksRes.status === "fulfilled" ? tasks : localProject?.tasks || [],
+        members: effectiveMembers,
+        tasks: resolvedTasks,
         meetings:
           meetingsRes.status === "fulfilled"
             ? meetings
             : localProject?.meetings || [],
         member_count:
           projectData?.member_count ??
-          members.length ??
+          effectiveMembers.length ??
           localProject?.member_count ??
           0,
         task_count:
           projectData?.task_count ??
-          tasks.length ??
+          resolvedTasks.length ??
           localProject?.task_count ??
           0,
         person_in_charge_name:
@@ -1735,18 +2067,52 @@ export default function ProjectManagement() {
 
   const handleAssignTasks = async () => {
     if (!selectedProject) return;
+    const taskErrs: Record<number, TaskFormError> = {};
+    let firstErrorElementId: string | null = null;
+
+    taskList.forEach((t, index) => {
+      const rowErr: TaskFormError = {};
+      if (!t.task_name.trim()) {
+        rowErr.task_name = "Task name is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-name-${index}`;
+      }
+      if (!t.start_date) {
+        rowErr.start_date = "Start date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-start-${index}`;
+      }
+      if (!t.due_date) {
+        rowErr.due_date = "Due date is required.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      } else if (t.start_date && t.due_date < t.start_date) {
+        rowErr.due_date = "Due date cannot be earlier than start date.";
+        if (!firstErrorElementId) firstErrorElementId = `task-due-${index}`;
+      }
+      if (t.assigned_to_ids.length === 0) {
+        rowErr.assigned_to_ids = "Please select at least one team member.";
+        if (!firstErrorElementId) firstErrorElementId = `task-assignees-${index}`;
+      }
+      if (Object.keys(rowErr).length > 0) {
+        taskErrs[index] = rowErr;
+      }
+    });
+
     const validTasks = taskList.filter(
-      (t) => t.task_name.trim() && t.assigned_to_ids.length > 0,
+      (t) => t.task_name.trim() && t.start_date && t.due_date && t.assigned_to_ids.length > 0,
     );
-    if (!validTasks.length) {
+    if (Object.keys(taskErrs).length > 0 || !validTasks.length) {
+      setAssignTaskErrors(taskErrs);
       toast({
-        title: "Error",
+        title: "Missing Required Fields",
         description:
-          "Add at least one task with a name and at least one assignee",
+          "Please fill in the highlighted task name, start date, due date, and team member fields.",
         variant: "destructive",
       });
+      if (firstErrorElementId) {
+        focusErrorField(firstErrorElementId);
+      }
       return;
     }
+    setAssignTaskErrors({});
     setIsUpdating(true);
     try {
       // Use Bulk API: one API call per task row (which can have multiple assignees)
@@ -1786,6 +2152,7 @@ export default function ProjectManagement() {
   const handleOpenAssignTasks = async (project: Project) => {
     setSelectedProject(project);
     setTaskList([emptyTask()]);
+    setAssignTaskErrors({});
     setIsTaskDialogOpen(true);
     try {
       const normalized = await loadFullProjectDetails(project.project_id);
@@ -1840,19 +2207,11 @@ export default function ProjectManagement() {
 
       const taskObj: any = project.tasks?.find(t => (t.task_id === taskId || t.id === taskId));
 
-      // ── LOCK OVERDUE STATUS ──
-      // If task is currently overdue (by date or status), don't allow ANY change
-      const isCurrentlyOverdue = (() => {
-        if (!taskObj) return false;
-        const s = (taskObj.status || "").toLowerCase();
-        if (s === "overdue") return true;
-        if (s === "completed" || s === "cancelled") return false;
-        if (!taskObj.due_date) return false;
-        const due = new Date(taskObj.due_date);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        return due < today;
-      })();
+      // ── LOCK OVERDUE STATUS (backend `is_overdue` + IST fallback) ──
+      // If task is currently overdue, don't allow status change from Project row dropdown
+      const isCurrentlyOverdue = resolveTaskOverdue(taskObj, {
+        todayISTOverride: syncedTodayYMD,
+      });
 
       if (isCurrentlyOverdue) {
         toast({
@@ -2149,7 +2508,7 @@ export default function ProjectManagement() {
       {/* ── Header Card ── */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-md border-2 border-[#000000]">
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-start gap-4">
+          <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-2xl bg-violet-600 flex items-center justify-center flex-shrink-0 shadow-md shadow-violet-200 dark:shadow-violet-900">
               <FolderKanban className="h-6 w-6 text-white" />
             </div>
@@ -2204,7 +2563,7 @@ export default function ProjectManagement() {
       </div>
 
       {/* ── Stats ── */}
-      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 w-full items-stretch auto-rows-fr">
         {[
           {
             label: "Total Projects",
@@ -2267,6 +2626,7 @@ export default function ProjectManagement() {
             icon={s.icon}
             iconColor={s.iconColor}
             iconBg={s.iconBg}
+            className="h-full [&>div]:p-4 xl:[&>div]:p-5 [&_h3]:text-[13px] xl:[&_h3]:text-[14px]"
           />
         ))}
       </div>
@@ -2323,7 +2683,9 @@ export default function ProjectManagement() {
                 try {
                   const full = await loadFullProjectDetails(project.project_id);
                   setSelectedProject(full);
-                } catch (_) { }
+                } catch (error) {
+                  console.error("Failed to load project members:", error);
+                }
               }}
               onRemoveMembers={async () => {
                 setSelectedProject(project);
@@ -2332,7 +2694,9 @@ export default function ProjectManagement() {
                 try {
                   const full = await loadFullProjectDetails(project.project_id);
                   setSelectedProject(full);
-                } catch (_) { }
+                } catch (error) {
+                  console.error("Failed to load project members:", error);
+                }
               }}
               onRemoveMember={(userId) => {
                 setSelectedProject(project);
@@ -2456,13 +2820,19 @@ export default function ProjectManagement() {
                   <span className="text-white/60 text-xs flex items-center gap-1">
                     <CalendarDays className="h-5 w-5" />
                     {selectedProject?.start_date
-                      ? new Date(
+                      ? formatCalendarYMD(
                         selectedProject.start_date,
-                      ).toLocaleDateString()
+                        "MMM dd, yyyy",
+                        "N/A",
+                      )
                       : "N/A"}{" "}
                     -{" "}
                     {selectedProject?.end_date
-                      ? new Date(selectedProject.end_date).toLocaleDateString()
+                      ? formatCalendarYMD(
+                        selectedProject.end_date,
+                        "MMM dd, yyyy",
+                        "N/A",
+                      )
                       : "N/A"}
                   </span>
                 </div>
@@ -2715,9 +3085,9 @@ export default function ProjectManagement() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {selectedProject.tasks.map((task: any) => (
+                          {selectedProject.tasks.map((task: any, idx: number) => (
                             <TaskRow
-                              key={task.task_id}
+                              key={task.task_id ?? task.id ?? idx}
                               task={task}
                               project={selectedProject}
                               canManageProjects={canManageProjects}
@@ -2800,19 +3170,76 @@ export default function ProjectManagement() {
                               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500">
                                 <span className="flex items-center gap-1.5 font-medium">
                                   <CalendarDays className="h-5 w-5" />
-                                  {new Date(
+                                  {formatInstantInIST(
                                     meeting.start_time,
-                                  ).toLocaleDateString()}
+                                    "dd/MM/yyyy",
+                                    "TBD",
+                                    { assumeNaiveIST: true },
+                                  )}
                                 </span>
                                 <span className="flex items-center gap-1.5 font-medium">
                                   <Clock className="h-5 w-5" />
-                                  {new Date(
+                                  {formatInstantInIST(
                                     meeting.start_time,
-                                  ).toLocaleTimeString([], {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
+                                    "hh:mm a",
+                                    "--:--",
+                                    { assumeNaiveIST: true },
+                                  )}
                                 </span>
+                                {(() => {
+                                  const hasReminderField =
+                                    (Object.prototype.hasOwnProperty.call(
+                                      meeting,
+                                      "reminder_minutes",
+                                    ) &&
+                                      meeting.reminder_minutes !== undefined) ||
+                                    (Object.prototype.hasOwnProperty.call(
+                                      meeting,
+                                      "reminderMinutes",
+                                    ) &&
+                                      meeting.reminderMinutes !== undefined);
+                                  if (!hasReminderField) return null;
+                                  const normalizedMinutes =
+                                    normalizeMeetingReminderMinutes(
+                                      meeting.reminder_minutes ??
+                                        meeting.reminderMinutes,
+                                    );
+                                  const normalizedSentAt =
+                                    normalizeMeetingReminderSentAt(
+                                      meeting.reminder_sent_at ??
+                                        meeting.reminderSentAt,
+                                    );
+                                  return (
+                                    <span className="flex flex-wrap items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+                                      <BellRing
+                                        className={`h-4 w-4 shrink-0 ${
+                                          normalizedMinutes !== null
+                                            ? "text-blue-600 dark:text-blue-400"
+                                            : "text-slate-400"
+                                        }`}
+                                      />
+                                      <span>
+                                        {normalizedMinutes !== null
+                                          ? formatReminderDurationLabel(
+                                              normalizedMinutes,
+                                            )
+                                          : "No Reminder"}
+                                      </span>
+                                      {normalizedSentAt && (
+                                        <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                          (Sent{" "}
+                                          {formatInstantInIST(
+                                            normalizedSentAt,
+                                            "dd MMM, hh:mm a",
+                                            "",
+                                            { assumeNaiveIST: true },
+                                          )}{" "}
+                                          IST)
+                                        </span>
+                                      )}
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             </div>
                             <div className="flex items-center gap-2 flex-shrink-0">
@@ -2853,183 +3280,344 @@ export default function ProjectManagement() {
       {/* ══════════════════════════════════════
           CREATE PROJECT DIALOG
          ══════════════════════════════════════ */}
-      <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-        <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-lg">
-              <FolderKanban className="h-5 w-5 text-violet-500" />
-              Create New Project
-            </DialogTitle>
-            <DialogDescription>
-              Set up project details, build your team, and assign tasks all in
-              one step.
-            </DialogDescription>
+      <Dialog
+        open={isCreateDialogOpen}
+        onOpenChange={(open) => {
+          setIsCreateDialogOpen(open);
+          if (!open) setCreateErrors({});
+        }}
+      >
+        <DialogContent className="!flex flex-col w-[calc(100vw-2rem)] max-w-4xl max-h-[90vh] overflow-hidden p-0 gap-0 !rounded-[1.5rem] !border-2 !border-[#858282] shadow-2xl !bg-white dark:!bg-slate-950">
+          {/* Dialog Top Header */}
+          <DialogHeader className="!p-6 !pr-14 !bg-[#bae6fd] dark:!bg-sky-950/60 !text-slate-900 dark:!text-white !border-b-2 !border-[#858282] w-full min-w-0 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500 to-purple-600 flex items-center justify-center shadow-lg text-white flex-shrink-0">
+                <FolderKanban className="h-6 w-6 text-white" />
+              </div>
+              <div className="min-w-0">
+                <DialogTitle className="text-2xl font-bold text-slate-900 dark:text-white">
+                  Create New Project
+                </DialogTitle>
+                <DialogDescription className="text-sm text-slate-700 dark:text-slate-300 mt-1">
+                  Set up project details, build your team, and assign initial tasks in one place.
+                </DialogDescription>
+              </div>
+            </div>
           </DialogHeader>
 
-          <div className="space-y-5 py-2">
+          <div className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden p-6 space-y-6 bg-white dark:bg-slate-950">
             {/* ── Project Details ── */}
-            <div className="space-y-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                <span className="flex h-5 w-5 rounded-full bg-violet-100 dark:bg-violet-900/50 text-violet-600 text-xs items-center justify-center font-bold">
-                  1
-                </span>
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4 min-w-0">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
+                <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600 shrink-0"></div>
                 Project Details
               </div>
-              <div className="grid gap-4 pl-7">
-                <div className="space-y-1.5">
-                  <Label htmlFor="cp_name">Project Name *</Label>
+
+              <div className="space-y-4 min-w-0">
+                {/* Project Name */}
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="cp_name" className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                    Project Name <span className="text-red-500 font-bold">*</span>
+                  </Label>
                   <Input
                     id="cp_name"
-                    placeholder="e.g., Website Redesign"
+                    placeholder="e.g., Website Redesign, Marketing Campaign"
                     value={formData.name}
-                    onChange={(e) =>
-                      setFormData({ ...formData, name: e.target.value })
-                    }
+                    onChange={(e) => {
+                      setFormData({ ...formData, name: e.target.value });
+                      if (createErrors.name) {
+                        setCreateErrors((prev) => ({ ...prev, name: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(createErrors.name)}
+                    className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                      createErrors.name
+                        ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                        : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                    }`}
                   />
+                  {createErrors.name && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {createErrors.name}
+                    </p>
+                  )}
                 </div>
-                <div className="space-y-1.5">
-                  <Label>Description</Label>
+
+                {/* Dates */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="cp_start" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                      <span>Start Date</span>
+                      <span className="text-red-500 font-bold">*</span>
+                    </Label>
+                    <Input
+                      id="cp_start"
+                      type="date"
+                      value={formData.start_date}
+                      onChange={(e) => {
+                        setFormData({ ...formData, start_date: e.target.value });
+                        if (createErrors.start_date || createErrors.end_date) {
+                          setCreateErrors((prev) => ({
+                            ...prev,
+                            start_date: undefined,
+                            end_date:
+                              prev.end_date === "End date cannot be earlier than start date."
+                                ? undefined
+                                : prev.end_date,
+                          }));
+                        }
+                      }}
+                      aria-invalid={Boolean(createErrors.start_date)}
+                      className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                        createErrors.start_date
+                          ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                          : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                      }`}
+                    />
+                    {createErrors.start_date && (
+                      <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                        {createErrors.start_date}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="cp_end" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                      <CalendarDays className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                      <span>End Date</span>
+                      <span className="text-red-500 font-bold">*</span>
+                    </Label>
+                    <Input
+                      id="cp_end"
+                      type="date"
+                      value={formData.end_date}
+                      onChange={(e) => {
+                        setFormData({ ...formData, end_date: e.target.value });
+                        if (createErrors.end_date) {
+                          setCreateErrors((prev) => ({ ...prev, end_date: undefined }));
+                        }
+                      }}
+                      aria-invalid={Boolean(createErrors.end_date)}
+                      className={`w-full h-10 text-sm bg-white dark:bg-slate-950 rounded-lg ${
+                        createErrors.end_date
+                          ? "border-red-500 ring-1 ring-red-500 focus-visible:ring-red-500 bg-red-50/30 dark:bg-red-950/20"
+                          : "border-slate-200 dark:border-slate-800 focus-visible:ring-violet-500"
+                      }`}
+                    />
+                    {createErrors.end_date && (
+                      <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                        {createErrors.end_date}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Description */}
+                <div className="space-y-1.5 min-w-0">
+                  <Label htmlFor="cp_desc" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Description <span className="text-slate-400 font-normal">(optional)</span>
+                  </Label>
                   <Textarea
-                    placeholder="Brief overview of the project..."
-                    rows={2}
+                    id="cp_desc"
+                    placeholder="Describe project objectives, key milestones, and deliverables..."
+                    rows={3}
                     value={formData.description}
                     onChange={(e) =>
                       setFormData({ ...formData, description: e.target.value })
                     }
+                    className="w-full min-w-0 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg resize-none focus-visible:ring-violet-500"
                   />
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <Label className="text-[11px] font-bold text-slate-500 uppercase tracking-tight pl-1">Start Date</Label>
-                    <Input
-                      type="date"
-                      className="h-12 rounded-xl text-sm shadow-inner"
-                      value={formData.start_date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, start_date: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label className="text-[11px] font-bold text-slate-500 uppercase tracking-tight pl-1">End Date</Label>
-                    <Input
-                      type="date"
-                      className="h-12 rounded-xl text-sm shadow-inner"
-                      value={formData.end_date}
-                      onChange={(e) =>
-                        setFormData({ ...formData, end_date: e.target.value })
-                      }
-                    />
-                  </div>
                 </div>
               </div>
             </div>
 
-            {/* ── Team Members ── */}
-            <div className="space-y-3 border-t pt-4">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                <span className="flex h-5 w-5 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-600 text-xs items-center justify-center font-bold">
-                  2
-                </span>
-                Build Your Team
-                {selectedMemberIds.length > 0 && (
-                  <Badge className="ml-1 bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 border-0 text-xs">
-                    {selectedMemberIds.length} selected
-                  </Badge>
-                )}
-              </div>
-              <div className="pl-7 space-y-2">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    placeholder="Search employees..."
-                    className="pl-8 h-9 text-sm"
-                    value={memberSearch}
-                    onChange={(e) => setMemberSearch(e.target.value)}
-                  />
-                </div>
-                <div className="max-h-44 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
-                  {filteredMemberOptions.length === 0 ? (
-                    <p className="text-xs text-center text-slate-400 py-4">
-                      No employees found
-                    </p>
-                  ) : (
-                    filteredMemberOptions.map((emp) => (
-                      <label
-                        key={emp.user_id}
-                        className="flex items-center gap-3 px-3 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-900 cursor-pointer transition-colors"
-                      >
-                        <Checkbox
-                          checked={selectedMemberIds.includes(emp.user_id)}
-                          onCheckedChange={() => toggleMember(emp.user_id)}
-                          className="data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600"
-                        />
-                        <div className="h-7 w-7 rounded-full bg-gradient-to-br from-blue-400 to-indigo-500 flex items-center justify-center text-xs font-bold text-white flex-shrink-0">
-                          {emp.name?.[0]?.toUpperCase()}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
-                            {emp.name}
-                          </p>
-                          {(emp.role || emp.department) && (
-                            <p className="text-xs text-slate-400 truncate capitalize">
-                              {[emp.role, emp.department]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </p>
-                          )}
-                        </div>
-                      </label>
-                    ))
+            {/* ── Build Your Team ── */}
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-3.5 min-w-0">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
+                  <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600"></div>
+                  Build Your Team
+                  {selectedMemberIds.length > 0 && (
+                    <Badge className="bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 border-0 text-xs font-medium">
+                      {selectedMemberIds.length} selected
+                    </Badge>
                   )}
                 </div>
+                {filteredMemberOptions.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs text-blue-600 dark:text-blue-400 hover:text-blue-700 hover:bg-blue-50 dark:hover:bg-blue-950/30 px-2 font-medium"
+                    onClick={() => {
+                      const allIds = filteredMemberOptions.map((m) => m.user_id);
+                      const allSelected = allIds.every((id) => selectedMemberIds.includes(id));
+                      if (allSelected) {
+                        setSelectedMemberIds((prev) => prev.filter((id) => !allIds.includes(id)));
+                      } else {
+                        setSelectedMemberIds((prev) => Array.from(new Set([...prev, ...allIds])));
+                      }
+                    }}
+                  >
+                    {filteredMemberOptions.every((m) => selectedMemberIds.includes(m.user_id))
+                      ? "Deselect All Filtered"
+                      : "Select All Filtered"}
+                  </Button>
+                )}
+              </div>
+
+              {/* Search Bar */}
+              <div className="relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <Input
+                  placeholder="Search team members by name or role..."
+                  className="pl-9 pr-8 h-9 text-sm bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 rounded-lg focus-visible:ring-blue-500"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                />
+                {memberSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberSearch("")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Selected Members Badges Preview */}
+              {selectedMemberIds.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 p-2.5 bg-white dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800 max-h-24 overflow-y-auto">
+                  {assignableEmployees
+                    .filter((emp) => selectedMemberIds.includes(emp.user_id))
+                    .map((emp) => (
+                      <span
+                        key={emp.user_id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 max-w-full"
+                      >
+                        <span className="h-4 w-4 shrink-0 rounded-full bg-blue-500 text-white text-[9px] flex items-center justify-center font-bold">
+                          {emp.name?.[0]?.toUpperCase()}
+                        </span>
+                        <span className="truncate">{emp.name}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleMember(emp.user_id);
+                          }}
+                          className="shrink-0 text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                </div>
+              )}
+
+              {/* Scrollable Employee Grid List */}
+              <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-950 p-1.5 shadow-inner">
+                {filteredMemberOptions.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-6 text-slate-400 gap-1.5">
+                    <Users className="h-6 w-6 opacity-30" />
+                    <p className="text-xs">No team members match "{memberSearch}"</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {filteredMemberOptions.map((emp) => {
+                      const isChecked = selectedMemberIds.includes(emp.user_id);
+                      return (
+                        <label
+                          key={emp.user_id}
+                          className={`flex items-center gap-2.5 p-2 rounded-lg cursor-pointer transition-all border ${isChecked
+                            ? "bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/60"
+                            : "bg-white dark:bg-slate-950 border-transparent hover:bg-slate-50 dark:hover:bg-slate-900"
+                            }`}
+                        >
+                          <Checkbox
+                            checked={isChecked}
+                            onCheckedChange={() => toggleMember(emp.user_id)}
+                            className="data-[state=checked]:bg-blue-600 data-[state=checked]:border-blue-600 rounded"
+                          />
+                          <div className="h-7 w-7 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-xs font-bold text-white flex-shrink-0 shadow-sm">
+                            {emp.name?.[0]?.toUpperCase()}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                              {emp.name}
+                            </p>
+                            {(emp.role || emp.department) && (
+                              <p className="text-[10px] text-slate-400 truncate capitalize">
+                                {[emp.role, emp.department].filter(Boolean).join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* ── Tasks ── */}
-            <div className="space-y-3 border-t pt-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-700 dark:text-slate-300">
-                  <span className="flex h-5 w-5 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-600 text-xs items-center justify-center font-bold">
-                    3
-                  </span>
-                  Assign Tasks{" "}
+            {/* ── Assign Initial Tasks ── */}
+            <div className="border border-slate-200 dark:border-slate-800 rounded-xl p-5 bg-slate-50/50 dark:bg-slate-900/30 space-y-4 min-w-0">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-200">
+                  <div className="h-2 w-2 rounded-full bg-gradient-to-r from-violet-500 to-purple-600 shrink-0"></div>
+                  Assign Initial Tasks{" "}
                   <span className="text-slate-400 font-normal text-xs">
                     (Optional)
                   </span>
                 </div>
+                {taskList.length > 0 && (
+                  <Badge className="bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300 border-0 text-xs font-medium">
+                    {taskList.filter((t) => t.task_name.trim()).length} of {taskList.length} configured
+                  </Badge>
+                )}
               </div>
-              <div className="pl-7">
-                <TaskFormSection
-                  taskList={taskList}
-                  assignableEmployees={assignableEmployees.filter(
-                    (emp) =>
-                      selectedMemberIds.includes(emp.user_id) ||
-                      String(emp.user_id) === String(user?.id)
-                  )}
-                  updateTaskRow={updateTaskRow}
-                  toggleTaskAssignee={toggleTaskAssignee}
-                  removeTaskRow={removeTaskRow}
-                  addTaskRow={addTaskRow}
-                />
-              </div>
+
+              <TaskFormSection
+                taskList={taskList}
+                assignableEmployees={assignableEmployees.filter(
+                  (emp) =>
+                    selectedMemberIds.includes(emp.user_id) ||
+                    String(emp.user_id) === String(user?.id)
+                )}
+                updateTaskRow={updateTaskRow}
+                toggleTaskAssignee={toggleTaskAssignee}
+                removeTaskRow={removeTaskRow}
+                addTaskRow={addTaskRow}
+                taskErrors={createErrors.tasks}
+              />
             </div>
           </div>
 
-          <DialogFooter className="gap-2">
+          {/* Dialog Footer */}
+          <DialogFooter className="dialog-footer !px-6 !py-4 bg-slate-50/80 dark:bg-slate-900/80 border-t-2 border-[#858282]/30 dark:border-slate-800 flex items-center justify-end gap-3 shrink-0">
             <Button
+              type="button"
               variant="outline"
               onClick={() => setIsCreateDialogOpen(false)}
+              className="rounded-xl px-5 h-10 text-sm font-medium"
             >
               Cancel
             </Button>
             <Button
+              type="button"
               onClick={handleCreate}
               disabled={isCreating}
-              className="bg-violet-600 hover:bg-violet-700"
+              className="rounded-xl px-6 h-10 text-sm font-medium bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white shadow-md shadow-violet-500/20"
             >
-              {isCreating && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Create Project
+              {isCreating ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Creating Project...
+                </>
+              ) : (
+                <>
+                  <Plus className="mr-1.5 h-4 w-4" /> Create Project
+                </>
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -3056,7 +3644,9 @@ export default function ProjectManagement() {
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="space-y-1.5">
-              <Label>Project Name *</Label>
+              <Label className="inline-flex items-center gap-1">
+                Project Name <span className="text-red-500 font-bold">*</span>
+              </Label>
               <Input
                 value={formData.name}
                 onChange={(e) =>
@@ -3364,7 +3954,13 @@ export default function ProjectManagement() {
       {/* ══════════════════════════════════════
           ASSIGN TASKS DIALOG
          ══════════════════════════════════════ */}
-      <Dialog open={isTaskDialogOpen} onOpenChange={setIsTaskDialogOpen}>
+      <Dialog
+        open={isTaskDialogOpen}
+        onOpenChange={(open) => {
+          setIsTaskDialogOpen(open);
+          if (!open) setAssignTaskErrors({});
+        }}
+      >
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -3388,6 +3984,7 @@ export default function ProjectManagement() {
             toggleTaskAssignee={toggleTaskAssignee}
             removeTaskRow={removeTaskRow}
             addTaskRow={addTaskRow}
+            taskErrors={assignTaskErrors}
           />
 
           <DialogFooter>
@@ -3545,45 +4142,59 @@ export default function ProjectManagement() {
           VIEW TASK DIALOG
          ══════════════════════════════════════ */}
       <Dialog open={isViewTaskDialogOpen} onOpenChange={setIsViewTaskDialogOpen}>
-        <DialogContent className="max-w-md rounded-3xl border-0 shadow-2xl overflow-hidden p-0">
-          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-6 text-white">
+        <DialogContent className="w-[95vw] max-w-md max-h-[85vh] flex flex-col rounded-3xl border-0 shadow-2xl overflow-hidden p-0 [&>button]:text-white [&>button]:hover:bg-white/20">
+          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-6 pr-12 text-white shrink-0">
             <h3 className="text-xl font-bold flex items-center gap-2">
               <Eye className="h-5 w-5" /> Task Details
             </h3>
           </div>
-          <div className="p-6 space-y-4 bg-white dark:bg-slate-950">
+          <div className="p-6 space-y-4 bg-white dark:bg-slate-950 flex-1 min-h-0 overflow-y-auto">
             <div>
               <Label className="text-[10px] uppercase font-bold text-slate-400">Task Name</Label>
-              <p className="text-base font-semibold text-slate-800 dark:text-slate-100">{viewingTask?.task_name}</p>
+              <p className="text-base font-semibold text-slate-800 dark:text-slate-100 break-words [overflow-wrap:anywhere]">{viewingTask?.task_name}</p>
             </div>
             {viewingTask?.description && (
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Description</Label>
-                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{viewingTask.description}</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words [overflow-wrap:anywhere]">{viewingTask.description}</p>
               </div>
             )}
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Start Date</Label>
-                <p className="text-sm font-medium">{viewingTask?.start_date ? formatDateIST(viewingTask.start_date, "MMM dd, yyyy") : "—"}</p>
+                <p className="text-sm font-medium">{formatSafeDate(viewingTask?.start_date)}</p>
               </div>
               <div>
                 <Label className="text-[10px] uppercase font-bold text-slate-400">Due Date</Label>
-                <p className="text-sm font-medium">{viewingTask?.due_date ? formatDateIST(viewingTask.due_date, "MMM dd, yyyy") : "—"}</p>
+                <p className="text-sm font-medium">{formatSafeDate(viewingTask?.due_date)}</p>
               </div>
             </div>
-            <div>
-              <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned To</Label>
-              <p className="text-sm font-medium">{viewingTask?.assigned_to_name || "Unassigned"}</p>
-            </div>
-            <div>
-              <Label className="text-[10px] uppercase font-bold text-slate-400">Status</Label>
-              <div className="mt-1">
-                <TaskStatusBadge status={viewingTask ? (normalizeStatus(viewingTask.status)) : ""} />
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned To</Label>
+                <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">{viewingTask?.assigned_to_name || "Unassigned"}</p>
               </div>
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Assigned By</Label>
+                <p className="text-sm font-medium break-words [overflow-wrap:anywhere]">{viewingTask?.assigned_by_name || "Admin"}</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label className="text-[10px] uppercase font-bold text-slate-400">Status</Label>
+                <div className="mt-1">
+                  <TaskStatusBadge status={viewingTask ? (normalizeStatus(viewingTask.status)) : ""} />
+                </div>
+              </div>
+              {viewingTask?.priority && (
+                <div>
+                  <Label className="text-[10px] uppercase font-bold text-slate-400">Priority</Label>
+                  <p className="text-sm font-medium mt-1">{viewingTask.priority}</p>
+                </div>
+              )}
             </div>
           </div>
-          <DialogFooter className="p-4 bg-slate-50 dark:bg-slate-900/50">
+          <DialogFooter className="p-4 bg-slate-50 dark:bg-slate-900/50 shrink-0 border-t border-slate-200 dark:border-slate-800">
             <Button onClick={() => setIsViewTaskDialogOpen(false)} className="w-full rounded-xl">Close</Button>
           </DialogFooter>
         </DialogContent>

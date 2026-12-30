@@ -1,10 +1,14 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { User, LoginCredentials, UserRole } from '@/types';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { User, UserRole } from '@/types';
 import { useToast } from '@/hooks/use-toast';
 import { useNavigate } from 'react-router-dom';
-import { isTokenValid, decodeJWT, getUserFromToken } from '@/utils/jwt';
-import { verifyTokenWithBackend } from '@/services/authService';
-import { apiService, API_BASE_URL } from '@/lib/api';
+import { isTokenValid, getUserFromToken } from '@/utils/jwt';
+import {
+  apiService,
+  notifyStafflyScopeChanged,
+  resolveSafeProfilePhotoUrl,
+} from '@/lib/api';
+import { runBoundedPreLogoutCallCleanup } from '@/services/calling/callLogoutCoordinator';
 
 interface LoginResponse {
   user_id: string;
@@ -29,7 +33,7 @@ interface AuthContextType {
   setShowDeadlineWarnings: (show: boolean) => void;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 // Mock user data for demo
 const mockUsers: Record<string, User> = {
@@ -101,8 +105,9 @@ const mockUsers: Record<string, User> = {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [otpSent, setOtpSent] = useState(false);
+  const [, setOtpSent] = useState(false);
   const [showDeadlineWarnings, setShowDeadlineWarnings] = useState(false);
+  const logoutInFlightRef = useRef(false);
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -190,6 +195,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         setUser(user);
+        notifyStafflyScopeChanged();
         console.log('Restoration: Session restored successfully');
 
 
@@ -199,6 +205,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem('user');
         localStorage.removeItem('userId');
         setUser(null);
+        notifyStafflyScopeChanged();
       }
     } catch (error) {
       console.error('Error validating session:', error);
@@ -206,6 +213,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.removeItem('user');
       localStorage.removeItem('userId');
       setUser(null);
+      notifyStafflyScopeChanged();
     } finally {
       setIsLoading(false);
     }
@@ -251,6 +259,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const frontendRole = mapRoleToFrontend(userData.role);
 
       // Create a user object from the API response
+      const anyAuthData = userData as any;
       const user: User = {
         id: userData.user_id,
         email: userData.email,
@@ -259,9 +268,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         department: userData.department || '',
         designation: userData.designation || '',
         joiningDate: userData.joining_date || new Date().toISOString(),
-        profilePhoto: userData.profile_photo ? `${API_BASE_URL}/${userData.profile_photo}` : undefined,
-        branch_id: (userData as any).branch_id || (userData as any).branchId,
-        company_id: (userData as any).company_id || (userData as any).companyId,
+        profilePhoto: resolveSafeProfilePhotoUrl(userData.profile_photo),
+        branch_id: anyAuthData.branch_id || anyAuthData.branchId,
+        company_id: anyAuthData.company_id || anyAuthData.companyId,
+        ...(anyAuthData.employee_id || anyAuthData.employeeId
+          ? { employeeId: String(anyAuthData.employee_id || anyAuthData.employeeId) }
+          : {}),
         status: 'active',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
@@ -294,6 +306,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (branchId) localStorage.setItem('branchId', branchId.toString());
       if (companyId) localStorage.setItem('companyId', companyId.toString());
+      notifyStafflyScopeChanged();
 
       toast({
         variant: 'success',
@@ -354,41 +367,53 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async (showToast = true) => {
-    // Before logging out, record logout timestamp for pause/resume functionality
+    if (logoutInFlightRef.current) {
+      return;
+    }
+    logoutInFlightRef.current = true;
+
     try {
-      if (user?.id) {
-        // Call the logout endpoint to record pause timestamp
-        await apiService.recordAttendanceLogout(parseInt(user.id), new Date().toISOString());
+      // Coordinate active/incoming call leave/cleanup BEFORE removing auth/tenant credentials
+      await runBoundedPreLogoutCallCleanup();
+
+      // Before logging out, record logout timestamp for pause/resume functionality
+      try {
+        if (user?.id) {
+          await apiService.recordAttendanceLogout(parseInt(user.id), new Date().toISOString());
+        }
+      } catch (error) {
+        // Don't block logout if the API call fails
+        console.warn('Failed to record logout timestamp:', error);
       }
-    } catch (error) {
-      // Don't block logout if the API call fails
-      console.warn('Failed to record logout timestamp:', error);
+    } finally {
+      setUser(null);
+      localStorage.removeItem('user');
+      localStorage.removeItem('token');
+      localStorage.removeItem('userId');
+      localStorage.removeItem('branchId');
+      localStorage.removeItem('companyId');
+
+      // Clear all session-related data
+      sessionStorage.clear();
+      notifyStafflyScopeChanged();
+
+      if (showToast) {
+        toast({
+          title: 'Logged Out',
+          description: 'You have been successfully logged out.',
+        });
+      }
+
+      logoutInFlightRef.current = false;
+      // Use replace to prevent going back to authenticated pages
+      navigate('/login', { replace: true });
     }
-
-    setUser(null);
-    localStorage.removeItem('user');
-    localStorage.removeItem('token');
-    localStorage.removeItem('userId');
-    localStorage.removeItem('branchId');
-    localStorage.removeItem('companyId');
-
-    // Clear all session-related data
-    sessionStorage.clear();
-
-    if (showToast) {
-      toast({
-        title: 'Logged Out',
-        description: 'You have been successfully logged out.',
-      });
-    }
-
-    // Use replace to prevent going back to authenticated pages
-    navigate('/login', { replace: true });
   };
 
   const updateUser = (updatedUser: User) => {
     setUser(updatedUser);
     localStorage.setItem('user', JSON.stringify(updatedUser));
+    notifyStafflyScopeChanged();
   };
 
   const value = {

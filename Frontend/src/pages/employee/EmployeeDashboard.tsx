@@ -25,7 +25,11 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, nowIST, todayIST, parseToIST } from '@/utils/timezone';
+import { formatIST } from '@/utils/timezone';
+import { extractCalendarYMD, formatCalendarYMD, formatInstantInIST, getTodayISTYMD, parseISTInstant } from '@/utils/istCalendar';
+import { getSyncedNowDate } from '@/services/serverTime';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
+import { resolveTaskDueCategory, resolveTaskDueYMD, resolveTaskOverdue } from '@/utils/taskOverdue';
 import { apiService } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import SummaryCard from '@/components/ui/SummaryCard';
@@ -37,6 +41,8 @@ const EmployeeDashboard: React.FC = () => {
   const { t, language } = useLanguage();
   const { leaveBalance } = useLeaveBalance();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     tasksAssigned: 0,
@@ -118,7 +124,7 @@ const EmployeeDashboard: React.FC = () => {
         setMyTasks(sortedTasks);
 
         // --- Fetch & Build Recent Activities (for Today) ---
-        const today = todayIST(); // YYYY-MM-DD
+        const today = getTodayISTYMD(); // Synced IST YYYY-MM-DD
         const activities: ActivityItem[] = [];
 
         // 1. Attendance
@@ -180,8 +186,8 @@ const EmployeeDashboard: React.FC = () => {
 
             // Time to display
             const rawTime = isUpdatedToday ? t.updated_at : t.created_at;
-            const timeObj = rawTime ? new Date(rawTime) : new Date();
-            const timeStr = formatIST(timeObj, 'hh:mm a');
+            const timeObj = rawTime ? parseISTInstant(rawTime) || getSyncedNowDate() : getSyncedNowDate();
+            const timeStr = formatInstantInIST(timeObj, 'hh:mm a', '--:--');
 
             if (isCreatedToday) {
               activities.push({
@@ -282,7 +288,7 @@ const EmployeeDashboard: React.FC = () => {
     };
 
     loadDashboard();
-  }, []);
+  }, [syncedTodayYMD]);
 
   const formatWorkHours = (hours: number) => {
     if (!hours || hours === 0) {
@@ -327,7 +333,7 @@ const EmployeeDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(nowIST(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>
@@ -436,12 +442,12 @@ const EmployeeDashboard: React.FC = () => {
                   const isCancelled = status === 'cancelled';
                   const isInProgress = status === 'in-progress' || status === 'inprogress';
 
-                  // Date logic
-                  const today = todayIST();
-                  const rawDueDate = task.dueDate || task.due_date;
-                  const dueDate = rawDueDate ? rawDueDate.split('T')[0] : null;
-                  const isDueToday = dueDate === today;
-                  const isOverdue = dueDate && dueDate < today && !isCompleted && !isCancelled;
+                  // Date & overdue logic (backend `is_overdue` authoritative with Asia/Kolkata fallback across midnight)
+                  const today = syncedTodayYMD;
+                  const dueDate = resolveTaskDueYMD(task);
+                  const dueCategory = resolveTaskDueCategory(task, { todayISTOverride: today });
+                  const isDueToday = dueCategory === 'due_today';
+                  const isOverdue = resolveTaskOverdue(task, { todayISTOverride: today });
 
                   const getStatusBadge = () => {
                     if (isCompleted) return (
@@ -456,16 +462,16 @@ const EmployeeDashboard: React.FC = () => {
                         Cancelled
                       </Badge>
                     );
-                    if (isInProgress) return (
-                      <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400 dark:border-blue-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
-                        <Activity className="h-3.5 w-3.5 animate-pulse" />
-                        In Progress
-                      </Badge>
-                    );
                     if (isOverdue) return (
                       <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 dark:bg-red-900/20 dark:text-red-400 dark:border-red-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
                         <AlertTriangle className="h-3.5 w-3.5" />
                         Overdue
+                      </Badge>
+                    );
+                    if (isInProgress) return (
+                      <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/20 dark:text-blue-400 dark:border-blue-800 gap-1.5 pl-1.5 pr-2.5 py-0.5">
+                        <Activity className="h-3.5 w-3.5 animate-pulse" />
+                        In Progress
                       </Badge>
                     );
                     return (
@@ -548,8 +554,8 @@ const EmployeeDashboard: React.FC = () => {
                               )}
                               <span>
                                 {isDueToday ? "Due Today" :
-                                  isOverdue && dueDate ? `Deadline: ${formatIST(dueDate, 'MMM dd, yyyy')}` :
-                                    dueDate ? `Deadline: ${formatIST(dueDate, 'MMM dd, yyyy')}` :
+                                  isOverdue && dueDate ? `Deadline: ${formatCalendarYMD(dueDate, 'MMM dd, yyyy', dueDate)}` :
+                                    dueDate ? `Deadline: ${formatCalendarYMD(dueDate, 'MMM dd, yyyy', dueDate)}` :
                                       "No Deadline"}
                               </span>
                             </div>
@@ -589,8 +595,8 @@ const EmployeeDashboard: React.FC = () => {
               </div>
             ) : (
               recentActivities.map((activity) => (
-                <div key={activity.id} className="flex items-start gap-3 p-2 rounded-lg hover:bg-white/50 dark:hover:bg-gray-800/50 transition-colors">
-                  <div className={`h-10 w-10 rounded-xl flex items-center justify-center flex-shrink-0 shadow-sm ${activity.type === 'success' ? 'bg-gradient-to-br from-green-400 to-emerald-500' :
+                <div key={activity.id} className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-white/50 dark:hover:bg-gray-800/50 transition-colors min-w-0">
+                  <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${activity.type === 'success' ? 'bg-gradient-to-br from-green-400 to-emerald-500' :
                     activity.type === 'warning' ? 'bg-gradient-to-br from-amber-400 to-orange-500' :
                       'bg-gradient-to-br from-blue-400 to-indigo-500'
                     }`}>
@@ -599,16 +605,16 @@ const EmployeeDashboard: React.FC = () => {
                     {activity.type === 'info' && <Activity className="h-5 w-5 text-white" />}
                     {activity.type === 'error' && <XCircle className="h-5 w-5 text-white" />}
                   </div>
-                  <div className="flex-1 space-y-1">
-                    <p className="text-sm font-bold" style={{ color: '#000000' }}>{activity.action}</p>
-                    <div className="text-xs" style={{ color: '#000000' }}>
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="text-sm font-bold text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-tight">{activity.action}</p>
+                    <div className="text-xs text-slate-600 dark:text-slate-400 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
                       <TruncatedText
                         text={activity.description}
                         maxLength={50}
                         showToggle={false}
                       />
                     </div>
-                    <p className="text-[12px]" style={{ color: '#000000' }}>{activity.time}</p>
+                    <p className="text-[12px] text-slate-500 dark:text-slate-400">{activity.time}</p>
                   </div>
                 </div>
               ))

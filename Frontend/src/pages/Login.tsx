@@ -29,7 +29,7 @@ import {
 import { Language } from '@/i18n/translations';
 import loginBackgroundImage from '@/components/asstes/empty-room-with-chairs-desks_23-2149008873.avif';
 
-import { API_BASE_URL, apiService } from '@/lib/api';
+import { API_BASE_URL, apiService, notifyStafflyScopeChanged } from '@/lib/api';
 
 // API endpoints
 const API_ENDPOINTS = {
@@ -388,6 +388,7 @@ const Login: React.FC = () => {
       }
 
       await login(finalUserData as any);
+      notifyStafflyScopeChanged();
     } catch (err) {
       console.error('Login completion error:', err);
       setError('An error occurred during login completion.');
@@ -716,8 +717,8 @@ const Login: React.FC = () => {
                 <CardDescription className="text-center text-slate-600">
                   {showCompanySelect ? 'Select an organization to continue' : (
                     loginMode === 'email' ? 'Enter your email to receive a secure OTP' :
-                      loginMode === 'pin' ? 'Enter your 6-digit security PIN' :
-                        loginMode === 'otp' ? 'Enter the OTP sent to your email' :
+                      loginMode === 'pin' ? 'Enter your 4-digit security PIN' :
+                        loginMode === 'otp' ? 'Enter the 6-digit OTP sent to your email' :
                           'Choose a secure 6-digit PIN for future logins'
                   )}
                 </CardDescription>
@@ -809,6 +810,7 @@ const Login: React.FC = () => {
 
                             if (finalUserData) {
                               await login(finalUserData as any);
+                              notifyStafflyScopeChanged();
                             }
                             setShowCompanySelect(false);
                           } catch (err) {
@@ -1180,7 +1182,7 @@ const Login: React.FC = () => {
                       rel="noopener noreferrer"
                       className="text-emerald-600 hover:text-emerald-700 font-bold transition-colors"
                     >
-                      Shekru Lab India Pvt. Ltd
+                      Shekru Lab India Pvt. Ltd.
                     </a>
                   </p>
                 </div>

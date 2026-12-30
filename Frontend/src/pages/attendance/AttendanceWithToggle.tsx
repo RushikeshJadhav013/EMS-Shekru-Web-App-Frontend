@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ApprovalSubTabs, type ApprovalSubTab } from "@/components/common/ApprovalSubTabs";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -56,8 +57,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import AttendanceCamera from "@/components/attendance/AttendanceCamera";
+import AttendanceRestrictionBanner from "@/components/attendance/AttendanceRestrictionBanner";
 import OnlineStatusToggle from "@/components/attendance/OnlineStatusToggle";
 import OnlineStatusIndicator from "@/components/attendance/OnlineStatusIndicator";
+import { useAttendanceDateRestriction } from "@/hooks/useAttendanceDateRestriction";
 import {
   Clock,
   MapPin,
@@ -101,7 +104,7 @@ import {
 } from "@/utils/geolocation";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Pagination } from "@/components/ui/pagination";
-import TruncatedText from "@/components/ui/TruncatedText";
+import AttendanceExpandableText from "@/components/attendance/AttendanceExpandableText";
 import { apiService, API_BASE_URL } from "@/lib/api";
 
 type GeoLocation = {
@@ -130,6 +133,7 @@ const AttendanceWithToggle: React.FC = () => {
   const { user } = useAuth();
   const { t } = useLanguage();
   const routerLocation = useLocation();
+  const attendanceRestriction = useAttendanceDateRestriction();
   interface EmployeeAttendanceRecord extends AttendanceRecord {
     name?: string;
     email?: string;
@@ -411,6 +415,8 @@ const AttendanceWithToggle: React.FC = () => {
   >("all");
   const [pendingWfhCurrentPage, setPendingWfhCurrentPage] = useState(1);
   const [pendingWfhItemsPerPage, setPendingWfhItemsPerPage] = useState(10);
+  const [wfhApprovalSubTab, setWfhApprovalSubTab] =
+    useState<ApprovalSubTab>("pending");
   const [selectedWfhRequest, setSelectedWfhRequest] = useState<any>(null);
   const [showWfhRequestDialog, setShowWfhRequestDialog] = useState(false);
   const [isProcessingWfhRequest, setIsProcessingWfhRequest] = useState(false);
@@ -454,7 +460,9 @@ const AttendanceWithToggle: React.FC = () => {
   ]);
 
   const filteredRecentDecisions = useMemo(() => {
-    let filtered = allWfhRequests.filter((req) => req.status !== "pending");
+    let filtered = allWfhRequests.filter(
+      (req) => req.status === "approved" || req.status === "rejected",
+    );
 
     // Apply Status Filter
     if (wfhRequestFilter !== "all") {
@@ -855,7 +863,7 @@ const AttendanceWithToggle: React.FC = () => {
     }
   }, [refreshLocationFast, user?.id]);
 
-  // Handle navigation from HR Dashboard with viewMode state or query param
+  // Handle navigation from HR Dashboard or notification with viewMode state or query param
   useEffect(() => {
     const state = routerLocation.state as { viewMode?: string } | null;
     const queryParams = new URLSearchParams(routerLocation.search);
@@ -864,9 +872,17 @@ const AttendanceWithToggle: React.FC = () => {
     if (state?.viewMode) {
       setViewMode(state.viewMode as any);
     } else if (tab) {
-      setViewMode(tab as any);
+      if (tab === "wfh-requests" || tab === "wfh_requests") {
+        if (canViewEmployeeAttendance) {
+          setViewMode("wfh_requests");
+        } else {
+          setViewMode("wfh");
+        }
+      } else {
+        setViewMode(tab as any);
+      }
     }
-  }, [routerLocation.state, routerLocation.search]);
+  }, [routerLocation.state, routerLocation.search, canViewEmployeeAttendance]);
 
   useEffect(() => {
     if (viewMode === "employee" && canViewEmployeeAttendance) {
@@ -888,6 +904,48 @@ const AttendanceWithToggle: React.FC = () => {
       loadAllWfhRequests();
     }
   }, [viewMode, canViewEmployeeAttendance, loadAllWfhRequests]);
+
+  // Scroll & highlight target WFH request when navigated from a notification (?wfhId=...)
+  useEffect(() => {
+    if (viewMode !== "wfh_requests" || isLoadingWfhRequests || allWfhRequests.length === 0) return;
+    const wfhId = new URLSearchParams(routerLocation.search).get("wfhId");
+    if (!wfhId) return;
+
+    const pendingList = allWfhRequests.filter((req) => req.status === "pending");
+    const pendingIdx = pendingList.findIndex((req) => String(req.wfhId || req.id) === String(wfhId));
+    if (pendingIdx >= 0) {
+      setWfhApprovalSubTab("pending");
+      const targetPage = Math.floor(pendingIdx / pendingWfhItemsPerPage) + 1;
+      if (targetPage !== pendingWfhCurrentPage) {
+        setPendingWfhCurrentPage(targetPage);
+      }
+    } else {
+      const decisionIdx = filteredRecentDecisions.findIndex(
+        (req) => String(req.wfhId || req.id) === String(wfhId),
+      );
+      if (decisionIdx >= 0) {
+        setWfhApprovalSubTab("decisions");
+        const targetPage =
+          Math.floor(decisionIdx / recentDecisionsItemsPerPage) + 1;
+        if (targetPage !== recentDecisionsCurrentPage) {
+          setRecentDecisionsCurrentPage(targetPage);
+        }
+      }
+    }
+
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`wfh-request-${wfhId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.add("ring-2", "ring-primary", "ring-offset-2");
+        window.setTimeout(() => {
+          el.classList.remove("ring-2", "ring-primary", "ring-offset-2");
+        }, 3000);
+      }
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [viewMode, isLoadingWfhRequests, allWfhRequests, routerLocation.search, pendingWfhItemsPerPage, pendingWfhCurrentPage]);
 
   // Reset pagination on filter change
   useEffect(() => {
@@ -1993,6 +2051,15 @@ const AttendanceWithToggle: React.FC = () => {
   }, [canExportAttendance, loadExportEmployees]);
 
   const handleCheckIn = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!location) {
       toast({
         title: "Error",
@@ -2006,6 +2073,15 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const handleCheckOut = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!location) {
       toast({
         title: "Error",
@@ -2018,6 +2094,16 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const confirmCheckOut = () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCheckoutDialog(false);
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     if (!todaysWork.trim()) {
       toast({
         title: "Work Summary Required",
@@ -2065,6 +2151,16 @@ const AttendanceWithToggle: React.FC = () => {
   };
 
   const handleCameraCapture = async (imageData: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCamera(false);
+      toast({
+        title: "Attendance Unavailable",
+        description: latestRestriction.message,
+        variant: "destructive",
+      });
+      return;
+    }
     setIsLoading(true);
     try {
       // ✅ Compress the image to reduce payload size (fixes 413 error)
@@ -2279,17 +2375,25 @@ const AttendanceWithToggle: React.FC = () => {
     }
 
     // Check reason
-    if (!wfhReason.trim()) {
+    const trimmedReason = wfhReason.trim();
+    if (!trimmedReason) {
       return {
         valid: false,
         message: "Please provide a reason for your WFH request.",
       };
     }
 
-    if (wfhReason.trim().length < 10) {
+    if (trimmedReason.length < 10) {
       return {
         valid: false,
         message: "Reason must be at least 10 characters long.",
+      };
+    }
+
+    if (trimmedReason.length > 500) {
+      return {
+        valid: false,
+        message: "Reason must not exceed 500 characters.",
       };
     }
 
@@ -2324,6 +2428,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Submitted",
@@ -2398,6 +2503,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Updated",
@@ -2431,6 +2537,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadMyWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: "WFH Request Deleted",
@@ -2467,6 +2574,7 @@ const AttendanceWithToggle: React.FC = () => {
 
       // Reload WFH requests from backend to get fresh data
       await loadAllWfhRequests();
+      window.dispatchEvent(new CustomEvent("staffly_wfh_updated"));
 
       toast({
         title: `Request ${action === "approve" ? "Approved" : "Rejected"}`,
@@ -3405,12 +3513,28 @@ const AttendanceWithToggle: React.FC = () => {
                   )}
                 </div>
 
+                <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
                 <div className="flex gap-3 pt-4">
                   {!currentAttendance ? (
                     <Button
                       onClick={handleCheckIn}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
                       size="lg"
-                      className="flex-1"
+                      className={`flex-1 ${
+                        attendanceRestriction.isRestricted
+                          ? "opacity-60 cursor-not-allowed"
+                          : ""
+                      }`}
                     >
                       <LogIn className="h-5 w-5 mr-2" />
                       {t.attendance.checkIn}
@@ -3418,9 +3542,23 @@ const AttendanceWithToggle: React.FC = () => {
                   ) : !currentAttendance.checkOutTime ? (
                     <Button
                       onClick={handleCheckOut}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
                       size="lg"
                       variant="destructive"
-                      className="flex-1"
+                      className={`flex-1 ${
+                        attendanceRestriction.isRestricted
+                          ? "opacity-60 cursor-not-allowed"
+                          : ""
+                      }`}
                     >
                       <LogOut className="h-5 w-5 mr-2" />
                       {t.attendance.checkOut}
@@ -3459,8 +3597,8 @@ const AttendanceWithToggle: React.FC = () => {
           {/* Attendance History */}
           <Card>
             <CardHeader>
-              <CardTitle className="text-[16px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>{t.attendance.history}</CardTitle>
-              <CardDescription className="text-[14px]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>Your Attendance records</CardDescription>
+              <CardTitle className="text-[18px] sm:text-[20px] font-bold tracking-tight" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>{t.attendance.history}</CardTitle>
+              <CardDescription className="text-[14px] font-medium mt-1" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>Your Attendance records</CardDescription>
             </CardHeader>
             <CardContent>
               <div className="space-y-6">
@@ -3606,40 +3744,40 @@ const AttendanceWithToggle: React.FC = () => {
                         >
                           <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700">
                             <tr>
-                              <th className="text-left p-3 font-bold text-[12px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 Date
                               </th>
-                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.department}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 Work location
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.checkInTime}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.checkOutTime}
                               </th>
-                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap min-w-[120px]">
+                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap min-w-[120px] font-outfit">
                                 {t.attendance.hours}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.location}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.selfiePhoto}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.common.status}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                                 {t.attendance.workSummary}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                                 {t.attendance.workReport}
                               </th>
-                              <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap">
+                              <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                                 Overdue
                               </th>
                             </tr>
@@ -3844,43 +3982,24 @@ const AttendanceWithToggle: React.FC = () => {
                                       </div>
                                     </div>
                                   </td>
-                                  <td className="p-3 text-xs text-black dark:text-white max-w-[280px]">
+                                  <td className="p-3 text-xs text-black dark:text-white w-[240px] min-w-[240px] max-w-[240px] align-top">
                                     {record.workSummary ? (
-                                      <button
-                                        type="button"
-                                        className="text-left hover:text-blue-600 dark:hover:text-blue-400 block w-full text-xs leading-relaxed text-black dark:text-white"
-                                        onClick={() => {
-                                          setSelectedWorkSummary(
-                                            record.workSummary || "",
-                                          );
-                                          setSelectedOverdueReason("");
-                                          setShowWorkSummaryDialog(true);
-                                        }}
-                                        title={record.workSummary}
-                                        style={{
-                                          wordBreak: "break-word",
-                                          overflowWrap: "break-word",
-                                          display: "block",
-                                          textAlign: "left",
-                                        }}
-                                      >
-                                        <span
-                                          style={{
-                                            display: "-webkit-box",
-                                            WebkitLineClamp: 2,
-                                            WebkitBoxOrient: "vertical",
-                                            overflow: "hidden",
-                                            textOverflow: "ellipsis",
+                                      <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                        <AttendanceExpandableText
+                                          text={record.workSummary}
+                                          maxLength={65}
+                                          maxLines={2}
+                                          showToggle={true}
+                                          textClassName="text-xs text-black dark:text-white"
+                                          onTextClick={() => {
+                                            setSelectedWorkSummary(
+                                              record.workSummary || "",
+                                            );
+                                            setSelectedOverdueReason("");
+                                            setShowWorkSummaryDialog(true);
                                           }}
-                                        >
-                                          {record.workSummary}
-                                        </span>
-                                        {record.workSummary.length > 60 && (
-                                          <span className="text-blue-600 dark:text-blue-400 font-medium mt-1 block">
-                                            View more...
-                                          </span>
-                                        )}
-                                      </button>
+                                        />
+                                      </div>
                                     ) : (
                                       <span className="text-slate-400 dark:text-slate-500">
                                         —
@@ -3903,16 +4022,15 @@ const AttendanceWithToggle: React.FC = () => {
                                       </span>
                                     )}
                                   </td>
-                                  <td className="p-3 text-xs text-black dark:text-white max-w-[280px]">
+                                  <td className="p-3 text-xs text-black dark:text-white w-[240px] min-w-[240px] max-w-[240px] align-top">
                                     {record.taskDeadlineReason ? (
-                                      <div
-                                        className="text-left w-full"
-                                        title={record.taskDeadlineReason}
-                                      >
-                                        <TruncatedText
-                                          text={record.taskDeadlineReason || ""}
-                                          maxLength={40}
+                                      <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                        <AttendanceExpandableText
+                                          text={record.taskDeadlineReason}
+                                          maxLength={65}
+                                          maxLines={2}
                                           showToggle={true}
+                                          textClassName="text-xs text-black dark:text-white"
                                         />
                                       </div>
                                     ) : (
@@ -3959,10 +4077,10 @@ const AttendanceWithToggle: React.FC = () => {
           {/* Employee Attendance View */}
           <Card className="border-slate-200/60 border shadow-sm bg-white rounded-xl overflow-hidden w-full">
             <CardHeader className="border-b border-slate-100 bg-slate-50/30 px-5 py-4">
-              <CardTitle className="text-[16px] font-bold text-black dark:text-white">
+              <CardTitle className="text-[18px] sm:text-[20px] font-bold text-black dark:text-white tracking-tight">
                 {t.attendance.employeeAttendance}
               </CardTitle>
-              <CardDescription className="text-[12px] font-medium text-black dark:text-white">
+              <CardDescription className="text-[14px] font-medium text-black dark:text-white mt-1">
                 {t.attendance.viewAndManage}
               </CardDescription>
             </CardHeader>
@@ -3988,7 +4106,7 @@ const AttendanceWithToggle: React.FC = () => {
                           ),
                         )
                       }
-                      className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-gray-200 dark:border-gray-800 focus:ring-2 focus:ring-blue-500 rounded-xl"
+                      className="pl-10 h-11 bg-white dark:bg-gray-950 border-2 border-gray-200 dark:border-gray-800 focus:ring-2 focus:ring-blue-500 rounded-xl placeholder:not-italic placeholder:font-normal"
                     />
                   </div>
                 </div>
@@ -4105,42 +4223,42 @@ const AttendanceWithToggle: React.FC = () => {
                   >
                     <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-20">
                       <tr>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700">Date</th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white sticky left-0 z-30 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap font-outfit">Date</th>
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.employeeId}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.employee}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.department}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white">Work location</th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">Work location</th>
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.checkInTime}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.checkOutTime}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap min-w-[120px] font-outfit">
                           {t.attendance.hours}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.location}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.selfiePhoto}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-center p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.common.status}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                           {t.attendance.workSummary}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
                           {t.attendance.workReport}
                         </th>
-                        <th className="text-left p-3 font-medium text-[14px] text-black dark:text-white whitespace-nowrap font-outfit">
+                        <th className="text-left p-3 font-bold text-[14px] text-black dark:text-white whitespace-nowrap w-[240px] min-w-[240px] max-w-[240px] font-outfit">
                           Overdue
                         </th>
                       </tr>
@@ -4344,21 +4462,24 @@ const AttendanceWithToggle: React.FC = () => {
                                   </div>
                                 </div>
                               </td>
-                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 max-w-[280px]" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 w-[240px] min-w-[240px] max-w-[240px] align-top" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                 {record.workSummary ? (
-                                  <button
-                                    type="button"
-                                    className="text-left truncate max-w-[250px] hover:text-blue-600 text-black"
-                                    onClick={() => {
-                                      setSelectedWorkSummary(
-                                        record.workSummary || "",
-                                      );
-                                      setSelectedOverdueReason("");
-                                      setShowWorkSummaryDialog(true);
-                                    }}
-                                  >
-                                    {record.workSummary}
-                                  </button>
+                                  <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                    <AttendanceExpandableText
+                                      text={record.workSummary}
+                                      maxLength={65}
+                                      maxLines={2}
+                                      showToggle={true}
+                                      textClassName="text-[12px] font-bold text-black dark:text-slate-200"
+                                      onTextClick={() => {
+                                        setSelectedWorkSummary(
+                                          record.workSummary || "",
+                                        );
+                                        setSelectedOverdueReason("");
+                                        setShowWorkSummaryDialog(true);
+                                      }}
+                                    />
+                                  </div>
                                 ) : (
                                   "-"
                                 )}
@@ -4378,14 +4499,26 @@ const AttendanceWithToggle: React.FC = () => {
                                   <span className="text-[12px] font-bold text-black dark:text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>-</span>
                                 )}
                               </td>
-                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 max-w-[280px]" style={{ fontFamily: 'Outfit, sans-serif' }}>
-                                {record.taskDeadlineReason || "-"}
+                              <td className="p-3 text-[12px] font-bold text-black dark:text-slate-400 w-[240px] min-w-[240px] max-w-[240px] align-top" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                                {record.taskDeadlineReason ? (
+                                  <div className="w-[216px] max-w-[216px] min-w-0 overflow-hidden">
+                                    <AttendanceExpandableText
+                                      text={record.taskDeadlineReason}
+                                      maxLength={65}
+                                      maxLines={2}
+                                      showToggle={true}
+                                      textClassName="text-[12px] font-bold text-black dark:text-slate-400"
+                                    />
+                                  </div>
+                                ) : (
+                                  "-"
+                                )}
                               </td>
                             </tr>
                           ))
                       ) : (
                         <tr>
-                          <td colSpan={13} className="h-64 text-center p-8">
+                          <td colSpan={14} className="h-64 text-center p-8">
                             <div className="flex flex-col items-center justify-center space-y-3">
                               <div className="h-16 w-16 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
                                 <Search className="h-8 w-8 text-slate-400" />
@@ -4426,190 +4559,178 @@ const AttendanceWithToggle: React.FC = () => {
           </Card>
         </>
       ) : viewMode === "wfh_requests" ? (
-        <>
-          {/* Pending WFH Requests Section */}
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-950 dark:to-pink-950">
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle className="text-xl font-semibold flex items-center gap-2">
-                    <FileText className="h-5 w-5 text-purple-600" />
-                    Pending WFH Requests
-                    {getPendingWfhCount() > 0 && (
-                      <Badge variant="destructive" className="ml-2">
-                        {getPendingWfhCount()}
-                      </Badge>
-                    )}
-                  </CardTitle>
-                  <CardDescription>
-                    Review and approve/reject pending work from home requests
-                  </CardDescription>
-                </div>
-
+        <Card className="border-2 border-[#000000] dark:border-slate-700 shadow-lg rounded-2xl overflow-hidden bg-white dark:bg-slate-900">
+          <CardHeader className="border-b border-slate-200 dark:border-slate-700 bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-900">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <CardTitle className="text-xl font-bold flex items-center gap-2 text-black dark:text-white">
+                  {wfhApprovalSubTab === "pending" ? (
+                    <FileText className="h-5 w-5 text-blue-600" />
+                  ) : (
+                    <History className="h-5 w-5 text-blue-600" />
+                  )}
+                  {wfhApprovalSubTab === "pending"
+                    ? "WFH Approval Requests"
+                    : "Recent Decisions"}
+                </CardTitle>
+                <CardDescription>
+                  {wfhApprovalSubTab === "pending"
+                    ? "Review and approve/reject pending work from home requests"
+                    : "Approved and rejected WFH requests"}
+                </CardDescription>
               </div>
-            </CardHeader>
-            <CardContent className="pt-6">
-              {isLoadingWfhRequests ? (
-                <div className="flex items-center justify-center py-8">
-                  <Loader2 className="h-8 w-8 animate-spin text-purple-600" />
-                  <span className="ml-2 text-muted-foreground">
-                    Loading requests...
-                  </span>
-                </div>
-              ) : allWfhRequests.filter((req) => req.status === "pending")
-                .length > 0 ? (
-                <>
-                  <div className="space-y-3">
-                    {allWfhRequests
-                      .filter((req) => req.status === "pending")
-                      .slice(
-                        (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
-                        pendingWfhCurrentPage * pendingWfhItemsPerPage,
-                      )
-                      .map((request) => (
-                        <div
-                          key={request.id}
-                          className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
-                        >
-                          <div className="flex items-start justify-between">
-                            <div className="space-y-2 flex-1 min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <div className="flex items-center gap-2">
-                                  <User className="h-4 w-4 text-blue-600" />
-                                  <span className="font-medium">
-                                    {request.submittedBy}
-                                  </span>
-                                  <Badge variant="outline" className="text-xs">
-                                    {formatRoleDisplay(request.role)}
-                                  </Badge>
+              <ApprovalSubTabs
+                activeSubTab={wfhApprovalSubTab}
+                onChange={setWfhApprovalSubTab}
+                pendingCount={getPendingWfhCount()}
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="pt-6">
+            {wfhApprovalSubTab === "pending" && (
+              <>
+                {isLoadingWfhRequests ? (
+                  <div className="flex items-center justify-center py-8">
+                    <Loader2 className="h-8 w-8 animate-spin text-purple-600" />
+                    <span className="ml-2 text-muted-foreground">
+                      Loading requests...
+                    </span>
+                  </div>
+                ) : allWfhRequests.filter((req) => req.status === "pending")
+                  .length > 0 ? (
+                  <>
+                    <div className="space-y-3">
+                      {allWfhRequests
+                        .filter((req) => req.status === "pending")
+                        .slice(
+                          (pendingWfhCurrentPage - 1) * pendingWfhItemsPerPage,
+                          pendingWfhCurrentPage * pendingWfhItemsPerPage,
+                        )
+                        .map((request) => (
+                          <div
+                            key={request.id}
+                            id={`wfh-request-${request.wfhId || request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                          >
+                            <div className="flex items-start justify-between gap-4">
+                              <div className="space-y-2 flex-1 min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <div className="flex items-center gap-2">
+                                    <User className="h-4 w-4 text-blue-600" />
+                                    <span className="font-medium text-black dark:text-white">
+                                      {request.submittedBy}
+                                    </span>
+                                    <Badge variant="outline" className="text-xs">
+                                      {formatRoleDisplay(request.role)}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <Calendar className="h-4 w-4 text-green-600" />
+                                    <span className="text-sm text-black dark:text-slate-200">
+                                      {formatDateIST(
+                                        request.startDate,
+                                        "dd MMM yyyy",
+                                      )}{" "}
+                                      -{" "}
+                                      {formatDateIST(
+                                        request.endDate,
+                                        "dd MMM yyyy",
+                                      )}
+                                    </span>
+                                    <Badge variant="outline" className="text-xs">
+                                      {request.type === "full_day"
+                                        ? "Full Day"
+                                        : "Half Day"}
+                                    </Badge>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-2">
-                                  <Calendar className="h-4 w-4 text-green-600" />
-                                  <span className="text-sm">
-                                    {formatDateIST(
-                                      request.startDate,
-                                      "dd MMM yyyy",
-                                    )}{" "}
-                                    -{" "}
-                                    {formatDateIST(
-                                      request.endDate,
-                                      "dd MMM yyyy",
+                                <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
+                                  {request.reason}
+                                </p>
+                                <div className="flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
+                                  <span>
+                                    Submitted:{" "}
+                                    {formatRelativeTime(request.submittedAt)} (
+                                    {formatDateTimeIST(
+                                      request.submittedAt,
+                                      "dd MMM yyyy, hh:mm a",
                                     )}
+                                    )
                                   </span>
-                                  <Badge variant="outline" className="text-xs">
-                                    {request.type === "full_day"
-                                      ? "Full Day"
-                                      : "Half Day"}
-                                  </Badge>
+                                  <span>Department: {request.department}</span>
                                 </div>
                               </div>
-                              <p className="text-sm text-muted-foreground break-words overflow-wrap-anywhere whitespace-pre-wrap">
-                                {request.reason}
-                              </p>
-                              <div className="flex items-center gap-4 text-xs text-muted-foreground">
-                                <span>
-                                  Submitted:{" "}
-                                  {formatRelativeTime(request.submittedAt)} (
-                                  {formatDateTimeIST(
-                                    request.submittedAt,
-                                    "dd MMM yyyy, hh:mm a",
-                                  )}
-                                  )
-                                </span>
-                                <span>Department: {request.department}</span>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2 ml-4">
-                              <Badge variant="secondary">Pending</Badge>
-                              <div className="flex gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="text-green-600 border-green-600 hover:bg-green-50 dark:hover:bg-green-950"
-                                  onClick={() =>
-                                    handleWfhRequestAction(
-                                      request.id,
-                                      "approve",
-                                    )
-                                  }
-                                  disabled={isProcessingWfhRequest}
-                                >
-                                  <CheckCircle className="h-4 w-4 mr-1" />
-                                  Approve
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  className="text-red-600 border-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-                                  onClick={() => {
-                                    setSelectedWfhRequest(request);
-                                    setShowWfhRequestDialog(true);
-                                  }}
-                                  disabled={isProcessingWfhRequest}
-                                >
-                                  <X className="h-4 w-4 mr-1" />
-                                  Reject
-                                </Button>
+                              <div className="flex items-center gap-2 ml-4 shrink-0">
+                                <Badge variant="secondary">Pending</Badge>
+                                <div className="flex gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-green-600 border-green-600 hover:bg-green-50 dark:hover:bg-green-950"
+                                    onClick={() =>
+                                      handleWfhRequestAction(
+                                        request.id,
+                                        "approve",
+                                      )
+                                    }
+                                    disabled={isProcessingWfhRequest}
+                                  >
+                                    <CheckCircle className="h-4 w-4 mr-1" />
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="text-red-600 border-red-600 hover:bg-red-50 dark:hover:bg-red-950"
+                                    onClick={() => {
+                                      setSelectedWfhRequest(request);
+                                      setShowWfhRequestDialog(true);
+                                    }}
+                                    disabled={isProcessingWfhRequest}
+                                  >
+                                    <X className="h-4 w-4 mr-1" />
+                                    Reject
+                                  </Button>
+                                </div>
                               </div>
                             </div>
                           </div>
+                        ))}
+                    </div>
+                    {allWfhRequests.filter((req) => req.status === "pending")
+                      .length > 0 && (
+                        <div className="mt-4">
+                          <Pagination
+                            currentPage={pendingWfhCurrentPage}
+                            totalPages={Math.ceil(
+                              allWfhRequests.filter(
+                                (req) => req.status === "pending",
+                              ).length / pendingWfhItemsPerPage,
+                            )}
+                            totalItems={
+                              allWfhRequests.filter(
+                                (req) => req.status === "pending",
+                              ).length
+                            }
+                            itemsPerPage={pendingWfhItemsPerPage}
+                            onPageChange={setPendingWfhCurrentPage}
+                            onItemsPerPageChange={setPendingWfhItemsPerPage}
+                            showItemsPerPage={true}
+                          />
                         </div>
-                      ))}
+                      )}
+                  </>
+                ) : (
+                  <div className="text-center py-8 text-muted-foreground">
+                    <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                    <p>No pending WFH requests</p>
+                    <p className="text-sm">All requests have been processed</p>
                   </div>
-                  {allWfhRequests.filter((req) => req.status === "pending")
-                    .length > 0 && (
-                      <div className="mt-4">
-                        <Pagination
-                          currentPage={pendingWfhCurrentPage}
-                          totalPages={Math.ceil(
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length / pendingWfhItemsPerPage,
-                          )}
-                          totalItems={
-                            allWfhRequests.filter(
-                              (req) => req.status === "pending",
-                            ).length
-                          }
-                          itemsPerPage={pendingWfhItemsPerPage}
-                          onPageChange={setPendingWfhCurrentPage}
-                          onItemsPerPageChange={setPendingWfhItemsPerPage}
-                          showItemsPerPage={true}
-                        />
-                      </div>
-                    )}
-                </>
-              ) : (
-                <div className="text-center py-8 text-muted-foreground">
-                  <FileText className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                  <p>No pending WFH requests</p>
-                  <p className="text-sm">All requests have been processed</p>
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                )}
+              </>
+            )}
 
-          {/* Recent Decisions Section */}
-          <Card className="border-0 shadow-lg">
-            <CardHeader className="border-b bg-gradient-to-r from-slate-50 to-gray-50 dark:from-slate-900 dark:to-gray-800">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="h-10 w-10 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
-                    <History className="h-5 w-5 text-white" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-xl font-semibold">
-                      Recent Decisions
-                    </CardTitle>
-                    <CardDescription>
-                      Approved and rejected WFH requests
-                    </CardDescription>
-                  </div>
-                </div>
-
-              </div>
-            </CardHeader>
-            <CardContent className="pt-6">
+            {wfhApprovalSubTab === "decisions" && (
               <div className="space-y-4">
                 {/* Filter Controls for Recent Decisions */}
                 <div className="space-y-4">
@@ -4715,7 +4836,7 @@ const AttendanceWithToggle: React.FC = () => {
                           {filteredRecentDecisions.length} of{" "}
                           {
                             allWfhRequests.filter(
-                              (req) => req.status !== "pending",
+                              (req) => req.status === "approved" || req.status === "rejected",
                             ).length
                           }{" "}
                           decisions
@@ -4746,14 +4867,15 @@ const AttendanceWithToggle: React.FC = () => {
                         .map((request) => (
                           <div
                             key={request.id}
-                            className="border rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                            id={`wfh-request-${request.wfhId || request.id}`}
+                            className="border-2 border-[#000000] dark:border-slate-700 rounded-lg p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
                           >
-                            <div className="flex items-start justify-between">
+                            <div className="flex items-start justify-between gap-4">
                               <div className="space-y-2 flex-1 min-w-0">
                                 <div className="flex items-center gap-2 flex-wrap">
                                   <div className="flex items-center gap-2">
                                     <User className="h-4 w-4 text-blue-600" />
-                                    <span className="font-medium">
+                                    <span className="font-medium text-black dark:text-white">
                                       {request.submittedBy}
                                     </span>
                                     <Badge
@@ -4765,7 +4887,7 @@ const AttendanceWithToggle: React.FC = () => {
                                   </div>
                                   <div className="flex items-center gap-2">
                                     <Calendar className="h-4 w-4 text-green-600" />
-                                    <span className="text-sm">
+                                    <span className="text-sm text-black dark:text-slate-200">
                                       {formatDateIST(
                                         request.startDate,
                                         "dd MMM yyyy",
@@ -4786,10 +4908,10 @@ const AttendanceWithToggle: React.FC = () => {
                                     </Badge>
                                   </div>
                                 </div>
-                                <p className="text-[14px] font-bold text-black dark:text-white break-words overflow-wrap-anywhere whitespace-pre-wrap" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                                <p className="text-[14px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                   {request.reason}
                                 </p>
-                                <div className="flex items-center gap-4 text-[12px] font-bold text-black dark:text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                                <div className="flex items-center gap-4 text-[12px] font-bold text-black dark:text-white flex-wrap" style={{ fontFamily: 'Outfit, sans-serif' }}>
                                   <p className="font-bold text-[12px] text-black dark:text-white">
                                     {request.submittedBy || "N/A"}
                                   </p>
@@ -4814,15 +4936,15 @@ const AttendanceWithToggle: React.FC = () => {
                                   <span>Department: {request.department}</span>
                                 </div>
                                 {request.rejectionReason && (
-                                  <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2">
-                                    <p className="text-sm text-red-800 dark:text-red-200 break-words overflow-wrap-anywhere whitespace-pre-wrap">
+                                  <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2 min-w-0 max-w-full overflow-hidden">
+                                    <p className="text-sm text-red-800 dark:text-red-200 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
                                       <strong>Rejection Reason:</strong>{" "}
                                       {request.rejectionReason}
                                     </p>
                                   </div>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 ml-4">
+                              <div className="flex items-center gap-2 ml-4 shrink-0">
                                 <Badge
                                   variant={
                                     request.status === "approved"
@@ -4831,8 +4953,8 @@ const AttendanceWithToggle: React.FC = () => {
                                   }
                                   className={
                                     request.status === "approved"
-                                      ? "bg-green-500"
-                                      : ""
+                                      ? "bg-green-500 text-white"
+                                      : "text-white"
                                   }
                                 >
                                   {request.status.charAt(0).toUpperCase() +
@@ -4845,7 +4967,7 @@ const AttendanceWithToggle: React.FC = () => {
                     </div>
 
                     {filteredRecentDecisions.length > 0 && (
-                      <div className="mt-6 border-t pt-4">
+                      <div className="mt-6 border-t border-slate-200 dark:border-slate-700 pt-4">
                         <Pagination
                           currentPage={recentDecisionsCurrentPage}
                           totalPages={Math.ceil(
@@ -4875,9 +4997,9 @@ const AttendanceWithToggle: React.FC = () => {
                   </div>
                 )}
               </div>
-            </CardContent>
-          </Card>
-        </>
+            )}
+          </CardContent>
+        </Card>
       ) : (
         <>
           {/* Work From Home Request View */}
@@ -4930,6 +5052,7 @@ const AttendanceWithToggle: React.FC = () => {
                       disablePastDates={true}
                       fromDate={wfhStartDate || getTodayISTDate()}
                       toDate={new Date(new Date().setFullYear(new Date().getFullYear() + 1))}
+                      className="w-full bg-white dark:bg-slate-950 border-orange-200 h-11 shadow-sm rounded-xl hover:border-orange-300 focus:border-orange-400 focus:ring-orange-500/20"
                     />
                     {wfhEndDate && !isValidWfhDate(wfhEndDate) && (
                       <p className="text-xs text-red-500 mt-1">
@@ -4953,27 +5076,44 @@ const AttendanceWithToggle: React.FC = () => {
                   </Label>
                   <Textarea
                     id="wfh-reason"
-                    placeholder="Please provide a detailed reason for your work from home request."
+                    placeholder="Please provide a detailed reason for your work from home request (10–500 characters)."
                     value={wfhReason}
+                    maxLength={500}
                     onChange={(e) =>
                       setWfhReason(
-                        e.target.value.replace(
-                          /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                          "",
-                        ),
+                        e.target.value
+                          .replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, "")
+                          .slice(0, 500),
                       )
                     }
                     rows={4}
                     className="resize-none"
                   />
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <p
-                      className={`text-[12px] font-bold ${wfhReason.trim().length < 10 ? "text-[#991B1B]" : "text-[#059669]"}`}
+                      className={`text-[12px] font-bold ${
+                        wfhReason.trim().length < 10 || wfhReason.trim().length > 500
+                          ? "text-[#991B1B]"
+                          : "text-[#059669]"
+                      }`}
                       style={{ fontFamily: 'Outfit, sans-serif' }}
                     >
-                      Characters must be more than 10 (Current:{" "}
-                      {wfhReason.length})
+                      {wfhReason.trim().length > 500
+                        ? "Reason must not exceed 500 characters"
+                        : "Characters must be between 10 and 500"}
                     </p>
+                    <span
+                      className={`text-[12px] font-bold tabular-nums shrink-0 ${
+                        wfhReason.length > 500
+                          ? "text-[#991B1B]"
+                          : wfhReason.trim().length >= 10
+                            ? "text-[#059669]"
+                            : "text-muted-foreground"
+                      }`}
+                      style={{ fontFamily: 'Outfit, sans-serif' }}
+                    >
+                      {wfhReason.length} / 500
+                    </span>
                   </div>
                 </div>
 
@@ -4985,7 +5125,7 @@ const AttendanceWithToggle: React.FC = () => {
                       <ul className="list-disc list-inside space-y-1 text-[12px] font-bold" style={{ fontFamily: 'Outfit, sans-serif' }}>
                         <li>Submit requests in advance</li>
                         <li>
-                          Provide a clear and valid reason for the request
+                          Provide a clear and valid reason for the request (10–500 characters)
                         </li>
                         <li>
                           Ensure you have necessary equipment and internet
@@ -5138,7 +5278,7 @@ const AttendanceWithToggle: React.FC = () => {
                                   : "Half Day"}
                               </Badge>
                             </div>
-                            <p className="text-[14px] font-bold text-black dark:text-white break-words overflow-wrap-anywhere whitespace-pre-wrap" style={{ fontFamily: 'Outfit, sans-serif' }}>
+                            <p className="text-[14px] font-bold text-black dark:text-white break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0" style={{ fontFamily: 'Outfit, sans-serif' }}>
                               {request.reason}
                             </p>
                             <p className="text-[12px] font-bold text-black dark:text-white" style={{ fontFamily: 'Outfit, sans-serif' }}>
@@ -5235,16 +5375,16 @@ const AttendanceWithToggle: React.FC = () => {
 
       {/* Checkout Confirmation Dialog */}
       <Dialog open={showCheckoutDialog} onOpenChange={setShowCheckoutDialog}>
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent className="w-[95vw] sm:max-w-[540px] max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogHeader className="shrink-0 min-w-0">
             <DialogTitle className="text-[16px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>Confirm Check-out</DialogTitle>
-            <DialogDescription className="text-[14px]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
+            <DialogDescription className="text-[14px] break-words [overflow-wrap:anywhere]" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
               Please provide today's work summary before checking out. You can
               optionally upload a work report PDF.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div>
+          <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden space-y-4 py-4 pr-1">
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="work-summary" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Today's Work Summary <span className="text-red-500">*</span>
               </Label>
@@ -5260,32 +5400,33 @@ const AttendanceWithToggle: React.FC = () => {
                     ),
                   )
                 }
-                className="mt-2 resize-none placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
+                className="mt-2 w-full min-w-0 max-w-full resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
                 style={{ fontFamily: 'Outfit, sans-serif' }}
                 rows={4}
                 required
               />
             </div>
-            <div>
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="work-pdf" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Upload Work Report PDF (Optional)
               </Label>
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2 min-w-0 max-w-full">
                 <Input
                   id="work-pdf"
                   type="file"
                   accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
                   onChange={handleFileUpload}
+                  className="min-w-0 max-w-full flex-1"
                 />
                 {workPdf && (
-                  <Badge variant="outline">
-                    <FileText className="h-3 w-3 mr-1" />
-                    {workPdf.name}
+                  <Badge variant="outline" className="max-w-full min-w-0 break-all">
+                    <FileText className="h-3 w-3 mr-1 shrink-0" />
+                    <span className="truncate">{workPdf.name}</span>
                   </Badge>
                 )}
               </div>
             </div>
-            <div>
+            <div className="min-w-0 max-w-full">
               <Label htmlFor="task-deadline-reason" className="text-[14px] font-bold" style={{ color: '#000000', fontFamily: 'Outfit, sans-serif' }}>
                 Task Deadline Reason (Optional)
               </Label>
@@ -5301,13 +5442,13 @@ const AttendanceWithToggle: React.FC = () => {
                     ),
                   )
                 }
-                className="mt-2 resize-none placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
+                className="mt-2 w-full min-w-0 max-w-full resize-none break-words [overflow-wrap:anywhere] whitespace-pre-wrap placeholder:text-[#000000] placeholder:text-[14px] text-[14px]"
                 style={{ fontFamily: 'Outfit, sans-serif' }}
                 rows={3}
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button
               variant="outline"
               onClick={() => setShowCheckoutDialog(false)}
@@ -5663,7 +5804,7 @@ const AttendanceWithToggle: React.FC = () => {
                             ),
                           )
                         }
-                        className="pl-10"
+                        className="pl-10 placeholder:not-italic placeholder:font-normal"
                       />
                     </div>
                     <div className="border rounded-md max-h-40 overflow-y-auto mt-2">
@@ -5861,17 +6002,17 @@ const AttendanceWithToggle: React.FC = () => {
               </div>
             </div>
           </div>
-          <div className="space-y-3 text-sm">
-            <div>
+          <div className="space-y-3 text-sm min-w-0 max-w-full">
+            <div className="min-w-0 max-w-full">
               <p className="font-medium">Work Summary</p>
-              <p className="text-muted-foreground">
+              <p className="text-muted-foreground min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                 {selectedRecord?.workSummary || "Not provided"}
               </p>
             </div>
             {selectedRecord?.taskDeadlineReason && (
-              <div>
+              <div className="min-w-0 max-w-full">
                 <p className="font-medium">Overdue Reason</p>
-                <p className="text-muted-foreground">
+                <p className="text-muted-foreground min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                   {selectedRecord.taskDeadlineReason}
                 </p>
               </div>
@@ -6007,40 +6148,40 @@ const AttendanceWithToggle: React.FC = () => {
         open={showWorkSummaryDialog}
         onOpenChange={setShowWorkSummaryDialog}
       >
-        <DialogContent className="sm:max-w-[600px]">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <FileText className="h-5 w-5 text-blue-600" />
-              Attendance Details
+        <DialogContent className="w-[95vw] sm:max-w-[600px] max-h-[85vh] flex flex-col overflow-hidden">
+          <DialogHeader className="shrink-0 min-w-0">
+            <DialogTitle className="flex items-center gap-2 min-w-0">
+              <FileText className="h-5 w-5 text-blue-600 shrink-0" />
+              <span>Attendance Details</span>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="break-words [overflow-wrap:anywhere]">
               Detailed work summary and overdue reasons for the selected record
             </DialogDescription>
           </DialogHeader>
 
-          <div className="py-2 space-y-4">
-            <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border">
+          <div className="flex-1 min-h-0 min-w-0 max-w-full overflow-y-auto overflow-x-hidden py-2 space-y-4">
+            <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border min-w-0 max-w-full overflow-hidden">
               <h4 className="font-medium text-sm text-slate-700 dark:text-slate-300 mb-2">
                 Work Summary
               </h4>
-              <div className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+              <div className="w-full min-w-0 max-w-full text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[260px] overflow-y-auto">
                 {selectedWorkSummary || "No work summary provided"}
               </div>
             </div>
 
             {selectedOverdueReason && (
-              <div className="bg-orange-50 dark:bg-orange-950/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800">
+              <div className="bg-orange-50 dark:bg-orange-950/20 rounded-lg p-4 border border-orange-200 dark:border-orange-800 min-w-0 max-w-full overflow-hidden">
                 <h4 className="font-medium text-sm text-orange-700 dark:text-orange-300 mb-2">
                   Overdue Reason
                 </h4>
-                <div className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
+                <div className="w-full min-w-0 max-w-full text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere] max-h-[260px] overflow-y-auto">
                   {selectedOverdueReason}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="flex justify-end">
+          <div className="flex justify-end shrink-0 pt-2">
             <Button
               variant="outline"
               onClick={() => setShowWorkSummaryDialog(false)}
@@ -6134,8 +6275,8 @@ const AttendanceWithToggle: React.FC = () => {
         open={showWfhRequestDialog}
         onOpenChange={setShowWfhRequestDialog}
       >
-        <DialogContent className="sm:max-w-[500px]">
-          <DialogHeader>
+        <DialogContent className="sm:max-w-[500px] w-full max-w-full overflow-hidden">
+          <DialogHeader className="w-full">
             <DialogTitle className="flex items-center gap-2">
               <X className="h-5 w-5 text-red-600" />
               Reject WFH Request
@@ -6146,20 +6287,20 @@ const AttendanceWithToggle: React.FC = () => {
           </DialogHeader>
 
           {selectedWfhRequest && (
-            <div className="space-y-4 py-4">
-              <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border">
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <User className="h-4 w-4 text-blue-600" />
-                    <span className="font-medium">
+            <div className="space-y-4 py-4 w-full min-w-0 max-w-full overflow-hidden">
+              <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-4 border w-full min-w-0 max-w-full overflow-hidden">
+                <div className="space-y-2 w-full min-w-0 max-w-full overflow-hidden">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <User className="h-4 w-4 text-blue-600 flex-shrink-0" />
+                    <span className="font-medium truncate">
                       {selectedWfhRequest.submittedBy}
                     </span>
                     <Badge variant="outline" className="text-xs">
                       {formatRoleDisplay(selectedWfhRequest.role)}
                     </Badge>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Calendar className="h-4 w-4 text-green-600" />
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Calendar className="h-4 w-4 text-green-600 flex-shrink-0" />
                     <span className="text-sm">
                       {formatDateIST(
                         selectedWfhRequest.startDate,
@@ -6169,13 +6310,13 @@ const AttendanceWithToggle: React.FC = () => {
                       {formatDateIST(selectedWfhRequest.endDate, "dd MMM yyyy")}
                     </span>
                   </div>
-                  <p className="text-sm text-muted-foreground break-words overflow-wrap-anywhere whitespace-pre-wrap">
+                  <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0 max-w-full">
                     {selectedWfhRequest.reason}
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-2 w-full min-w-0">
                 <Label htmlFor="rejection-reason">
                   Rejection Reason <span className="text-red-500">*</span>
                 </Label>
@@ -6184,7 +6325,7 @@ const AttendanceWithToggle: React.FC = () => {
                   placeholder="Please provide a clear reason for rejecting this request."
                   value={selectedWfhRequest?.rejectionReason || ""}
                   rows={3}
-                  className="resize-none"
+                  className="resize-none w-full"
                   onChange={(e) => {
                     setSelectedWfhRequest((prev) =>
                       prev
@@ -6203,7 +6344,7 @@ const AttendanceWithToggle: React.FC = () => {
             </div>
           )}
 
-          <DialogFooter>
+          <DialogFooter className="w-full sm:justify-end gap-2 sm:gap-3 flex-wrap">
             <Button
               variant="outline"
               onClick={() => {
@@ -6340,18 +6481,36 @@ const AttendanceWithToggle: React.FC = () => {
               <Label htmlFor="edit-wfh-reason">Reason *</Label>
               <Textarea
                 id="edit-wfh-reason"
-                placeholder="Enter reason for WFH request."
+                placeholder="Enter reason for WFH request (10–500 characters)."
                 value={wfhReason}
+                maxLength={500}
                 onChange={(e) =>
                   setWfhReason(
-                    e.target.value.replace(
-                      /[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu,
-                      "",
-                    ),
+                    e.target.value
+                      .replace(/[^\p{L}\p{N}\p{P}\p{Z}\p{M}]/gu, "")
+                      .slice(0, 500),
                   )
                 }
                 className="min-h-24"
               />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span
+                  className={
+                    wfhReason.trim().length < 10 || wfhReason.trim().length > 500
+                      ? "text-[#991B1B]"
+                      : "text-[#059669]"
+                  }
+                >
+                  Characters must be between 10 and 500
+                </span>
+                <span
+                  className={`tabular-nums shrink-0 ${
+                    wfhReason.length > 500 ? "text-[#991B1B]" : "text-muted-foreground"
+                  }`}
+                >
+                  {wfhReason.length} / 500
+                </span>
+              </div>
             </div>
           </div>
           <DialogFooter>

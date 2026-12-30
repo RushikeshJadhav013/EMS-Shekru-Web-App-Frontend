@@ -12,7 +12,8 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { AlertTriangle, Clock, Calendar, CheckCircle2 } from 'lucide-react';
-import { formatDateIST } from '@/utils/timezone';
+import { formatCalendarYMD } from '@/utils/istCalendar';
+import { useISTTodayYMD } from '@/hooks/useServerTime';
 import TruncatedText from '@/components/ui/TruncatedText';
 import { apiService } from '@/lib/api';
 
@@ -55,6 +56,7 @@ const TaskDeadlineWarnings: React.FC<TaskDeadlineWarningsProps> = ({
   userId
 }) => {
   const { user } = useAuth();
+  const syncedTodayYMD = useISTTodayYMD();
 
   const [warnings, setWarnings] = useState<TaskWarning[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -82,7 +84,7 @@ const TaskDeadlineWarnings: React.FC<TaskDeadlineWarningsProps> = ({
     if (isOpen) {
       fetchWarnings();
     }
-  }, [isOpen, user?.id, userId]);
+  }, [isOpen, user?.id, userId, syncedTodayYMD]);
 
   const getWarningIcon = (warningType: string) => {
     switch (warningType) {
@@ -126,11 +128,7 @@ const TaskDeadlineWarnings: React.FC<TaskDeadlineWarningsProps> = ({
   };
 
   const formatDate = (dateString: string) => {
-    try {
-      return formatDateIST(dateString, 'MMM dd, yyyy');
-    } catch {
-      return dateString;
-    }
+    return formatCalendarYMD(dateString, 'MMM dd, yyyy', dateString || '—');
   };
 
   const hasWarnings = warnings.length > 0;

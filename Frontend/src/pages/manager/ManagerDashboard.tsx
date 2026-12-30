@@ -20,7 +20,9 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatTimeIST, formatIST, nowIST, todayIST, formatDateIST } from '@/utils/timezone';
+import { formatTimeIST, formatIST, nowIST, formatDateIST } from '@/utils/timezone';
+import { formatInstantInIST, getTodayISTYMD } from '@/utils/istCalendar';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService, API_BASE_URL } from '@/lib/api';
 import TruncatedText from '@/components/ui/TruncatedText';
 import { cn } from '@/lib/utils';
@@ -40,6 +42,8 @@ const ManagerDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     teamMembers: 0,
@@ -85,7 +89,7 @@ const ManagerDashboard: React.FC = () => {
       }));
 
       // Enhanced Recent Activities Logic - Fetch today's records for accurate timing
-      const todayDateStr = todayIST();
+      const todayDateStr = getTodayISTYMD();
 
       // 1. Initial filter from dashboard data (tasks, leaves, etc.)
       let activities = (data.teamActivities || data.recentActivities || []).filter((a: any) => {
@@ -278,11 +282,11 @@ const ManagerDashboard: React.FC = () => {
 
   useEffect(() => {
     loadDashboardData();
-  }, [loadDashboardData]);
+  }, [loadDashboardData, syncedTodayYMD]);
 
   useEffect(() => {
     fetchTeamMembersWithStatus();
-  }, [fetchTeamMembersWithStatus]);
+  }, [fetchTeamMembersWithStatus, syncedTodayYMD]);
 
   // Calculate correct attendance status based on check-in time and grace period
   const getCorrectAttendanceStatus = (activity: any) => {
@@ -345,7 +349,7 @@ const ManagerDashboard: React.FC = () => {
             </h1>
             <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
               <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-              {formatIST(nowIST(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+              {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
             </p>
           </div>
         </div>
@@ -431,8 +435,8 @@ const ManagerDashboard: React.FC = () => {
                 {teamActivities
                   .slice((activitiesPage - 1) * ACTIVITIES_PER_PAGE, activitiesPage * ACTIVITIES_PER_PAGE)
                   .map((activity) => (
-                    <div key={activity.id} className="flex items-start gap-3 p-3 rounded-lg border hover:bg-white/50 dark:hover:bg-gray-800/50 transition-colors">
-                      <div className={`h-10 w-10 rounded-xl flex items-center justify-center flex-shrink-0 shadow-sm ${activity.type === 'task' ? 'bg-gradient-to-br from-blue-400 to-indigo-500' :
+                    <div key={activity.id} className="flex items-start justify-between gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-white/50 dark:hover:bg-gray-800/50 transition-colors min-w-0">
+                      <div className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${activity.type === 'task' ? 'bg-gradient-to-br from-blue-400 to-indigo-500' :
                         activity.type === 'leave' ? 'bg-gradient-to-br from-amber-400 to-orange-500' :
                           'bg-gradient-to-br from-green-400 to-emerald-500'
                         }`}>
@@ -440,9 +444,9 @@ const ManagerDashboard: React.FC = () => {
                         {activity.type === 'leave' && <CalendarDays className="h-5 w-5 text-white" />}
                         {activity.type === 'check-in' && <Clock className="h-5 w-5 text-white" />}
                       </div>
-                      <div className="flex-1 space-y-1">
-                        <p className="text-sm font-bold" style={{ color: '#000000' }}>{activity.user}</p>
-                        <div className="text-xs" style={{ color: '#000000' }}>
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <p className="text-sm font-bold text-slate-900 dark:text-slate-100 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-tight">{activity.user}</p>
+                        <div className="text-xs text-slate-600 dark:text-slate-400 break-words [overflow-wrap:anywhere] [word-break:break-word] leading-relaxed">
                           <TruncatedText
                             text={activity.description || ''}
                             maxLength={50}
@@ -450,12 +454,12 @@ const ManagerDashboard: React.FC = () => {
                           />
                         </div>
                       </div>
-                      <div className="text-right">
-                        <p className="text-xs font-bold" style={{ color: '#000000' }}>
+                      <div className="text-right shrink-0 flex flex-col items-end gap-1 min-w-[75px] pl-2">
+                        <p className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
                           {formatTimeIST(activity.time, 'hh:mm a')}
                         </p>
                         <div
-                          className="text-xs font-bold uppercase mt-1"
+                          className="text-xs font-bold uppercase mt-1 whitespace-nowrap shrink-0"
                           style={{
                             color: (getCorrectAttendanceStatus(activity) === 'on-time' || getCorrectAttendanceStatus(activity) === 'completed')
                               ? '#16a34a'

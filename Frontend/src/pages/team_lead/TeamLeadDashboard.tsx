@@ -21,8 +21,16 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { formatIST, todayIST } from '@/utils/timezone';
+import { formatIST } from '@/utils/timezone';
+import {
+  extractCalendarYMD,
+  formatInstantInIST,
+  getInclusiveCalendarDays,
+  getTodayISTYMD,
+} from '@/utils/istCalendar';
+import { useISTTodayYMD, useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { apiService } from '@/lib/api';
+import { resolveTaskOverdue } from '@/utils/taskOverdue';
 import TruncatedText from '@/components/ui/TruncatedText';
 import SummaryCard from '@/components/ui/SummaryCard';
 
@@ -51,6 +59,8 @@ const TeamLeadDashboard: React.FC = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const syncedTodayYMD = useISTTodayYMD();
+  const syncedNow = useSyncedISTMinuteDate();
 
   const [stats, setStats] = useState({
     teamSize: 0,
@@ -102,7 +112,7 @@ const TeamLeadDashboard: React.FC = () => {
         const tasks = await apiService.getMyTasks();
 
         // Fetch today's attendance for accurate online/offline status
-        const todayStr = todayIST(); // Use todayIST() for consistent date format
+        const todayStr = getTodayISTYMD(); // Synced IST YYYY-MM-DD
         console.log('🔍 Fetching attendance for date:', todayStr, 'department:', user.department);
 
         let todayAttendance: any[] = [];
@@ -153,18 +163,14 @@ const TeamLeadDashboard: React.FC = () => {
               return allAssignedIds.includes(userId) || allAssignedIds.includes(String(emp.id));
             });
 
-            // Helper function to extract date part (YYYY-MM-DD) from ISO strings
-            const extractDate = (dateStr: any): string | null => {
-              if (!dateStr) return null;
-              if (typeof dateStr === 'string') {
-                // Handle ISO format: "2024-01-15T10:30:00" -> "2024-01-15"
-                return dateStr.split('T')[0];
-              }
-              return null;
+            // Extract strict IST calendar YYYY-MM-DD from date/timestamp strings
+            const extractDate = (dateStr: unknown): string | null => {
+              if (typeof dateStr !== 'string') return null;
+              return extractCalendarYMD(dateStr);
             };
 
             // Filter tasks specifically for TODAY's date
-            const todayDateStr = todayIST(); // Format: YYYY-MM-DD
+            const todayDateStr = getTodayISTYMD(); // Synced IST Format: YYYY-MM-DD
 
             const todayTasks = employeeTasks.filter((task: any) => {
               // Check all possible date fields
@@ -185,57 +191,35 @@ const TeamLeadDashboard: React.FC = () => {
                 (createdDateStr === todayDateStr && !dueDateStr && !startDateStr);
             });
 
-            // Identify upcoming deadline tasks (due date >= today, status != Completed/Cancelled)
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-            const todayTimestamp = today.getTime();
-
-            // Configurable: next X days for "soon" deadline (default: 7 days)
+            // Identify upcoming deadline tasks in IST (due date >= todayIST, status != Completed/Cancelled/Overdue)
+            const todayYmd = syncedTodayYMD;
             const DEADLINE_SOON_DAYS = 7;
-            const soonThreshold = new Date(today);
-            soonThreshold.setDate(soonThreshold.getDate() + DEADLINE_SOON_DAYS);
-            const soonThresholdTimestamp = soonThreshold.getTime();
 
             const upcomingDeadlineTasks = employeeTasks.filter((task: any) => {
-              // Get task status
               const status = (task.status || '').toLowerCase();
-
-              // Exclude completed and cancelled tasks
-              if (status === 'completed' || status === 'done' || status === 'cancelled' || status === 'canceled') {
+              if (status === 'completed' || status === 'done' || status === 'cancelled' || status === 'canceled' || status === 'archived') {
                 return false;
               }
-
-              // Check due date
+              if (resolveTaskOverdue(task, { todayISTOverride: todayYmd })) {
+                return false;
+              }
               const dueDate = task.due_date || task.dueDate || task.deadline || task.deadline_date;
-              if (!dueDate) return false;
-
-              const dueDateStr = extractDate(dueDate);
+              const dueDateStr = extractCalendarYMD(dueDate);
               if (!dueDateStr) return false;
-
-              // Parse due date
-              const dueDateObj = new Date(dueDateStr);
-              dueDateObj.setHours(0, 0, 0, 0);
-              const dueDateTimestamp = dueDateObj.getTime();
-
-              // Task is upcoming if due date >= today
-              return dueDateTimestamp >= todayTimestamp;
+              return dueDateStr >= todayYmd;
             });
 
-            // Sort upcoming deadline tasks by due date (nearest first)
+            // Sort upcoming deadline tasks by YYYY-MM-DD (nearest first)
             upcomingDeadlineTasks.sort((a: any, b: any) => {
-              const dateA = extractDate(a.due_date || a.dueDate || a.deadline || a.deadline_date);
-              const dateB = extractDate(b.due_date || b.dueDate || b.deadline || b.deadline_date);
-
+              const dateA = extractCalendarYMD(a.due_date || a.dueDate || a.deadline || a.deadline_date);
+              const dateB = extractCalendarYMD(b.due_date || b.dueDate || b.deadline || b.deadline_date);
               if (!dateA) return 1;
               if (!dateB) return -1;
-
-              return new Date(dateA).getTime() - new Date(dateB).getTime();
+              return dateA.localeCompare(dateB);
             });
 
-            // Get the nearest upcoming deadline task
             const nearestDeadlineTask = upcomingDeadlineTasks.length > 0 ? upcomingDeadlineTasks[0] : null;
 
-            // Calculate deadline information
             let hasUpcomingDeadline = false;
             let deadlineDate: string | undefined = undefined;
             let deadlinePriority: 'today' | 'soon' | null = null;
@@ -246,16 +230,10 @@ const TeamLeadDashboard: React.FC = () => {
             if (nearestDeadlineTask) {
               hasUpcomingDeadline = true;
               const dueDate = nearestDeadlineTask.due_date || nearestDeadlineTask.dueDate || nearestDeadlineTask.deadline || nearestDeadlineTask.deadline_date;
-              deadlineDate = extractDate(dueDate) || undefined;
+              deadlineDate = extractCalendarYMD(dueDate) || undefined;
 
               if (deadlineDate) {
-                const dueDateObj = new Date(deadlineDate);
-                dueDateObj.setHours(0, 0, 0, 0);
-                const dueDateTimestamp = dueDateObj.getTime();
-
-                // Calculate days until deadline
-                const diffTime = dueDateTimestamp - todayTimestamp;
-                daysUntilDeadline = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                daysUntilDeadline = Math.max(0, getInclusiveCalendarDays(todayYmd, deadlineDate) - 1);
 
                 // Determine priority
                 if (daysUntilDeadline === 0) {
@@ -615,7 +593,7 @@ const TeamLeadDashboard: React.FC = () => {
     }, 30000); // 30 seconds
 
     return () => clearInterval(refreshInterval);
-  }, [user?.department]);
+  }, [user?.department, syncedTodayYMD]);
 
   // recentActivities now comes from API via state above
 
@@ -637,7 +615,7 @@ const TeamLeadDashboard: React.FC = () => {
               </h1>
               <p className="font-medium flex items-center gap-2 mt-1 text-sm" style={{ color: '#000000' }}>
                 <CalendarDays className="h-4 w-4" style={{ color: '#000000' }} />
-                {formatIST(new Date(), 'EEEE, MMMM dd, yyyy | hh:mm a')}
+                {formatInstantInIST(syncedNow, 'EEEE, MMMM dd, yyyy | hh:mm a', '')}
               </p>
             </div>
           </div>

@@ -12,7 +12,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { toast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
-import { formatTimeIST, formatDateIST } from '@/utils/timezone';
+import { formatInstantInIST } from '@/utils/istCalendar';
 import V2Overlay from '@/components/ui/V2Overlay';
 import SummaryCard from '@/components/ui/SummaryCard';
 import {
@@ -506,7 +506,7 @@ export default function TeamManagement() {
                             <div className="flex items-center justify-between mb-1">
                               <span className="font-medium text-sm">{message.senderName}</span>
                               <span className="text-xs text-muted-foreground">
-                                {formatTimeIST(message.timestamp, 'HH:mm')}
+                                {formatInstantInIST(message.timestamp, 'HH:mm', '—')}
                               </span>
                             </div>
                             <p className="text-sm">{message.message}</p>
@@ -573,7 +573,7 @@ export default function TeamManagement() {
                             <div>
                               <p className="font-medium text-sm">{update.senderName}</p>
                               <p className="text-xs text-muted-foreground">
-                                {formatDateIST(update.timestamp, 'MMM dd, yyyy')}
+                                {formatInstantInIST(update.timestamp, 'MMM dd, yyyy', '—')}
                               </p>
                             </div>
                           </div>

@@ -5,6 +5,8 @@ import { useToast } from '@/components/ui/use-toast';
 import { CheckCircle, Clock, MapPin, AlertCircle, Loader2 } from 'lucide-react';
 import { getCurrentLocation as requestCurrentLocation } from '@/utils/geolocation';
 import { nowIST } from '@/utils/timezone';
+import AttendanceRestrictionBanner from '@/components/attendance/AttendanceRestrictionBanner';
+import { useAttendanceDateRestriction } from '@/hooks/useAttendanceDateRestriction';
 
 interface AttendanceWithLocationProps {
   userId: number;
@@ -20,6 +22,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   currentStatus
 }) => {
   const { toast } = useToast();
+  const attendanceRestriction = useAttendanceDateRestriction();
   const [isLoading, setIsLoading] = useState(false);
   const [location, setLocation] = useState<{
     latitude: number;
@@ -36,7 +39,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
     try {
       setIsCheckingLocation(true);
       setLocationError(null);
-      
+
       const locationData = await requestCurrentLocation();
       setLocation(locationData);
       return locationData;
@@ -62,13 +65,22 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   }, [fetchLocation]);
 
   const handleCheckIn = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       setIsLoading(true);
       const locationData = await fetchLocation();
       if (!locationData) {
         throw new Error('Unable to read your current location');
       }
-      
+
       const result = await onCheckIn({
         userId,
         locationData: {
@@ -80,7 +92,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
           timestamp: nowIST().toISOString()
         }
       });
-      
+
       if (result.success) {
         toast({
           title: 'Checked In',
@@ -101,13 +113,22 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
   };
 
   const handleCheckOut = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       setIsLoading(true);
       const locationData = await fetchLocation();
       if (!locationData) {
         throw new Error('Unable to read your current location');
       }
-      
+
       const result = await onCheckOut({
         userId,
         locationData: {
@@ -119,7 +140,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
           timestamp: nowIST().toISOString()
         }
       });
-      
+
       if (result.success) {
         toast({
           title: 'Checked Out',
@@ -193,10 +214,10 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
       <CardHeader>
         <CardTitle>Attendance</CardTitle>
         <CardDescription>
-          {currentStatus === 'checked-out' 
-            ? 'Check in to start tracking your attendance' 
-            : currentStatus === 'checked-in' 
-              ? 'You are currently checked in' 
+          {currentStatus === 'checked-out'
+            ? 'Check in to start tracking your attendance'
+            : currentStatus === 'checked-in'
+              ? 'You are currently checked in'
               : 'Loading...'}
         </CardDescription>
       </CardHeader>
@@ -209,12 +230,24 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
           {renderLocationInfo()}
         </div>
 
+        <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
         <div className="flex flex-col space-y-2">
           {currentStatus === 'checked-out' && (
-            <Button 
+            <Button
               onClick={handleCheckIn}
-              disabled={isLoading || isCheckingLocation}
-              className="w-full"
+              disabled={
+                isLoading ||
+                isCheckingLocation ||
+                attendanceRestriction.isRestricted ||
+                attendanceRestriction.isHolidaysLoading
+              }
+              title={
+                attendanceRestriction.isRestricted
+                  ? attendanceRestriction.message
+                  : undefined
+              }
+              className="w-full disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isLoading ? (
                 <>
@@ -226,13 +259,23 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
               )}
             </Button>
           )}
-          
+
           {currentStatus === 'checked-in' && (
-            <Button 
+            <Button
               onClick={handleCheckOut}
               variant="outline"
-              disabled={isLoading || isCheckingLocation}
-              className="w-full"
+              disabled={
+                isLoading ||
+                isCheckingLocation ||
+                attendanceRestriction.isRestricted ||
+                attendanceRestriction.isHolidaysLoading
+              }
+              title={
+                attendanceRestriction.isRestricted
+                  ? attendanceRestriction.message
+                  : undefined
+              }
+              className="w-full disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {isLoading ? (
                 <>
@@ -245,7 +288,7 @@ const AttendanceWithLocation: React.FC<AttendanceWithLocationProps> = ({
             </Button>
           )}
         </div>
-        
+
         <div className="text-xs text-muted-foreground text-center">
           <p>Your exact GPS location is required each time you check in or out.</p>
           <p>Enable precise location services on your device for best accuracy.</p>

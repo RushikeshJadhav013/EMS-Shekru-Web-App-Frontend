@@ -1,8 +1,7 @@
 import * as React from "react";
 import { Calendar } from "@/components/ui/calendar";
 import { useHolidays } from "@/contexts/HolidayContext";
-import { isSameDay } from "date-fns";
-import { cn } from "@/lib/utils";
+import { extractCalendarYMD } from "@/utils/istCalendar";
 import type { CalendarProps } from "@/components/ui/calendar";
 
 export type CalendarWithHolidaysProps = CalendarProps & {
@@ -16,21 +15,12 @@ export function CalendarWithHolidays({
 }: CalendarWithHolidaysProps) {
   const { holidays } = useHolidays();
 
-  // Create a custom classNames object that includes holiday styling
-  const enhancedClassNames = {
-    ...classNames,
-    day: cn(
-      classNames?.day,
-      "relative"
-    ),
-  };
-
-  // Custom day renderer to show holiday indicator
+  // Custom day renderer to show holiday indicator using IST calendar keys
   const modifiers = React.useMemo(() => {
     const holidayDates: Record<string, boolean> = {};
     holidays.forEach((holiday) => {
-      const dateKey = holiday.date.toISOString().split('T')[0];
-      holidayDates[dateKey] = true;
+      const dateKey = extractCalendarYMD(holiday.date);
+      if (dateKey) holidayDates[dateKey] = true;
     });
     return holidayDates;
   }, [holidays]);
@@ -38,8 +28,8 @@ export function CalendarWithHolidays({
   const modifiersClassNames = React.useMemo(() => {
     const classNameMap: Record<string, string> = {};
     holidays.forEach((holiday) => {
-      const dateKey = holiday.date.toISOString().split('T')[0];
-      classNameMap[dateKey] = "holiday-day";
+      const dateKey = extractCalendarYMD(holiday.date);
+      if (dateKey) classNameMap[dateKey] = "holiday-day";
     });
     return classNameMap;
   }, [holidays]);
@@ -47,7 +37,7 @@ export function CalendarWithHolidays({
   return (
     <div className="relative">
       <Calendar
-        classNames={enhancedClassNames}
+        classNames={classNames}
         modifiers={modifiers}
         modifiersClassNames={modifiersClassNames}
         {...props}

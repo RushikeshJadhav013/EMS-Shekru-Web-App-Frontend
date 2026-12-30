@@ -26,6 +26,7 @@ export const ScopeSelectorDialog: React.FC<ScopeSelectorDialogProps> = ({ open, 
     const handleApply = () => {
         if (branchId) localStorage.setItem('branchId', branchId);
         if (companyId) localStorage.setItem('companyId', companyId);
+        window.dispatchEvent(new CustomEvent('staffly-scope-changed'));
         onOpenChange(false);
         window.location.reload();
     };

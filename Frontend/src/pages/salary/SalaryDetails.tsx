@@ -6,6 +6,16 @@ import * as z from 'zod';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiService } from '@/lib/api';
 import { SalaryStructure, Increment } from '@/types';
+import { SalarySlipPdfPreviewModal } from '@/components/salary/SalarySlipPdfPreviewModal';
+import type { SalarySlipPreviewTarget } from '@/utils/salarySlipPreview';
+import { parseSalaryPeriodQueryParams } from '@/utils/salaryNotifications';
+import {
+    extractCalendarYMD,
+    formatCalendarYMD,
+    formatInstantInIST,
+    getISTYearMonthDay,
+    getTodayISTYMD,
+} from '@/utils/istCalendar';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -34,7 +44,7 @@ import {
     Calendar,
     CalendarDays,
     Clock,
-    DollarSign,
+    IndianRupee,
     TrendingUp,
     AlertCircle,
     Edit,
@@ -80,6 +90,56 @@ interface SalarySlipHistoryItem {
     email_sent_at?: string;
     generated_at: string;
     file_path?: string;
+    payment_status?: string;
+    payment_reference?: string;
+    reference_number?: string;
+    utr_number?: string;
+    transaction_id?: string;
+    ref_no?: string;
+    payment_date?: string;
+    paid_at?: string;
+    payment_mode?: string;
+    annual_ctc?: number;
+    total_deductions?: number;
+    leave_deduction?: number;
+    working_days?: number;
+    paid_days?: number;
+    employee_name?: string;
+    employee_id?: string;
+    designation?: string;
+    department?: string;
+    basic_salary?: number;
+    hra?: number;
+    special_allowance?: number;
+    medical_allowance?: number;
+    conveyance_allowance?: number;
+    other_allowance?: number;
+    professional_tax?: number;
+    pf_employee?: number;
+    other_deduction?: number;
+    optional_deduction_1_label?: string;
+    optional_deduction_1_amount?: number;
+    optional_deduction_2_label?: string;
+    optional_deduction_2_amount?: number;
+    optional_deduction_3_label?: string;
+    optional_deduction_3_amount?: number;
+    optional_deduction_4_label?: string;
+    optional_deduction_4_amount?: number;
+    earnings?: Array<{ name?: string; label?: string; amount?: number }>;
+    deductions?: Array<{ name?: string; label?: string; amount?: number }>;
+    [key: string]: unknown;
+}
+
+interface EmployeeProfileSummary {
+    id?: string | number;
+    employee_id?: string;
+    employeeId?: string;
+    name?: string;
+    email?: string;
+    designation?: string;
+    department?: string;
+    role?: string;
+    phone?: string;
 }
 
 const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => {
@@ -99,10 +159,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const [isSalarySlipSending, setIsSalarySlipSending] = useState(false);
     const [userName, setUserName] = useState<string | null>(null);
     const [userEmail, setUserEmail] = useState<string | null>(null);
+    const [employeeProfile, setEmployeeProfile] = useState<EmployeeProfileSummary | null>(null);
     const [showIncrementForm, setShowIncrementForm] = useState(false);
     const [isCreatingIncrement, setIsCreatingIncrement] = useState(false);
     const [salarySlipHistory, setSalarySlipHistory] = useState<SalarySlipHistoryItem[]>([]);
     const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+    const historyRequestIdRef = React.useRef(0);
+    const [previewSlipTarget, setPreviewSlipTarget] = useState<SalarySlipPreviewTarget | null>(null);
     const [isOfferLetterDialogOpen, setIsOfferLetterDialogOpen] = useState(false);
     const [offerLetterForm, setOfferLetterForm] = useState({
         letter_date: '',
@@ -124,8 +187,25 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     const canEdit = userRole === 'admin' || (userRole === 'hr' && !isSelf);
 
     const [showSensitive, setShowSensitive] = useState(false);
-    const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
-    const [selectedMonth, setSelectedMonth] = useState<string>("all");
+    const [selectedYear, setSelectedYear] = useState(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        return parsed.year ?? getISTYearMonthDay().year;
+    });
+    const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        return parsed.month !== undefined ? String(parsed.month) : "all";
+    });
+
+    // Synchronize Salary Archive year/month filters when navigating via notification query params
+    useEffect(() => {
+        const parsed = parseSalaryPeriodQueryParams(location.search);
+        if (parsed.year !== undefined) {
+            setSelectedYear(parsed.year);
+        }
+        if (parsed.month !== undefined) {
+            setSelectedMonth(String(parsed.month));
+        }
+    }, [location.search]);
     const [isAnnexureSending, setIsAnnexureSending] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
 
@@ -167,22 +247,51 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
         return [...increments].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
     }, [increments]);
 
-    const uniqueArchiveSlips = React.useMemo(() => {
+    const uniqueSelectedYearSlips = React.useMemo(() => {
         return Array.from(
             salarySlipHistory
-                .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+                .filter((slip) => {
+                    const slipYear = Number(slip.year);
+                    const slipMonth = Number(slip.month);
+                    const matchesUser =
+                        !targetUserId ||
+                        slip.user_id == null ||
+                        String(slip.user_id) === String(targetUserId);
+                    return (
+                        matchesUser &&
+                        slipYear === Number(selectedYear) &&
+                        slipMonth >= 1 &&
+                        slipMonth <= 12
+                    );
+                })
                 .reduce((acc, slip) => {
-                    const key = `${slip.year}-${slip.month}`;
-                    if (!acc.has(key) || new Date(slip.generated_at).getTime() > new Date(acc.get(key)!.generated_at).getTime()) {
+                    const key = `${Number(slip.year)}-${Number(slip.month)}`;
+                    const existing = acc.get(key);
+                    const slipTime = slip.generated_at ? new Date(slip.generated_at).getTime() : 0;
+                    const existingTime = existing?.generated_at ? new Date(existing.generated_at).getTime() : 0;
+                    if (!existing || slipTime > existingTime) {
                         acc.set(key, slip);
                     }
                     return acc;
                 }, new Map<string, SalarySlipHistoryItem>()).values()
-        ).sort((a, b) => {
-            if (b.year !== a.year) return b.year - a.year;
-            return b.month - a.month;
-        });
-    }, [salarySlipHistory, selectedMonth]);
+        );
+    }, [salarySlipHistory, selectedYear, targetUserId]);
+
+    const selectedYearNetSelection = React.useMemo(() => {
+        return uniqueSelectedYearSlips.reduce((total, slip) => {
+            const net = Number(slip.net_salary ?? 0);
+            return total + (Number.isFinite(net) ? net : 0);
+        }, 0);
+    }, [uniqueSelectedYearSlips]);
+
+    const uniqueArchiveSlips = React.useMemo(() => {
+        return uniqueSelectedYearSlips
+            .filter(slip => selectedMonth === "all" || slip.month.toString() === selectedMonth)
+            .sort((a, b) => {
+                if (b.year !== a.year) return b.year - a.year;
+                return b.month - a.month;
+            });
+    }, [uniqueSelectedYearSlips, selectedMonth]);
 
     const months = [
         "January", "February", "March", "April", "May", "June",
@@ -210,7 +319,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             newCtc: 0,
             variablePayType: 'none',
             variablePayValue: 0,
-            effectiveDate: new Date().toISOString().split('T')[0],
+            effectiveDate: getTodayISTYMD(),
             reason: '',
         }
     });
@@ -224,7 +333,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 newCtc: salaryData.annualCtc || 0,
                 variablePayType: salaryData.variablePayType || 'none',
                 variablePayValue: salaryData.variablePayValue || 0,
-                effectiveDate: new Date().toISOString().split('T')[0],
+                effectiveDate: getTodayISTYMD(),
                 reason: '',
             });
         }
@@ -412,10 +521,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             };
 
             const userData = await apiService.getEmployeeWithPAN(targetUserId);
-            if (userData && userData.name) {
-                setUserName(userData.name);
-                setUserEmail(userData.email);
-                console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card });
+            if (userData) {
+                setEmployeeProfile(userData);
+                if (userData.name) {
+                    setUserName(userData.name);
+                    setUserEmail(userData.email);
+                    console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card });
+                }
             }
 
             setSalaryData(mappedSalary);
@@ -442,11 +554,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 return;
             }
             const userData = await apiService.getEmployeeWithPAN(targetUserId);
-            if (userData && userData.name) {
-                setUserName(userData.name);
-                setUserEmail(userData.email);
-                setIsVerified(userData.is_verified ?? null);
-                console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card, verified: userData.is_verified });
+            if (userData) {
+                setEmployeeProfile(userData);
+                if (userData.name) {
+                    setUserName(userData.name);
+                    setUserEmail(userData.email);
+                    setIsVerified(userData.is_verified ?? null);
+                    console.log('User details loaded:', { name: userData.name, email: userData.email, pan: userData.pan_card, verified: userData.is_verified });
+                }
             }
         } catch (err: any) {
             console.error("Failed to load user details", err);
@@ -478,11 +593,15 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
     }, [targetUserId, toast]);
 
     const loadSalarySlipHistory = useCallback(async () => {
+        const requestId = ++historyRequestIdRef.current;
         try {
             setIsLoadingHistory(true);
             const data = await apiService.getSalarySlipHistory(targetUserId!, selectedYear);
-            setSalarySlipHistory(data?.history || []);
+            if (requestId !== historyRequestIdRef.current) return;
+            const history: SalarySlipHistoryItem[] = data?.history || [];
+            setSalarySlipHistory(history);
         } catch (error: any) {
+            if (requestId !== historyRequestIdRef.current) return;
             // Silently ignore 404 (no employee / no salary record) — expected for users
             // without a salary record. Only surface unexpected errors to the user.
             const msg = error?.message || '';
@@ -498,7 +617,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             }
             setSalarySlipHistory([]);
         } finally {
-            setIsLoadingHistory(false);
+            if (requestId === historyRequestIdRef.current) {
+                setIsLoadingHistory(false);
+            }
         }
     }, [targetUserId, selectedYear, toast]);
 
@@ -631,6 +752,33 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
         const len = value.length;
         if (len <= visibleChars) return value;
         return '*'.repeat(len - visibleChars) + value.slice(-visibleChars);
+    };
+
+    useEffect(() => {
+        setPreviewSlipTarget(null);
+    }, [targetUserId]);
+
+    const handleViewSlip = (slip: SalarySlipHistoryItem) => {
+        const resolvedUserId = String(slip.user_id ?? targetUserId ?? '').trim();
+        if (!resolvedUserId) {
+            toast({
+                title: 'Preview Unavailable',
+                description: 'Unable to identify the employee for this salary slip.',
+                variant: 'destructive',
+            });
+            return;
+        }
+        const resolvedName = String(
+            slip.employee_name ?? employeeProfile?.name ?? userName ?? 'Employee'
+        ).trim() || 'Employee';
+
+        setPreviewSlipTarget({
+            slipId: slip.id,
+            userId: resolvedUserId,
+            month: slip.month,
+            year: slip.year,
+            employeeName: resolvedName,
+        });
     };
 
     const handleDownloadSlip = async (month: number, year: number) => {
@@ -1024,9 +1172,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             panNumber: '',
             uanNumber: '',
             pfNumber: '',
-            effectiveDate: new Date().toISOString(),
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
+            effectiveDate: '',
+            createdAt: '',
+            updatedAt: '',
             is_active: true
         };
 
@@ -1100,18 +1248,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     {(() => {
                         const raw = salaryData as any;
-                        const viewMonth = selectedMonth !== "all" ? parseInt(selectedMonth) : (new Date().getMonth() + 1);
 
                         // 1. Annual CTC → display_ctc_annual
                         const annualCtc = raw?.display_ctc_annual ?? raw?.annualCtc ?? 0;
 
                         // 2. Monthly Gross → display_monthly_ctc
                         const monthlyGross = raw?.display_monthly_ctc ?? raw?.monthlyGross ?? 0;
-
-                        // 3. Monthly In-Hand → feb_monthly_in_hand (Feb) / other_monthly_in_hand (others)
-                        const monthlyInHand = viewMonth === 2
-                            ? (raw?.feb_monthly_in_hand ?? raw?.febMonthlyInHand ?? raw?.monthly_in_hand ?? 0)
-                            : (raw?.other_monthly_in_hand ?? raw?.otherMonthlyInHand ?? raw?.monthly_in_hand ?? 0);
 
                         return (
                             <>
@@ -1123,9 +1265,9 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     iconBg="bg-blue-50"
                                 />
                                 <SummaryCard
-                                    title={viewMonth === 2 ? "Monthly In-Hand (Feb)" : "Monthly In-Hand"}
-                                    value={formatCurrency(monthlyInHand)}
-                                    icon={DollarSign}
+                                    title="Net Selection"
+                                    value={formatCurrency(selectedYearNetSelection)}
+                                    icon={IndianRupee}
                                     iconColor="text-green-600"
                                     iconBg="bg-green-50"
                                 />
@@ -1166,7 +1308,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             <div className="flex flex-wrap items-center gap-3">
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Year</Label>
-                                    <Select value={selectedYear.toString()} onValueChange={(v) => setSelectedYear(parseInt(v))}>
+                                    <Select value={selectedYear.toString()} onValueChange={(v) => { setSelectedYear(parseInt(v, 10)); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[85px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1179,7 +1321,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
                                 <div className="flex flex-col items-start gap-1">
                                     <Label className="uppercase font-bold text-[10px] tracking-wider opacity-70" style={{ color: '#000000', fontWeight: 'bold' }}>Month</Label>
-                                    <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+                                    <Select value={selectedMonth} onValueChange={(v) => { setSelectedMonth(v); setArchivePage(1); }}>
                                         <SelectTrigger className="w-[120px] h-9 border-2 border-[#000000] bg-white dark:bg-gray-800 shadow-sm" style={{ color: '#000000', fontSize: '14px' }}>
                                             <SelectValue />
                                         </SelectTrigger>
@@ -1217,7 +1359,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                             <TableHead className="uppercase tracking-wider pl-6 py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>PERIOD</TableHead>
                                             <TableHead className="uppercase tracking-wider py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>PAYMENT SUMMARY</TableHead>
                                             <TableHead className="uppercase tracking-wider py-4 text-center font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>STATUS</TableHead>
-                                            <TableHead className="text-right uppercase tracking-wider pr-6 py-4 font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>ACTIONS</TableHead>
+                                            <TableHead className="text-center uppercase tracking-wider pr-6 py-4 w-[160px] min-w-[160px] whitespace-nowrap font-bold" style={{ color: '#000000', fontSize: '14px', fontWeight: 'bold' }}>ACTIONS</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -1257,24 +1399,25 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                 }
 
                                                 return paginatedSlips.map((slip) => {
-                                                    const date = new Date(slip.generated_at);
                                                     const monthName = months[slip.month - 1];
+                                                    const generatedDateDisplay = formatInstantInIST(slip.generated_at, 'dd/MM/yyyy', '—', { assumeNaiveIST: true });
+                                                    const emailSentDateDisplay = formatInstantInIST(slip.email_sent_at, 'dd/MM/yyyy', '—', { assumeNaiveIST: true });
 
                                                     return (
                                                         <TableRow key={slip.id} className="group hover:bg-gray-50/80 dark:hover:bg-gray-900/40 transition-colors">
                                                             <TableCell className="pl-6 py-4">
                                                                 <div className="tracking-tight font-bold" style={{ color: '#000000', fontSize: '14px' }}>{monthName} {slip.year}</div>
-                                                                <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {date.toLocaleDateString()}</div>
+                                                                <div className="mt-1.5 font-bold" style={{ color: '#000000', fontSize: '12px' }}>ID: {String(slip.id).slice(0, 8)} | Generated: {generatedDateDisplay}</div>
                                                             </TableCell>
                                                             <TableCell className="py-4">
-                                                                <div className="flex gap-4">
+                                                                <div className="flex flex-wrap gap-6">
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>GROSS EARNINGS</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.gross_salary != null ? Math.round(slip.gross_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                     <div className="flex flex-col">
                                                                         <span className="uppercase" style={{ color: '#000000', fontSize: '12px' }}>NET SELECTION</span>
-                                                                        <span className="font-bold" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary?.toLocaleString('en-IN')}</span>
+                                                                        <span className="font-bold tabular-nums" style={{ color: '#000000', fontSize: '14px' }}>₹{slip.net_salary != null ? Math.round(slip.net_salary).toLocaleString('en-IN') : '-'}</span>
                                                                     </div>
                                                                 </div>
                                                             </TableCell>
@@ -1288,12 +1431,22 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                         {slip.email_sent ? "EMAIL SENT" : "READY"}
                                                                     </Badge>
                                                                     {slip.email_sent_at && (
-                                                                        <div className="uppercase tracking-tighter font-bold" style={{ color: '#000000', fontSize: '12px' }}>Ref: {new Date(slip.email_sent_at).toLocaleDateString()}</div>
+                                                                        <div className="uppercase tracking-tighter font-bold" style={{ color: '#000000', fontSize: '12px' }}>Ref: {emailSentDateDisplay}</div>
                                                                     )}
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="text-right pr-6 py-4">
-                                                                <div className="flex justify-end gap-2">
+                                                            <TableCell className="text-center pr-6 py-4 w-[160px] min-w-[160px] whitespace-nowrap">
+                                                                <div className="flex justify-center items-center gap-2">
+                                                                    <Button
+                                                                        variant="outline"
+                                                                        size="sm"
+                                                                        onClick={() => handleViewSlip(slip)}
+                                                                        className="h-8 w-8 p-0 rounded-lg border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-600 hover:text-white transition-all active:scale-95"
+                                                                        title="View Salary Slip PDF"
+                                                                        aria-label={`View Salary Slip PDF for ${months[(Number(slip.month) || 1) - 1] || slip.month} ${slip.year}`}
+                                                                    >
+                                                                        <EyeIcon className="h-4 w-4" />
+                                                                    </Button>
                                                                     <Button
                                                                         variant="outline"
                                                                         size="sm"
@@ -1345,26 +1498,23 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
                 {canViewAll && (
                     <div className="flex justify-center mb-6">
-                        <TabsList className="h-14 p-1.5 bg-slate-100/50 dark:bg-slate-800/50 backdrop-blur-lg border-2 border-[#000000] rounded-2xl shadow-inner w-fit">
+                        <TabsList className="inline-flex flex-wrap sm:flex-nowrap items-center justify-center h-auto sm:h-[52px] p-1.5 bg-white dark:bg-slate-900 border-2 border-[#000000] rounded-full shadow-sm gap-1.5 max-w-full">
                             <TabsTrigger
                                 value="breakdown"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Breakdown
                             </TabsTrigger>
                             <TabsTrigger
                                 value="documents"
-                                className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900 data-[state=active]:text-black data-[state=active]:shadow-lg active:scale-95"
-                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900", color: "#000000" }}
+                                className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                             >
                                 Documents
                             </TabsTrigger>
                             {isAdminOrHr && (
                                 <TabsTrigger
                                     value="history"
-                                    className="px-8 h-full rounded-xl uppercase tracking-widest transition-all data-[state=active]:bg-blue-600 data-[state=active]:text-white data-[state=active]:shadow-lg active:scale-95"
-                                    style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", fontSize: "14px", fontWeight: "900" }}
+                                    className="px-6 sm:px-8 h-10 sm:h-full rounded-full uppercase tracking-wider text-sm font-black text-black dark:text-slate-100 bg-transparent hover:bg-slate-100 dark:hover:bg-slate-800 transition-all data-[state=active]:bg-gradient-to-r data-[state=active]:from-blue-600 data-[state=active]:to-indigo-600 data-[state=active]:text-white data-[state=active]:shadow-md active:scale-95"
                                 >
                                     Increment
                                 </TabsTrigger>
@@ -1375,16 +1525,16 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
 
                 {canViewAll && (
                     <TabsContent value="breakdown" className="space-y-6 pt-4">
-                        <div className="grid gap-8 md:grid-cols-2 lg:grid-cols-12">
+                        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-12 items-stretch">
                             {/* Monthly Earnings & Deductions Comparison */}
-                            <div className="lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <div className="md:col-span-2 lg:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
                                 {/* Earnings Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-emerald-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6" />
                                             </div>
                                             <div>
@@ -1394,7 +1544,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1451,12 +1601,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 </div>
 
                                 {/* Deductions Card */}
-                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl">
+                                <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-xl transition-all duration-300 hover:shadow-2xl flex flex-col h-full">
                                     <div className="absolute top-0 right-0 -mr-16 -mt-16 h-48 w-48 bg-rose-500/5 rounded-full blur-3xl" />
 
-                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                                    <div className="p-6 pb-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
                                         <div className="flex items-center gap-4">
-                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner">
+                                            <div className="h-12 w-12 rounded-2xl bg-rose-50 text-rose-600 dark:bg-rose-900/20 dark:text-rose-400 flex items-center justify-center shadow-inner shrink-0">
                                                 <TrendingUp className="h-6 w-6 rotate-180" />
                                             </div>
                                             <div>
@@ -1466,7 +1616,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="p-0">
+                                    <div className="p-0 flex-1 flex flex-col justify-between">
                                         <Table>
                                             <TableBody>
                                                 <TableRow className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors border-none group">
@@ -1518,8 +1668,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             {/* Net Take Home & High-level Summary */}
-                            <div className="lg:col-span-4 space-y-6">
-                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group h-[320px] flex flex-col justify-between border-2 border-[#000000]">
+                            <div className="md:col-span-2 lg:col-span-4 flex flex-col justify-between gap-6 h-full">
+                                <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow-xl p-8 group flex-1 min-h-[280px] flex flex-col justify-between border-2 border-[#000000]">
                                     <div className="absolute top-0 right-0 -mr-20 -mt-20 h-80 w-80 bg-white/10 rounded-full blur-3xl group-hover:scale-110 transition-transform duration-700" />
 
                                     <div className="relative">
@@ -1553,7 +1703,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                         <Badge variant="outline" className="border-black px-2 py-0" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>
                                             {(() => {
-                                                const m = selectedMonth === "all" ? new Date().getMonth() + 1 : parseInt(selectedMonth);
+                                                const m = selectedMonth === "all" ? getISTYearMonthDay().month : parseInt(selectedMonth);
                                                 const y = selectedYear;
                                                 if (m >= 4) {
                                                     return `FY ${y}-${(y + 1).toString().slice(-2)}`;
@@ -1580,18 +1730,18 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 <div className="relative overflow-hidden rounded-[2.5rem] bg-white dark:bg-gray-900 border-2 border-[#000000] shadow-2xl">
                                     <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500" />
 
-                                    <div className="p-8 pb-6 flex items-center justify-between">
-                                        <div className="flex items-center gap-4">
-                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300">
+                                    <div className="p-6 sm:p-8 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                                        <div className="flex items-center gap-4 min-w-0">
+                                            <div className="h-14 w-14 rounded-3xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-center border border-slate-100 dark:border-slate-800 shadow-inner group transition-all duration-300 shrink-0">
                                                 <CreditCard className="h-7 w-7 text-indigo-600 dark:text-indigo-400" />
                                             </div>
-                                            <div>
+                                            <div className="min-w-0">
                                                 <h3 className="tracking-tight font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px" }}>Bank & Statutory Details</h3>
                                                 <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "500" }}>Payment endpoints & identification numbers</p>
                                             </div>
                                         </div>
 
-                                        <div className="flex items-center gap-3">
+                                        <div className="flex flex-wrap items-center gap-3 shrink-0">
                                             <Button
                                                 variant="outline"
                                                 onClick={toggleSensitive}
@@ -1614,8 +1764,8 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                         </div>
                                     </div>
 
-                                    <div className="px-8 pb-8 pt-4">
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
+                                    <div className="px-6 sm:px-8 pb-8 pt-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5 items-stretch">
                                             {[
                                                 { label: 'Primary Bank', value: displaySalaryData.bankName, icon: '🏦', color: 'blue' },
                                                 { label: 'Account Number', value: displaySalaryData.accountNumber, mask: 4, icon: '💳', color: 'indigo' },
@@ -1623,13 +1773,13 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                 { label: 'UAN Identity', value: displaySalaryData.uanNumber, icon: '🔖', color: 'slate' },
                                                 { label: 'PF Identity', value: displaySalaryData.pfNumber, icon: '🆔', color: 'emerald' }
                                             ].map((item, idx) => (
-                                                <div key={idx} className="group relative">
-                                                    <div className="relative z-10 p-5 rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
-                                                        <div className="flex items-center justify-between mb-3">
-                                                            <span className="uppercase tracking-[0.15em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{item.label}</span>
-                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all">{item.icon}</span>
+                                                <div key={idx} className="group relative h-full">
+                                                    <div className="relative z-10 p-5 h-full flex flex-col justify-between rounded-3xl bg-slate-50/50 dark:bg-slate-800/20 border-2 border-[#000000] transition-all duration-300 hover:bg-white dark:hover:bg-slate-800 shadow-sm hover:shadow-xl">
+                                                        <div className="flex items-center justify-between gap-2 mb-3">
+                                                            <span className="uppercase tracking-[0.12em] font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }}>{item.label}</span>
+                                                            <span className="text-lg grayscale group-hover:grayscale-0 transition-all shrink-0">{item.icon}</span>
                                                         </div>
-                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-all">
+                                                        <p className="text-base font-black text-slate-800 dark:text-white tracking-tight break-words [overflow-wrap:anywhere]">
                                                             {maskData(item.value, item.mask)}
                                                         </p>
                                                     </div>
@@ -1805,52 +1955,57 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                     )}
                                 </div>
 
-                                <div className="relative flex-1 space-y-4 max-h-[500px] overflow-y-auto px-8 pt-10 scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-slate-800 scrollbar-track-transparent">
+                                <div className="relative flex-1 space-y-4 max-h-[500px] overflow-y-auto overflow-x-hidden min-w-0 px-4 sm:px-8 pt-10 scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-slate-800 scrollbar-track-transparent">
                                     {sortedIncrements.length > 0 ? (
-                                        <div className="space-y-4">
+                                        <div className="space-y-4 min-w-0">
                                             {sortedIncrements
                                                 .slice((growthPage - 1) * growthPerPage, growthPage * growthPerPage)
                                                 .map((inc, index) => {
-                                                    const effectiveDate = new Date(inc.effective_date);
-                                                    const createdDate = new Date(inc.created_at);
                                                     const isLatest = index === 0 && growthPage === 1;
 
                                                     return (
-                                                        <div key={inc.id} className={`group/inc relative p-5 rounded-2xl border-2 border-[#000000] transition-all duration-300 ${isLatest
+                                                        <div key={inc.id} className={`group/inc relative p-4 sm:p-5 rounded-2xl border-2 border-[#000000] min-w-0 transition-all duration-300 ${isLatest
                                                             ? 'bg-gradient-to-br from-emerald-50/80 to-teal-50/80 dark:from-emerald-900/20 dark:to-teal-900/20 shadow-md shadow-emerald-500/5 scale-[1.02] z-10'
                                                             : 'bg-white dark:bg-gray-800/30 hover:bg-slate-50/50 dark:hover:bg-slate-800/50'
                                                             }`}>
                                                             {isLatest && (
-                                                                <div className="absolute -top-3 left-6">
-                                                                    <Badge className="border-none uppercase tracking-widest px-2 shadow-lg shadow-emerald-600/20" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", backgroundColor: "#10B981", color: "#FFFFFF", fontSize: "12px" }}>Active Revision</Badge>
+                                                                <div className="absolute -top-3 left-6 z-20">
+                                                                    <Badge className="border-none uppercase tracking-widest px-2.5 shadow-lg shadow-emerald-600/20" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", backgroundColor: "#10B981", color: "#FFFFFF", fontSize: "12px" }}>Active Revision</Badge>
                                                                 </div>
                                                             )}
 
-                                                            <div className="flex justify-between items-center">
-                                                                <div className="flex items-center gap-4">
-                                                                    <div className={`h-12 w-12 rounded-xl flex items-center justify-center border-2 transition-all ${isLatest
+                                                            <div className="flex justify-between items-center gap-3 sm:gap-4 min-w-0 w-full">
+                                                                <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                                                                    <div className={`h-12 w-12 shrink-0 rounded-xl flex items-center justify-center border-2 transition-all ${isLatest
                                                                         ? 'bg-white dark:bg-slate-950 border-emerald-400/30 shadow-inner group-hover/inc:rotate-12'
                                                                         : 'bg-slate-50 dark:bg-slate-800/80 border-slate-100 dark:border-slate-700'
                                                                         }`}>
                                                                         <FileText className={`h-6 w-6 ${isLatest ? 'text-emerald-600' : 'text-slate-400'}`} />
                                                                     </div>
-                                                                    <div>
-                                                                        <div className="flex items-center gap-3">
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                                                                             <h4 className={`font-bold text-sm ${isLatest ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-300'}`}>
-                                                                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Revision: {effectiveDate.toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}</span>
+                                                                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>Revision: {formatCalendarYMD(inc.effective_date, 'MMM yyyy', '-')}</span>
                                                                             </h4>
-                                                                            <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full transition-all`} style={{ backgroundColor: "#FFFFFF", color: "#10B981", fontSize: "12px", border: "1px solid #10B981" }}>
+                                                                            <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full shrink-0 transition-all`} style={{ backgroundColor: "#FFFFFF", color: "#10B981", fontSize: "12px", border: "1px solid #10B981" }}>
                                                                                 <TrendingUp className="h-3 w-3" />
                                                                                 <span className="uppercase tracking-tighter font-bold" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#10B981", fontSize: "12px" }}>+{inc.increment_percentage}%</span>
                                                                             </div>
                                                                         </div>
-                                                                        <div className="flex items-center gap-2 mt-1.5">
-                                                                            <Badge variant="outline" className="border-slate-200 dark:border-slate-700 uppercase tracking-tighter h-4 px-1" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}>{inc.reason}</Badge>
-                                                                            <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>• Issued on {createdDate.toLocaleDateString()}</span>
+                                                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1.5 min-w-0">
+                                                                            <Badge 
+                                                                                variant="outline" 
+                                                                                className="border-slate-200 dark:border-slate-700 uppercase tracking-tighter h-auto py-0.5 px-2 max-w-[180px] sm:max-w-[260px] truncate inline-block shrink-0" 
+                                                                                title={inc.reason}
+                                                                                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px", fontWeight: "bold" }}
+                                                                            >
+                                                                                {inc.reason}
+                                                                            </Badge>
+                                                                            <span className="shrink-0 text-slate-700 dark:text-slate-300" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>• Issued on {formatCalendarYMD(inc.created_at, 'dd MMM yyyy', '-')}</span>
                                                                         </div>
                                                                     </div>
                                                                 </div>
-                                                                <div className="flex gap-2">
+                                                                <div className="flex gap-2 shrink-0 items-center">
                                                                     <Button
                                                                         variant="outline"
                                                                         size="sm"
@@ -1940,14 +2095,14 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                             </div>
 
                             <div className="overflow-x-auto">
-                                <Table>
+                                <Table className="w-full min-w-[780px] lg:min-w-0">
                                     <TableHeader className="bg-slate-50/50 dark:bg-slate-800/50">
                                         <TableRow className="border-b border-slate-100 dark:border-slate-800 hover:bg-transparent">
                                             <TableHead className="pl-8 py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Date & Impact</TableHead>
                                             <TableHead className="py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>CTC Transformation</TableHead>
                                             <TableHead className="py-5 text-center" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Growth Factor</TableHead>
-                                            <TableHead className="py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Reasoning</TableHead>
-                                            <TableHead className="text-right pr-8 py-5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
+                                            <TableHead className="py-5 min-w-[180px] max-w-[260px]" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Reasoning</TableHead>
+                                            <TableHead className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold", textTransform: "uppercase" }}>Actions</TableHead>
                                         </TableRow>
                                     </TableHeader>
                                     <TableBody>
@@ -1964,8 +2119,6 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                             increments
                                                 .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
                                                 .map((inc, idx) => {
-                                                    const effectiveDate = new Date(inc.effective_date);
-                                                    const createdDate = new Date(inc.created_at);
                                                     const isTop = idx === 0;
 
                                                     return (
@@ -1974,7 +2127,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                 <div className="flex items-center gap-4">
                                                                     <div className={`h-2.5 w-2.5 rounded-full ${isTop ? 'bg-indigo-600 animate-pulse ring-4 ring-indigo-600/10' : 'bg-slate-300 dark:bg-slate-700'}`} />
                                                                     <div>
-                                                                        <div className="leading-none mb-1.5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{effectiveDate.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                                                                        <div className="leading-none mb-1.5" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{formatCalendarYMD(inc.effective_date, 'd MMM yyyy', '-')}</div>
                                                                         <div className="uppercase tracking-tighter" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }}>Effective From</div>
                                                                     </div>
                                                                 </div>
@@ -1997,14 +2150,20 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                                                     </Badge>
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="py-5">
-                                                                <div className="max-w-[200px]">
-                                                                    <p className="truncate group-hover:whitespace-normal group-hover:overflow-visible transition-all" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{inc.reason}</p>
-                                                                    <p className="text-[8px] text-muted-foreground font-black uppercase tracking-tighter mt-1 opacity-0 group-hover:opacity-100 transition-opacity">Record UUID: {inc.id.toString().slice(0, 8)}...</p>
+                                                            <TableCell className="py-5 max-w-[260px] min-w-[180px]">
+                                                                <div className="max-w-[260px] min-w-0">
+                                                                    <p 
+                                                                        className="line-clamp-2 break-words [overflow-wrap:anywhere] [word-break:break-word] text-sm leading-snug" 
+                                                                        style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                                                        title={inc.reason}
+                                                                    >
+                                                                        {inc.reason}
+                                                                    </p>
+                                                                    <p className="text-[9px] text-muted-foreground font-semibold uppercase tracking-tight mt-1">Record UUID: {inc.id.toString().slice(0, 8)}...</p>
                                                                 </div>
                                                             </TableCell>
-                                                            <TableCell className="text-right pr-8 py-5">
-                                                                <div className="flex justify-end gap-2 opacity-100 scale-100 transition-all origin-right">
+                                                            <TableCell className="text-center pr-8 py-5 w-[150px] min-w-[150px] shrink-0 whitespace-nowrap">
+                                                                <div className="flex justify-center gap-2 items-center">
                                                                     <Button
                                                                         variant="ghost"
                                                                         size="sm"
@@ -2223,10 +2382,19 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
             {
                 showIncrementForm && (
                     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-                        <div className="bg-white dark:bg-gray-900 rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border-2 border-[#000000]">
-                            <div className="p-6 border-b border-gray-200 dark:border-gray-700">
+                        <div className="bg-[#F4F5F6] rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto border-2 border-[#000000]">
+                            <div className="p-6 border-b-2 border-black bg-[#EEF3FF]">
                                 <div className="flex items-center justify-between">
-                                    <h2 className="text-xl font-bold">Process Salary Increment</h2>
+                                    <div className="flex items-center gap-3">
+    <div className="flex items-center justify-center w-10 h-10 rounded-lg bg-blue-600 text-white">
+        <TrendingUp className="w-5 h-5" />
+    </div>
+
+    <div className="flex flex-col">
+  <h2>Process Salary Increment</h2>
+  <p className="text-sm text-gray-700 mt-1">Recognize performance, reward dedication, and support career growth.</p>
+</div> 
+</div>
                                     <Button variant="ghost" size="sm" onClick={() => setShowIncrementForm(false)}>
                                         ×
                                     </Button>
@@ -2367,77 +2535,84 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
 
             {/* Increment Detail Dialog */}
             <Dialog open={isViewingIncrement} onOpenChange={setIsViewingIncrement}>
-                <DialogContent className="sm:max-w-[500px] border-2 border-[#000000] shadow-2xl p-0 overflow-hidden rounded-[2rem]">
-                    <div className="bg-gradient-to-br from-indigo-600 to-purple-700 p-8 text-white relative">
-                        <div className="absolute top-0 right-0 p-6 opacity-20">
-                            <TrendingUp className="h-24 w-24 rotate-12" />
-                        </div>
-                        <DialogHeader>
-                            <DialogTitle className="text-2xl font-black tracking-tight flex items-center gap-3">
-                                <History className="h-6 w-6" />
-                                Growth Details
-                            </DialogTitle>
-                            <DialogDescription className="text-indigo-100 font-bold uppercase tracking-widest text-[10px] mt-1">
-                                Official Increment Record
-                            </DialogDescription>
-                        </DialogHeader>
-                    </div>
+                <DialogContent className="sm:max-w-[520px] w-[95vw] max-h-[90vh] flex flex-col p-0 overflow-hidden !border-2 !border-[#000000] !rounded-3xl shadow-2xl bg-white dark:bg-slate-900">
+                    <DialogHeader className="!bg-[#bae6fd] !text-slate-900 !px-6 !py-5 !pr-14 !border-b-2 !border-[#000000] !w-full relative shrink-0">
+                        <DialogTitle className="text-xl font-bold tracking-tight flex items-center gap-2.5 !text-slate-900">
+                            <History className="h-5 w-5 text-indigo-600 shrink-0" />
+                            Growth Details
+                        </DialogTitle>
+                        <DialogDescription className="text-slate-600 font-bold uppercase tracking-wider text-[11px] mt-0.5">
+                            Official Increment Record
+                        </DialogDescription>
+                    </DialogHeader>
 
-                    <div className="p-8 space-y-6 bg-white dark:bg-slate-900">
+                    <div className="p-6 space-y-5 overflow-y-auto overflow-x-hidden flex-1 min-h-0 min-w-0 bg-white dark:bg-slate-900">
                         {isLoadingIncrementDetail ? (
                             <div className="py-12 flex flex-col items-center justify-center space-y-4">
                                 <Loader2 className="h-10 w-10 animate-spin text-indigo-600" />
-                                <p className="text-xs font-black text-slate-400 uppercase tracking-widest">Retrieving Secure Data...</p>
+                                <p className="text-xs font-bold text-slate-400 uppercase tracking-widest">Retrieving Secure Data...</p>
                             </div>
                         ) : selectedIncrementDetail ? (
-                            <div className="space-y-6">
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000]">
-                                        <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-1">Previous CTC</p>
-                                        <p className="text-lg font-black text-slate-600 dark:text-slate-400">{formatCurrency(selectedIncrementDetail.previous_salary)}</p>
+                            <div className="space-y-4 min-w-0">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4 min-w-0 w-full items-stretch">
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
+                                        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 truncate">Previous CTC</p>
+                                        <p className="text-base sm:text-lg font-black text-slate-700 dark:text-slate-300 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.previous_salary)}>
+                                            {formatCurrency(selectedIncrementDetail.previous_salary)}
+                                        </p>
                                     </div>
-                                    <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000]">
-                                        <p className="text-[9px] font-black text-emerald-600 uppercase tracking-widest mb-1">New CTC</p>
-                                        <p className="text-lg font-black text-emerald-700 dark:text-emerald-400">{formatCurrency(selectedIncrementDetail.new_salary)}</p>
-                                    </div>
-                                </div>
-
-                                <div className="space-y-4">
-                                    <div className="flex items-center justify-between py-3 border-b border-slate-50 dark:border-slate-800">
-                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">Hike Amount</span>
-                                        <span className="text-sm font-black text-indigo-600">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
-                                    </div>
-                                    <div className="flex items-center justify-between py-3 border-b border-slate-50 dark:border-slate-800">
-                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">Growth %</span>
-                                        <Badge className="bg-indigo-600 text-white font-black rounded-full px-3">{selectedIncrementDetail.increment_percentage}%</Badge>
-                                    </div>
-                                    <div className="flex items-center justify-between py-3 border-b border-slate-50 dark:border-slate-800">
-                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-widest">Effective From</span>
-                                        <span className="text-sm font-black text-slate-800 dark:text-white">{new Date(selectedIncrementDetail.effective_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
+                                    <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-900/10 border-2 border-[#000000] min-w-0 overflow-hidden flex flex-col justify-between">
+                                        <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider mb-1 truncate">New CTC</p>
+                                        <p className="text-base sm:text-lg font-black text-emerald-700 dark:text-emerald-400 truncate tabular-nums" title={formatCurrency(selectedIncrementDetail.new_salary)}>
+                                            {formatCurrency(selectedIncrementDetail.new_salary)}
+                                        </p>
                                     </div>
                                 </div>
 
-                                <div className="p-4 rounded-2xl bg-slate-900 text-white shadow-xl shadow-slate-900/20 border-2 border-[#000000]">
-                                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Revision Reason</p>
-                                    <p className="text-sm font-medium leading-relaxed italic">"{selectedIncrementDetail.reason}"</p>
+                                <div className="space-y-3 min-w-0 w-full rounded-2xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700 p-4">
+                                    <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
+                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Hike Amount</span>
+                                        <span className="text-sm font-black text-indigo-600 truncate tabular-nums">{formatCurrency(selectedIncrementDetail.increment_amount)}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-3 py-1.5 border-b border-slate-200/80 dark:border-slate-700/60 min-w-0">
+                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Growth %</span>
+                                        <Badge className="bg-indigo-600 text-white font-black rounded-full px-3 py-0.5 shrink-0">+{selectedIncrementDetail.increment_percentage}%</Badge>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-3 py-1.5 min-w-0">
+                                        <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0">Effective From</span>
+                                        <span className="text-sm font-black text-slate-800 dark:text-white truncate">
+                                            {formatCalendarYMD(selectedIncrementDetail.effective_date, 'd MMMM yyyy', '-')}
+                                        </span>
+                                    </div>
                                 </div>
 
-                                <div className="pt-2 text-[9px] text-center text-slate-400 font-bold uppercase tracking-[0.2em]">
+                                <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-slate-800/70 text-slate-900 dark:text-slate-100 shadow-sm border-2 border-[#000000] min-w-0 overflow-hidden">
+                                    <p className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase tracking-wider mb-1.5">Revision Reason</p>
+                                    <p 
+                                        className="text-sm font-medium text-slate-800 dark:text-slate-100 leading-relaxed break-words whitespace-pre-wrap min-w-0 max-w-full"
+                                        style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}
+                                    >
+                                        {selectedIncrementDetail.reason}
+                                    </p>
+                                </div>
+
+                                <div className="pt-1 text-[10px] text-center text-slate-500 dark:text-slate-400 font-bold uppercase tracking-widest break-all">
                                     System ID: {selectedIncrementDetail.id}
                                 </div>
                             </div>
                         ) : (
                             <div className="py-8 text-center text-slate-500 italic">No record data found.</div>
                         )}
+                    </div>
 
-                        <DialogFooter className="pt-4 flex !justify-center">
-                            <Button
-                                onClick={() => setIsViewingIncrement(false)}
-                                className="w-full rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-bold dark:bg-slate-800 dark:text-white dark:hover:bg-slate-700 h-10 transition-all border-none"
-                            >
-                                Close Details
-                            </Button>
-                        </DialogFooter>
+                    <div className="dialog-footer !px-6 !py-4 border-t border-slate-200 dark:border-slate-800 flex justify-center bg-slate-50/80 dark:bg-slate-900/50 shrink-0">
+                        <Button
+                            type="button"
+                            onClick={() => setIsViewingIncrement(false)}
+                            className="w-full sm:w-auto min-w-[140px] rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold h-10 shadow-md transition-all border-none"
+                        >
+                            Close
+                        </Button>
                     </div>
                 </DialogContent>
             </Dialog>
@@ -2490,7 +2665,7 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                                 Joining date (YYYY-MM-DD). Must be same or later than letter date.
                             </p>
                             {offerLetterForm.letter_date && offerLetterForm.joining_date &&
-                                new Date(offerLetterForm.joining_date) < new Date(offerLetterForm.letter_date) && (
+                                (extractCalendarYMD(offerLetterForm.joining_date) || '') < (extractCalendarYMD(offerLetterForm.letter_date) || '') && (
                                     <p className="text-xs text-red-500 flex items-center gap-1">
                                         <AlertCircle className="h-3 w-3" />
                                         Joining date must be same or later than letter date.
@@ -2684,6 +2859,12 @@ const SalaryDetails: React.FC<SalaryDetailsProps> = ({ userId: propUserId }) => 
                 </DialogContent>
             </Dialog>
             {/* Send Salary Slip Dialog removed — email is sent directly on button click */}
+
+            {/* View Salary Slip PDF Preview Modal */}
+            <SalarySlipPdfPreviewModal
+                target={previewSlipTarget}
+                onClose={() => setPreviewSlipTarget(null)}
+            />
         </div>
     );
 };

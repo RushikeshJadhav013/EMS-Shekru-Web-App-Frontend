@@ -9,6 +9,12 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/contexts/AuthContext';
 import { useNotifications, Notification } from '@/contexts/NotificationContext';
+import { getNotificationNavigationTarget } from '@/utils/navigation';
+import {
+  canAccessHiringNotifications,
+  filterAccessibleNotifications,
+  isHiringNotificationLike,
+} from '@/utils/hiringNotifications';
 import {
   Inbox as InboxIcon,
   Archive,
@@ -26,10 +32,14 @@ import {
   Loader2,
   ChevronRight,
   Home,
-  Video
+  Video,
+  UserCheck,
+  Briefcase,
+  Wallet,
+  IndianRupee,
+  UserPlus,
 } from 'lucide-react';
-import { format } from 'date-fns';
-import { formatIST } from '@/utils/timezone';
+import { formatBackendDateIST, parseBackendTimestampMs } from '@/utils/timezone';
 
 // Note: Using Notification interface from NotificationContext
 
@@ -41,8 +51,8 @@ export default function Inbox() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState('all');
 
-  // apply user search/tabs
-  const displayNotifications = notifications
+  // apply user role visibility & search/tabs
+  const displayNotifications = filterAccessibleNotifications(notifications, user)
     .filter(n => {
       const matchesSearch = n.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
         n.message.toLowerCase().includes(searchQuery.toLowerCase());
@@ -51,7 +61,8 @@ export default function Inbox() {
       if (filter === 'unread') return matchesSearch && !n.read;
       if (filter === 'important') return matchesSearch && (n.type === 'warning' || n.type === 'task');
       return matchesSearch;
-    });
+    })
+    .sort((a, b) => parseBackendTimestampMs(b.createdAt) - parseBackendTimestampMs(a.createdAt));
 
   const handleMarkAsRead = async (id: string) => {
     await markAsRead(id);
@@ -65,20 +76,11 @@ export default function Inbox() {
   };
 
   const handleAction = (notification: Notification) => {
-    const userRole = user?.role || 'employee';
-    if (notification.type === 'leave' && notification.metadata?.leaveId) {
-      navigate(`/${userRole}/leaves?tab=approvals&leaveId=${notification.metadata.leaveId}`);
-    } else if (notification.type === 'task' && notification.metadata?.taskId) {
-      navigate(`/${userRole}/tasks?taskId=${notification.metadata.taskId}`);
-    } else if (notification.type === 'shift' && notification.actionUrl) {
-      navigate(notification.actionUrl);
-    } else if (notification.type === 'wfh' && notification.metadata?.wfhId) {
-      navigate(`/${userRole}/wfh?wfhId=${notification.metadata.wfhId}`);
-    } else if (notification.type === 'meeting') {
-      navigate('/meetings');
-    } else if (notification.actionUrl) {
-      navigate(notification.actionUrl);
+    if (isHiringNotificationLike(notification) && !canAccessHiringNotifications(user)) {
+      return;
     }
+    const { url, state } = getNotificationNavigationTarget(notification, user?.role);
+    navigate(url, state ? { state } : undefined);
   };
 
   const getTypeIcon = (type: string) => {
@@ -87,7 +89,13 @@ export default function Inbox() {
       case 'task': return <FileText className="h-4 w-4" />;
       case 'shift': return <Clock className="h-4 w-4" />;
       case 'wfh': return <Home className="h-4 w-4 text-teal-500" />;
+      case 'attendance': return <UserCheck className="h-4 w-4 text-green-600" />;
       case 'meeting': return <Video className="h-4 w-4 text-indigo-500" />;
+      case 'chat': return <MessageSquare className="h-4 w-4 text-emerald-500" />;
+      case 'project': return <Briefcase className="h-4 w-4 text-cyan-600" />;
+      case 'expenses': return <Wallet className="h-4 w-4 text-amber-600" />;
+      case 'salary': return <IndianRupee className="h-4 w-4 text-yellow-600" />;
+      case 'hiring': return <UserPlus className="h-4 w-4 text-pink-500" />;
       case 'warning': return <AlertCircle className="h-4 w-4 text-red-500" />;
       default: return <Bell className="h-4 w-4" />;
     }
@@ -99,7 +107,13 @@ export default function Inbox() {
       case 'task': return 'bg-blue-100 text-blue-800';
       case 'shift': return 'bg-orange-100 text-orange-800';
       case 'wfh': return 'bg-teal-100 text-teal-800';
+      case 'attendance': return 'bg-green-100 text-green-800';
       case 'meeting': return 'bg-indigo-100 text-indigo-800';
+      case 'chat': return 'bg-emerald-100 text-emerald-800';
+      case 'project': return 'bg-cyan-100 text-cyan-800';
+      case 'expenses': return 'bg-amber-100 text-amber-800';
+      case 'salary': return 'bg-yellow-100 text-yellow-800';
+      case 'hiring': return 'bg-pink-100 text-pink-800';
       case 'warning': return 'bg-red-100 text-red-800';
       default: return 'bg-slate-100 text-slate-800';
     }
@@ -196,7 +210,7 @@ export default function Inbox() {
                         {notification.message}
                       </p>
                       <div className="flex items-center justify-between text-[10px] text-muted-foreground uppercase font-bold">
-                        <span>{formatIST(notification.createdAt, 'MMM dd, HH:mm')}</span>
+                        <span>{formatBackendDateIST(notification.createdAt, 'MMM dd, HH:mm', 'N/A')}</span>
                         {notification.actionUrl && (
                           <span className="text-blue-600 flex items-center gap-1 group-hover:translate-x-1 transition-transform">
                             View <ChevronRight className="h-3 w-3" />
@@ -223,7 +237,7 @@ export default function Inbox() {
                         {selectedNotification.type}
                       </Badge>
                       <span className="text-xs text-muted-foreground font-medium">
-                        {formatIST(selectedNotification.createdAt, 'MMMM dd, yyyy HH:mm')}
+                        {formatBackendDateIST(selectedNotification.createdAt, 'MMMM dd, yyyy HH:mm', 'N/A')}
                       </span>
                     </div>
                     <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -250,7 +264,7 @@ export default function Inbox() {
                     </div>
                   </div>
 
-                  {(selectedNotification.actionUrl || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
+                  {(selectedNotification.actionUrl || selectedNotification.type === 'salary' || selectedNotification.type === 'attendance' || selectedNotification.type === 'wfh' || selectedNotification.type === 'chat' || (selectedNotification.type === 'leave' && selectedNotification.metadata?.leaveId) || (selectedNotification.type === 'task' && selectedNotification.metadata?.taskId)) && (
                     <div className="flex justify-end pt-4">
                       <Button
                         onClick={() => handleAction(selectedNotification)}
@@ -259,8 +273,11 @@ export default function Inbox() {
                         {selectedNotification.type === 'task' ? 'Go to Task' :
                           selectedNotification.type === 'leave' ? 'View Leave' :
                             selectedNotification.type === 'wfh' ? 'View WFH' :
-                              selectedNotification.type === 'meeting' ? 'View Meeting' :
-                                'View Details'}
+                              selectedNotification.type === 'attendance' ? 'View Attendance' :
+                                selectedNotification.type === 'salary' ? 'View Salary' :
+                                  selectedNotification.type === 'chat' ? 'Open Chat' :
+                                    selectedNotification.type === 'meeting' ? 'View Meeting' :
+                                      'View Details'}
                         <ChevronRight className="h-4 w-4" />
                       </Button>
                     </div>

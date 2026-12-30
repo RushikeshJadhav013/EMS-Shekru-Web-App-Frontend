@@ -240,6 +240,7 @@ export const WFHProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadRecentDecisions(),
         loadPendingApprovals()
       ]);
+      window.dispatchEvent(new CustomEvent('staffly_wfh_updated'));
     } catch (error) {
       console.error('Failed to approve WFH request:', error);
       throw error;
@@ -254,6 +255,7 @@ export const WFHProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         loadRecentDecisions(),
         loadPendingApprovals()
       ]);
+      window.dispatchEvent(new CustomEvent('staffly_wfh_updated'));
     } catch (error) {
       console.error('Failed to reject WFH request:', error);
       throw error;

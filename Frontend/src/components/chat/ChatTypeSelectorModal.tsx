@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, User, Users, MessageCircle, ArrowRight } from 'lucide-react';
 import { useTheme } from '@/contexts/ThemeContext';
+import { useEscapeKey } from '@/hooks/useEscapeKey';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -19,6 +20,8 @@ const ChatTypeSelectorModal: React.FC<ChatTypeSelectorModalProps> = ({
 }) => {
     const { themeMode } = useTheme();
     const isDark = themeMode === 'dark' || (themeMode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+    useEscapeKey(onClose, { enabled: isOpen, stopPropagation: true });
 
     if (!isOpen) return null;
 
@@ -48,7 +51,11 @@ const ChatTypeSelectorModal: React.FC<ChatTypeSelectorModalProps> = ({
     ];
 
     return (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center z-[110] p-4 animate-in fade-in duration-300">
+        <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 bg-black/60 backdrop-blur-md flex items-center justify-center z-[110] p-4 animate-in fade-in duration-300"
+        >
             <div className={cn(
                 "rounded-[32px] w-full max-w-lg mx-auto shadow-[0_32px_64px_-16px_rgba(0,0,0,0.3)] border overflow-hidden animate-in zoom-in-95 duration-300",
                 isDark ? "bg-[#0f172a] border-slate-800" : "bg-white border-slate-100"

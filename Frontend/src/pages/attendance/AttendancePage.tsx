@@ -12,7 +12,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from '@/hooks/use-toast';
 import AttendanceCamera from '@/components/attendance/AttendanceCamera';
+import AttendanceRestrictionBanner from '@/components/attendance/AttendanceRestrictionBanner';
 import WorkSummaryDialog from '@/components/attendance/WorkSummaryDialog';
+import { useAttendanceDateRestriction } from '@/hooks/useAttendanceDateRestriction';
 import { Clock, MapPin, Calendar, LogIn, LogOut, FileText, CheckCircle, AlertCircle, Loader2, User, Home, Send, Edit, Trash2 } from 'lucide-react';
 import { AttendanceRecord } from '@/types';
 import { format } from 'date-fns';
@@ -33,6 +35,7 @@ type GeoLocation = {
 const AttendancePage: React.FC = () => {
   const { user } = useAuth();
   const { t } = useLanguage();
+  const attendanceRestriction = useAttendanceDateRestriction();
   const [viewMode, setViewMode] = useState<'self' | 'wfh'>('self');
   const [showCamera, setShowCamera] = useState(false);
   const [isCheckingIn, setIsCheckingIn] = useState(true);
@@ -498,6 +501,15 @@ const AttendancePage: React.FC = () => {
   }, [viewMode, wfhRequests.length]);
 
   const handleCheckIn = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await refreshLocation();
     } catch (error: any) {
@@ -527,6 +539,15 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleCheckOut = async () => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
       await refreshLocation();
     } catch (error: any) {
@@ -541,6 +562,16 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleWorkSummarySubmit = async (workSummary: string, deadlineReason?: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowWorkSummaryDialog(false);
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     setIsSubmittingCheckout(true);
     try {
       const activeLocation = await refreshLocation().catch(() => location);
@@ -598,6 +629,16 @@ const AttendancePage: React.FC = () => {
   };
 
   const handleCameraCapture = async (imageData: string) => {
+    const latestRestriction = attendanceRestriction.evaluateNow();
+    if (latestRestriction.isRestricted) {
+      setShowCamera(false);
+      toast({
+        title: 'Attendance Unavailable',
+        description: latestRestriction.message,
+        variant: 'destructive',
+      });
+      return;
+    }
     setIsLoading(true);
     try {
       const activeLocation = await refreshLocation().catch(() => location);
@@ -675,6 +716,15 @@ const AttendancePage: React.FC = () => {
       toast({
         title: 'Missing Information',
         description: 'Please fill in all required fields.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (wfhReason.trim().length < 10 || wfhReason.trim().length > 500) {
+      toast({
+        title: 'Invalid Reason Length',
+        description: 'Reason must be between 10 and 500 characters.',
         variant: 'destructive',
       });
       return;
@@ -799,6 +849,15 @@ const AttendancePage: React.FC = () => {
       toast({
         title: 'Error',
         description: 'Please fill in all required fields',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    if (wfhReason.trim().length < 10 || wfhReason.trim().length > 500) {
+      toast({
+        title: 'Error',
+        description: 'Reason must be between 10 and 500 characters.',
         variant: 'destructive',
       });
       return;
@@ -1004,6 +1063,7 @@ const AttendancePage: React.FC = () => {
             <div className="h-14 w-14 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg">
               <Clock className="h-7 w-7 text-white" />
             </div>
+            
             <div>
               <h2 className="text-2xl font-bold text-black">Attendance Management</h2>
               <p className="text-sm text-muted-foreground mt-1">Mark your daily attendance and apply for WFH</p>
@@ -1262,14 +1322,45 @@ const AttendancePage: React.FC = () => {
                   )}
                 </div>
 
+                <AttendanceRestrictionBanner restriction={attendanceRestriction} />
+
                 <div className="flex gap-3 pt-4">
                   {!currentAttendance ? (
-                    <Button onClick={handleCheckIn} size="lg" className="flex-1 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-md">
+                    <Button
+                      onClick={handleCheckIn}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
+                      size="lg"
+                      className="flex-1 gap-2 bg-gradient-to-r from-green-600 to-emerald-600 hover:from-green-700 hover:to-emerald-700 shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
                       <LogIn className="h-5 w-5" />
                       {t.attendance.checkIn}
                     </Button>
                   ) : !currentAttendance.checkOutTime ? (
-                    <Button onClick={handleCheckOut} size="lg" className="flex-1 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 shadow-md">
+                    <Button
+                      onClick={handleCheckOut}
+                      disabled={
+                        attendanceRestriction.isRestricted ||
+                        attendanceRestriction.isHolidaysLoading ||
+                        isLoading ||
+                        isSubmittingCheckout
+                      }
+                      title={
+                        attendanceRestriction.isRestricted
+                          ? attendanceRestriction.message
+                          : undefined
+                      }
+                      size="lg"
+                      className="flex-1 gap-2 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-700 hover:to-rose-700 shadow-md disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
                       <LogOut className="h-5 w-5" />
                       {t.attendance.checkOut}
                     </Button>
@@ -1411,12 +1502,19 @@ const AttendancePage: React.FC = () => {
                   <Label htmlFor="wfh-reason">Reason for WFH Request <span className="text-red-500">*</span></Label>
                   <Textarea
                     id="wfh-reason"
-                    placeholder="Please provide a detailed reason for your work from home request..."
+                    placeholder="Please provide a detailed reason for your work from home request (10–500 characters)..."
                     value={wfhReason}
-                    onChange={(e) => setWfhReason(e.target.value)}
+                    maxLength={500}
+                    onChange={(e) => setWfhReason(e.target.value.slice(0, 500))}
                     rows={4}
                     className="resize-none border-2 border-[#000000]"
                   />
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                    <span className={wfhReason.trim().length < 10 || wfhReason.trim().length > 500 ? 'text-red-600' : 'text-emerald-600'}>
+                      Characters must be between 10 and 500
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">{wfhReason.length} / 500</span>
+                  </div>
                 </div>
 
                 <div className="bg-blue-50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
@@ -1489,13 +1587,13 @@ const AttendancePage: React.FC = () => {
                                 {request.type === 'full_day' || request.type === 'Full Day' ? 'Full Day' : 'Half Day'}
                               </Badge>
                             </div>
-                            <p className="text-sm text-muted-foreground">{request.reason}</p>
+                            <p className="text-sm text-muted-foreground break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">{request.reason}</p>
                             <p className="text-xs text-muted-foreground">
                               Submitted {formatRelativeTime(request.submittedAt)} ({formatDateTimeIST(request.submittedAt, 'dd MMM yyyy, hh:mm a')})
                             </p>
                             {request.status === 'rejected' && request.rejectionReason && (
-                              <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2">
-                                <p className="text-sm text-red-800 dark:text-red-200">
+                              <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800 rounded-lg p-2 mt-2 min-w-0 max-w-full overflow-hidden">
+                                <p className="text-sm text-red-800 dark:text-red-200 break-words [overflow-wrap:anywhere] break-all whitespace-pre-wrap w-full min-w-0">
                                   <strong>Rejection Reason:</strong> {request.rejectionReason}
                                 </p>
                               </div>
@@ -1596,11 +1694,18 @@ const AttendancePage: React.FC = () => {
               <Label htmlFor="edit-wfh-reason">Reason *</Label>
               <Textarea
                 id="edit-wfh-reason"
-                placeholder="Enter reason for WFH request"
+                placeholder="Enter reason for WFH request (10–500 characters)"
                 value={wfhReason}
-                onChange={(e) => setWfhReason(e.target.value)}
+                maxLength={500}
+                onChange={(e) => setWfhReason(e.target.value.slice(0, 500))}
                 className="min-h-24 border-2 border-[#000000]"
               />
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                <span className={wfhReason.trim().length < 10 || wfhReason.trim().length > 500 ? 'text-red-600' : 'text-emerald-600'}>
+                  Characters must be between 10 and 500
+                </span>
+                <span className="text-muted-foreground tabular-nums">{wfhReason.length} / 500</span>
+              </div>
             </div>
           </div>
           <DialogFooter>

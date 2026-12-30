@@ -120,29 +120,33 @@ export function CalendarDatePicker({
 
   const enhancedClassNames = {
     ...classNames,
-    day: cn(
-      classNames?.day,
-      "relative"
+    caption: cn(
+      "flex justify-center items-center pt-1 relative mb-3 px-1",
+      classNames?.caption
+    ),
+    caption_label: cn(
+      "text-sm font-semibold text-slate-700 dark:text-slate-200",
+      classNames?.caption_label
     ),
   };
 
   return (
     <div className="w-full max-w-md mx-auto">
       {/* Modern Header with Navigation */}
-      <div className="flex items-center justify-between gap-2 mb-4 px-1">
+      <div className="flex items-center justify-between gap-2 mb-3">
         <Button
           variant="ghost"
           size="icon"
           onClick={goToPreviousMonth}
           disabled={isPreviousMonthDisabled}
-          className="h-8 w-8 flex-shrink-0 rounded-full hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="h-9 w-9 flex-shrink-0 rounded-full hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <ChevronLeft className="h-4 w-4 text-slate-600 dark:text-slate-300" />
         </Button>
 
         <div className="flex items-center gap-2 flex-1 justify-center min-w-0">
           <Select value={currentMonthIndex.toString()} onValueChange={handleMonthSelect}>
-            <SelectTrigger className="flex-1 h-8 text-xs font-semibold border-0 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 hover:from-blue-100 hover:to-indigo-100 dark:hover:from-blue-900/50 dark:hover:to-indigo-900/50 transition-all shadow-sm min-w-0">
+            <SelectTrigger className="flex-1 min-w-[125px] h-9 px-3 gap-1.5 text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-900/30 dark:to-indigo-900/30 hover:from-blue-100 hover:to-indigo-100 dark:hover:from-blue-900/50 dark:hover:to-indigo-900/50 transition-all shadow-sm">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -155,7 +159,7 @@ export function CalendarDatePicker({
           </Select>
 
           <Select value={currentYear.toString()} onValueChange={handleYearChange}>
-            <SelectTrigger className="w-[65px] h-8 text-xs font-semibold border-0 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 hover:from-purple-100 hover:to-pink-100 dark:hover:from-purple-900/50 dark:hover:to-pink-900/50 transition-all shadow-sm flex-shrink-0">
+            <SelectTrigger className="w-[88px] h-9 px-3 gap-1.5 text-xs font-semibold tabular-nums border border-slate-200 dark:border-slate-700 bg-gradient-to-r from-purple-50 to-pink-50 dark:from-purple-900/30 dark:to-pink-900/30 hover:from-purple-100 hover:to-pink-100 dark:hover:from-purple-900/50 dark:hover:to-pink-900/50 transition-all shadow-sm flex-shrink-0">
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="max-h-[300px]">
@@ -173,15 +177,16 @@ export function CalendarDatePicker({
           size="icon"
           onClick={goToNextMonth}
           disabled={isNextMonthDisabled}
-          className="h-8 w-8 flex-shrink-0 rounded-full hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
+          className="h-9 w-9 flex-shrink-0 rounded-full hover:bg-gradient-to-br hover:from-blue-50 hover:to-indigo-50 dark:hover:from-blue-900/40 dark:hover:to-indigo-900/40 transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <ChevronRight className="h-4 w-4 text-slate-600 dark:text-slate-300" />
         </Button>
       </div>
 
       {/* Calendar - Clean, neutral styling without holiday indicators */}
-      <div className="bg-white dark:bg-slate-900 rounded-lg shadow-sm border border-slate-200 dark:border-slate-700 p-4 relative">
+      <div className="w-full bg-white dark:bg-slate-900 rounded-lg shadow-sm border border-slate-200 dark:border-slate-700 p-4 relative">
         <Calendar
+          className="w-full"
           month={safeMonth}
           onMonthChange={handleMonthChange}
           firstWeekContainsDate={1}

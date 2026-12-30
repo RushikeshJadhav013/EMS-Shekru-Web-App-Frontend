@@ -37,7 +37,13 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { cn } from '@/lib/utils';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { nowIST, formatIST } from '@/utils/timezone';
+import {
+  formatCalendarYMD,
+  formatInstantInIST,
+  getCalendarMonthBoundsYMD,
+  getISTYearMonthDay,
+} from '@/utils/istCalendar';
+import { useSyncedISTMinuteDate } from '@/hooks/useServerTime';
 import { toast } from '@/hooks/use-toast';
 import SummaryCard from '@/components/ui/SummaryCard';
 import RatingDialog, { EmployeeRating } from '@/components/rating/RatingDialog';
@@ -90,12 +96,55 @@ const CORE_DEPARTMENTS = [
   'Management'
 ];
 
+const getDepartmentCardTheme = (departmentName: string) => {
+  const name = (departmentName || '').toLowerCase().trim();
+  if (name.includes('eng') || name.includes('tech') || name.includes('dev') || name.includes('it')) {
+    return {
+      cardBorder: 'border-2 border-blue-500 hover:border-blue-600 dark:border-blue-400',
+      cardBg: 'bg-gradient-to-br from-blue-50/90 via-sky-50/40 to-white dark:from-blue-950/40 dark:via-slate-900/70 dark:to-slate-900',
+      iconBg: 'bg-blue-100 dark:bg-blue-900/50',
+      iconColor: 'text-blue-600 dark:text-blue-400',
+      memberBoxBorder: 'border-blue-200/90 dark:border-blue-800/60',
+      progressFill: 'bg-blue-600',
+    };
+  }
+  if (name.includes('fin') || name.includes('account')) {
+    return {
+      cardBorder: 'border-2 border-emerald-500 hover:border-emerald-600 dark:border-emerald-400',
+      cardBg: 'bg-gradient-to-br from-emerald-50/90 via-teal-50/40 to-white dark:from-emerald-950/40 dark:via-slate-900/70 dark:to-slate-900',
+      iconBg: 'bg-emerald-100 dark:bg-emerald-900/50',
+      iconColor: 'text-emerald-600 dark:text-emerald-400',
+      memberBoxBorder: 'border-emerald-200/90 dark:border-emerald-800/60',
+      progressFill: 'bg-emerald-600',
+    };
+  }
+  if (name.includes('sale') || name.includes('market') || name.includes('growth')) {
+    return {
+      cardBorder: 'border-2 border-purple-500 hover:border-purple-600 dark:border-purple-400',
+      cardBg: 'bg-gradient-to-br from-purple-50/90 via-fuchsia-50/40 to-white dark:from-purple-950/40 dark:via-slate-900/70 dark:to-slate-900',
+      iconBg: 'bg-purple-100 dark:bg-purple-900/50',
+      iconColor: 'text-purple-600 dark:text-purple-400',
+      memberBoxBorder: 'border-purple-200/90 dark:border-purple-800/60',
+      progressFill: 'bg-purple-600',
+    };
+  }
+  return {
+    cardBorder: 'border-2 border-indigo-400 hover:border-indigo-500 dark:border-indigo-400',
+    cardBg: 'bg-gradient-to-br from-indigo-50/80 via-slate-50/40 to-white dark:from-indigo-950/40 dark:via-slate-900/70 dark:to-slate-900',
+    iconBg: 'bg-indigo-100 dark:bg-indigo-900/50',
+    iconColor: 'text-indigo-600 dark:text-indigo-400',
+    memberBoxBorder: 'border-indigo-200/90 dark:border-indigo-800/60',
+    progressFill: 'bg-indigo-600',
+  };
+};
+
 export default function Reports() {
   const { t } = useLanguage();
   const { user } = useAuth();
-  const currentDate = nowIST();
-  const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth().toString());
-  const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear().toString());
+  const syncedNow = useSyncedISTMinuteDate();
+  const { month: initialIstMonth, year: initialIstYear } = getISTYearMonthDay();
+  const [selectedMonth, setSelectedMonth] = useState(String(initialIstMonth - 1));
+  const [selectedYear, setSelectedYear] = useState(String(initialIstYear));
   const [yearOpen, setYearOpen] = useState(false);
 
   // Check URL for tab parameter
@@ -446,14 +495,17 @@ export default function Reports() {
 
   const handleQuickExport = async (format: 'csv' | 'pdf' = 'csv') => {
     try {
-      // Generate full report with current filters
-      const startDate = new Date(parseInt(selectedYear), parseInt(selectedMonth), 1);
-      const endDate = new Date(parseInt(selectedYear), parseInt(selectedMonth) + 1, 0);
+      // Generate full report with current filters using exact Gregorian calendar month bounds
+      const selectedYearNum = parseInt(selectedYear, 10);
+      const selectedMonth1Based = parseInt(selectedMonth, 10) + 1;
+      const bounds = getCalendarMonthBoundsYMD(selectedYearNum, selectedMonth1Based);
+      const startYMD = bounds?.startYMD || `${selectedYear}-${String(selectedMonth1Based).padStart(2, '0')}-01`;
+      const endYMD = bounds?.endYMD || `${selectedYear}-${String(selectedMonth1Based).padStart(2, '0')}-28`;
 
       const params = new URLSearchParams({
         format: format,
-        start_date: `${selectedYear}-${String(parseInt(selectedMonth) + 1).padStart(2, '0')}-01`,
-        end_date: `${selectedYear}-${String(parseInt(selectedMonth) + 1).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`,
+        start_date: startYMD,
+        end_date: endYMD,
       });
 
       const token = localStorage.getItem('token');
@@ -474,7 +526,7 @@ export default function Reports() {
       const a = document.createElement('a');
       a.href = url;
 
-      const monthName = formatIST(new Date(parseInt(selectedYear), parseInt(selectedMonth)), 'MMMM');
+      const monthName = formatCalendarYMD(startYMD, 'MMMM', String(selectedMonth1Based));
       const filename = `performance_report_${monthName}_${selectedYear}.${format}`;
 
       a.download = filename;
@@ -506,27 +558,27 @@ export default function Reports() {
           <div className="absolute top-0 right-0 -mr-16 -mt-16 h-40 w-40 bg-blue-500/5 rounded-full blur-3xl" />
           <div className="absolute bottom-0 left-0 -ml-16 -mb-16 h-40 w-40 bg-indigo-500/5 rounded-full blur-3xl" />
 
-          <div className="relative flex items-center gap-4">
-            <div className="h-14 w-14 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-200/60 dark:shadow-none">
+          <div className="relative flex items-center gap-4 min-w-0">
+            <div className="h-14 w-14 shrink-0 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-200/60 dark:shadow-none">
               <FileText className="h-7 w-7 text-white" />
             </div>
-            <div>
-              <h1 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "30px", fontWeight: "bold" }} className="tracking-tight">
+            <div className="min-w-0">
+              <h1 className="text-2xl sm:text-[30px] font-bold tracking-tight text-black dark:text-white leading-tight">
                 Performance Reports
               </h1>
-              <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-2">
-                <Calendar className="h-5 w-5 text-blue-500" />
-                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>{formatIST(currentDate, 'EEEE, dd MMM yyyy')}</span>
+              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 flex items-center gap-2">
+                <Calendar className="h-4 w-4 shrink-0 text-blue-500" />
+                <span className="text-black dark:text-slate-200 font-medium">{formatInstantInIST(syncedNow, 'EEEE, dd MMM yyyy', '')}</span>
               </p>
             </div>
           </div>
 
-          <div className="relative flex flex-wrap items-center gap-2 sm:gap-3">
+          <div className="relative flex flex-wrap items-center gap-3 shrink-0">
             <div className="flex items-center gap-2">
               <Label className="text-sm font-bold text-slate-700 dark:text-slate-300">Month:</Label>
               <Select value={selectedMonth} onValueChange={setSelectedMonth}>
-                <SelectTrigger className="w-[140px] h-10 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700" style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
-                  <Calendar className="h-5 w-5 mr-1.5 text-slate-400" />
+                <SelectTrigger className="w-[140px] h-10 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-sm text-black dark:text-white">
+                  <Calendar className="h-4 w-4 mr-1.5 shrink-0 text-slate-400" />
                   <SelectValue placeholder="Month" />
                 </SelectTrigger>
                 <SelectContent>
@@ -590,47 +642,44 @@ export default function Reports() {
         {/* Tabs Navigation */}
         <Tabs value={selectedReportType} onValueChange={setSelectedReportType} className="space-y-4">
           <div className="flex justify-center w-full">
-            <TabsList className="flex items-center gap-1 bg-slate-100/50 dark:bg-slate-800/50 p-1 rounded-lg w-fit border border-slate-200/50 dark:border-slate-700/50">
+            <TabsList className="flex h-auto flex-wrap sm:flex-nowrap items-center gap-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-[22px] w-full max-w-[830px] border-2 border-black dark:border-slate-700">
               <TabsTrigger
                 value="performance"
-                className="h-9 font-medium px-4 rounded-md data-[state=active]:bg-[#2563EB] data-[state=active]:text-white data-[state=active]:shadow-sm transition-all"
-                style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}
+                className="flex-1 min-w-[160px] h-9 font-semibold px-4 rounded-[16px] text-sm sm:text-[15px] text-[#000000] dark:text-slate-200 data-[state=active]:bg-[#2563EB] data-[state=active]:text-white data-[state=active]:shadow-sm transition-all"
               >
-                <Users className="h-5 w-5 mr-1.5" />
+                <Users className="h-4 w-4 mr-2 shrink-0" />
                 Employee Performance
               </TabsTrigger>
               <TabsTrigger
                 value="department"
-                className="h-9 text-sm font-medium px-4 rounded-md data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-purple-600 dark:data-[state=active]:text-purple-400 data-[state=active]:shadow-sm transition-all"
+                className="flex-1 min-w-[160px] h-9 font-semibold px-4 rounded-[16px] text-sm sm:text-[15px] text-[#000000] dark:text-slate-200 data-[state=active]:bg-[#2563EB] data-[state=active]:text-white data-[state=active]:shadow-sm transition-all"
               >
-                <PieChart className="h-5 w-5 mr-1.5" />
+                <PieChart className="h-4 w-4 mr-2 shrink-0" />
                 Department Metrics
               </TabsTrigger>
               <TabsTrigger
                 value="summary"
-                className="h-9 text-sm font-medium px-4 rounded-md data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-emerald-600 dark:data-[state=active]:text-emerald-400 data-[state=active]:shadow-sm transition-all"
+                className="flex-1 min-w-[160px] h-9 font-semibold px-4 rounded-[16px] text-sm sm:text-[15px] text-[#000000] dark:text-slate-200 data-[state=active]:bg-[#2563EB] data-[state=active]:text-white data-[state=active]:shadow-sm transition-all"
               >
-                <BarChart3 className="h-5 w-5 mr-1.5" />
+                <BarChart3 className="h-4 w-4 mr-2 shrink-0" />
                 Executive Summary
               </TabsTrigger>
             </TabsList>
           </div>
 
           <TabsContent value="performance" className="mt-0 outline-none">
-            <div className="bg-white dark:bg-slate-900 rounded-xl border-2 border-[#000000] shadow-sm overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <h2 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="tracking-tight">Individual Performance</h2>
-                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-0.5">Comprehensive behavior and task analysis per team member</p>
+            <div className="bg-white dark:bg-slate-900 rounded-xl border-2 border-[#000000] dark:border-slate-700 shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b-2 border-[#000000] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold tracking-tight text-black dark:text-white">Individual Performance</h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">Comprehensive behavior and task analysis per team member</p>
                 </div>
                 <Button
                   onClick={() => openExportDialog()}
-                  variant="outline"
-
-                  className="h-8 text-xs font-medium gap-1.5"
+                  className="h-9 px-4 text-sm font-bold gap-1.5 bg-[#2563EB] hover:bg-[#1d4ed8] text-white border-2 border-black rounded-lg shadow-sm transition-colors shrink-0"
                 >
-                  <Download className="h-5 w-5" />
-                  <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>Export</span>
+                  <Download className="h-4 w-4 text-white" />
+                  <span>Export</span>
                 </Button>
               </div>
 
@@ -651,22 +700,18 @@ export default function Reports() {
                 ) : (
                   <div className="space-y-6">
                     {/* Expand/Collapse All Buttons */}
-                    <div className="flex justify-end gap-1.5 mb-4">
+                    <div className="flex flex-wrap justify-end gap-2 mb-4">
                       <Button
                         variant="ghost"
-
                         onClick={expandAllDepartments}
-                        className="h-7 uppercase tracking-wider bg-[#2563EB] text-white hover:bg-blue-700"
-                        style={{ fontSize: "14px" }}
+                        className="h-8 px-3.5 text-xs font-bold uppercase tracking-wider rounded-lg bg-[#0510ee] text-[#ffffff] hover:bg-[#217ef8] hover:text-white transition-colors duration-200"
                       >
                         Expand All
                       </Button>
                       <Button
                         variant="ghost"
-
                         onClick={collapseAllDepartments}
-                        className="h-7 uppercase tracking-wider bg-[#2563EB] text-white hover:bg-blue-700"
-                        style={{ fontSize: "14px" }}
+                        className="h-8 px-3.5 text-xs font-bold uppercase tracking-wider rounded-lg bg-[#0510ee] text-[#ffffff] hover:bg-[#217ef8] hover:text-white transition-colors duration-200"
                       >
                         Collapse All
                       </Button>
@@ -687,24 +732,24 @@ export default function Reports() {
                         const totalPerfPages = Math.ceil(employees.length / ITEMS_PER_PAGE_PERF);
 
                         return (
-                          <div key={department} className="border border-slate-100 dark:border-slate-800 rounded-lg overflow-hidden transition-all">
+                          <div key={department} className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden transition-all min-w-0">
                             {/* Department Header - Clickable */}
                             <button
                               onClick={() => toggleDepartment(department)}
-                              className="w-full flex items-center justify-between px-4 py-3 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100/50 dark:hover:bg-slate-800/50 transition-colors"
+                              className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-slate-100/50 dark:hover:bg-slate-800/50 transition-colors"
                             >
-                              <div className="flex items-center gap-3">
-                                <div className="p-1.5 bg-blue-50 dark:bg-blue-900/30 rounded-md">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="p-1.5 bg-blue-50 dark:bg-blue-900/30 rounded-md shrink-0">
                                   <Users className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                                 </div>
-                                <div className="text-left">
-                                  <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }}>{department}</h3>
-                                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                                <div className="text-left min-w-0">
+                                  <h3 className="text-base font-bold text-black dark:text-white truncate">{department}</h3>
+                                  <p className="text-sm text-slate-600 dark:text-slate-400">
                                     {employees.length} {employees.length === 1 ? 'member' : 'members'} • Performance Avg {deptAvgScore}%
                                   </p>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 shrink-0">
                                 <Badge className={`h-6 text-xs uppercase font-bold tracking-tighter ${getPerformanceBadge(deptAvgScore).variant === 'default' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' : getPerformanceBadge(deptAvgScore).variant === 'secondary' ? 'bg-amber-500/10 text-amber-600 border-amber-500/20' : 'bg-red-500/10 text-red-600 border-red-500/20'} border`}>
                                   {getPerformanceBadge(deptAvgScore).text}
                                 </Badge>
@@ -730,21 +775,21 @@ export default function Reports() {
                                   return (
                                     <div
                                       key={employee.id}
-                                      className="group bg-white dark:bg-slate-900/50 rounded-lg border border-slate-100 dark:border-slate-800 p-3 sm:p-4 hover:border-blue-200 dark:hover:border-blue-800 transition-all hover:shadow-sm"
+                                      className="group bg-white dark:bg-slate-900/50 rounded-lg border border-slate-200/80 dark:border-slate-800 p-3 sm:p-4 hover:border-blue-200 dark:hover:border-blue-800 transition-all hover:shadow-sm min-w-0 overflow-hidden"
                                     >
                                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                                        <div className="flex items-center gap-2.5">
-                                          <div className="w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs ring-2 ring-white dark:ring-slate-800 shadow-sm">
+                                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                          <div className="w-9 h-9 shrink-0 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300 font-bold text-xs ring-2 ring-white dark:ring-slate-800 shadow-sm">
                                             {employee.name.charAt(0)}
                                           </div>
-                                          <div>
-                                            <h3 className="font-bold text-xl tracking-tight text-slate-800 dark:text-white leading-tight">{employee.name}</h3>
-                                            <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+                                          <div className="min-w-0">
+                                            <h3 className="font-bold text-lg sm:text-xl tracking-tight text-slate-800 dark:text-white leading-tight truncate">{employee.name}</h3>
+                                            <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                                               ID: {employee.employeeId} • {employee.role}
                                             </p>
                                           </div>
                                         </div>
-                                        <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                                        <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0 flex-wrap">
                                           <Badge
                                             variant={badge.variant}
                                             className={`h-6 text-xs uppercase font-bold tracking-tighter ${badge.variant === 'default' ? 'bg-emerald-500/10 text-emerald-600 border-emerald-500/20' : badge.variant === 'secondary' ? 'bg-amber-500/10 text-amber-600 border-amber-500/20' : 'bg-red-500/10 text-red-600 border-red-500/20'} border shadow-none`}
@@ -752,94 +797,96 @@ export default function Reports() {
                                             {badge.text}
                                           </Badge>
                                           <Button
-
                                             variant="ghost"
                                             onClick={() => openRatingDialog(employee)}
                                             className="h-8 px-3 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20"
                                           >
-                                            <Edit className="h-5 w-5 mr-1.5" />
+                                            <Edit className="h-4 w-4 mr-1.5" />
                                             {hasRating ? 'Update' : 'Rate'}
                                           </Button>
                                           <Button
-
                                             variant="ghost"
                                             onClick={() => openExportDialog({ id: employee.id, name: employee.name, employee_id: employee.employeeId })}
                                             className="h-8 px-3 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
                                           >
-                                            <Download className="h-5 w-5 mr-1.5" />
+                                            <Download className="h-4 w-4 mr-1.5" />
                                             Export
                                           </Button>
                                         </div>
                                       </div>
-                                      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2">
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Clock className="h-5 w-5 text-blue-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Attendance</p>
+                                      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Clock className="h-4 w-4 shrink-0 text-blue-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Attendance</p>
                                           </div>
-                                          <div className="flex items-baseline gap-1">
-                                            <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
-                                              {employee.attendanceScore}
-                                            </span>
-                                            <span className="text-xs text-slate-400 font-medium">%</span>
+                                          <div>
+                                            <div className="flex items-baseline gap-1">
+                                              <span className="text-2xl font-bold text-black dark:text-white leading-none">
+                                                {employee.attendanceScore}
+                                              </span>
+                                              <span className="text-xs text-slate-400 font-medium">%</span>
+                                            </div>
+                                            <Progress value={employee.attendanceScore} className="h-1 mt-2 bg-slate-200 dark:bg-slate-700" />
                                           </div>
-                                          < Progress value={employee.attendanceScore} className="h-1 mt-1.5 bg-slate-200 dark:bg-slate-700" />
                                         </div>
 
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Target className="h-5 w-5 text-emerald-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Tasks %</p>
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Target className="h-4 w-4 shrink-0 text-emerald-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Tasks %</p>
                                           </div>
-                                          <div className="flex items-baseline gap-1">
-                                            <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
-                                              {employee.taskCompletionRate}
-                                            </span>
-                                            <span className="text-xs text-slate-400 font-medium">%</span>
+                                          <div>
+                                            <div className="flex items-baseline gap-1">
+                                              <span className="text-2xl font-bold text-black dark:text-white leading-none">
+                                                {employee.taskCompletionRate}
+                                              </span>
+                                              <span className="text-xs text-slate-400 font-medium">%</span>
+                                            </div>
+                                            <Progress value={employee.taskCompletionRate} className="h-1 mt-2 bg-slate-200 dark:bg-slate-700" />
                                           </div>
-                                          <Progress value={employee.taskCompletionRate} className="h-1 mt-1.5 bg-slate-200 dark:bg-slate-700" />
                                         </div>
 
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Check className="h-5 w-5 text-orange-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Tasks</p>
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Check className="h-4 w-4 shrink-0 text-orange-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Tasks</p>
                                           </div>
-                                          <div className="flex items-baseline gap-1">
-                                            <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                                          <div className="flex items-baseline gap-1 pb-2">
+                                            <span className="text-2xl font-bold text-black dark:text-white leading-none">
                                               {employee.completedTasks || 0}
                                             </span>
                                             <span className="text-xs text-slate-400 font-medium">/ {employee.totalTasks || 0}</span>
                                           </div>
                                         </div>
 
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Calendar className="h-5 w-5 text-indigo-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Days</p>
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Calendar className="h-4 w-4 shrink-0 text-indigo-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Days</p>
                                           </div>
-                                          <div className="flex items-baseline gap-1">
-                                            <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                                          <div className="flex items-baseline gap-1 pb-2">
+                                            <span className="text-2xl font-bold text-black dark:text-white leading-none">
                                               {employee.attendanceDays || 0}
                                             </span>
                                             <span className="text-xs text-slate-400 font-medium">/ {employee.workingDays || 0}</span>
                                           </div>
                                         </div>
 
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Activity className="h-5 w-5 text-purple-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Productivity</p>
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Activity className="h-4 w-4 shrink-0 text-purple-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Productivity</p>
                                           </div>
                                           {hasRating ? (
-                                            <>
+                                            <div>
                                               <div className="flex items-baseline gap-1">
-                                                <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                                                <span className="text-2xl font-bold text-black dark:text-white leading-none">
                                                   {Math.round(productivity)}
                                                 </span>
                                                 <span className="text-xs text-slate-400 font-medium">%</span>
                                               </div>
-                                              <div className="flex gap-0.5 mt-1">
+                                              <div className="flex gap-0.5 mt-1.5">
                                                 {[1, 2, 3, 4, 5].map((star) => (
                                                   <Star
                                                     key={star}
@@ -850,26 +897,26 @@ export default function Reports() {
                                                   />
                                                 ))}
                                               </div>
-                                            </>
+                                            </div>
                                           ) : (
-                                            <p className="text-xs text-slate-400 py-1">N/A</p>
+                                            <p className="text-xs text-slate-400 pb-2">N/A</p>
                                           )}
                                         </div>
 
-                                        <div className="bg-slate-50/50 dark:bg-slate-800/20 rounded-lg p-2.5 border border-slate-100/50 dark:border-slate-800/50">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <Award className="h-5 w-5 text-pink-500" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Quality</p>
+                                        <div className="bg-slate-50/70 dark:bg-slate-800/30 rounded-lg p-3 border border-slate-100 dark:border-slate-800/60 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <Award className="h-4 w-4 shrink-0 text-pink-500" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 truncate">Quality</p>
                                           </div>
                                           {hasRating ? (
-                                            <>
+                                            <div>
                                               <div className="flex items-baseline gap-1">
-                                                <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                                                <span className="text-2xl font-bold text-black dark:text-white leading-none">
                                                   {Math.round(qualityScore)}
                                                 </span>
                                                 <span className="text-xs text-slate-400 font-medium">%</span>
                                               </div>
-                                              <div className="flex gap-0.5 mt-1">
+                                              <div className="flex gap-0.5 mt-1.5">
                                                 {[1, 2, 3, 4, 5].map((star) => (
                                                   <Star
                                                     key={star}
@@ -880,41 +927,43 @@ export default function Reports() {
                                                   />
                                                 ))}
                                               </div>
-                                            </>
+                                            </div>
                                           ) : (
-                                            <p className="text-xs text-slate-400 py-1">N/A</p>
+                                            <p className="text-xs text-slate-400 pb-2">N/A</p>
                                           )}
                                         </div>
 
-                                        <div className="bg-blue-600 rounded-lg p-2.5 shadow-sm col-span-2 md:col-span-4 lg:col-span-1">
-                                          <div className="flex items-center gap-1.5 mb-1.5">
-                                            <BarChart3 className="h-5 w-5 text-white/80" />
-                                            <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest">Score</p>
+                                        <div className="bg-blue-600 rounded-lg p-3 shadow-sm col-span-2 md:col-span-4 lg:col-span-1 flex flex-col justify-between min-w-0">
+                                          <div className="flex items-center gap-1.5 mb-2 min-w-0">
+                                            <BarChart3 className="h-4 w-4 shrink-0 text-white/90" />
+                                            <p className="text-[11px] font-bold uppercase tracking-wider text-white/95 truncate">Score</p>
                                           </div>
-                                          <div className="flex items-baseline gap-1">
-                                            <span style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
-                                              {overallRating > 0 ? overallRating : '-'}
-                                            </span>
-                                            <span className="text-xs text-white/70 font-semibold">%</span>
+                                          <div>
+                                            <div className="flex items-baseline gap-1">
+                                              <span className="text-2xl font-bold text-white leading-none">
+                                                {overallRating > 0 ? overallRating : '-'}
+                                              </span>
+                                              <span className="text-xs text-white/80 font-semibold">%</span>
+                                            </div>
+                                            <Progress value={overallRating} className="h-1 mt-2 bg-white/25 [&>div]:bg-white" />
                                           </div>
-                                          <Progress value={overallRating} className="h-1 mt-1.5 bg-white/20" />
                                         </div>
                                       </div>
                                       {hasRating && (
                                         <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3">
-                                          <div className="bg-indigo-50/30 dark:bg-indigo-900/10 rounded-xl p-3 border border-indigo-100/50 dark:border-indigo-900/30">
+                                          <div className="bg-indigo-50/30 dark:bg-indigo-900/10 rounded-xl p-3 border border-indigo-100/50 dark:border-indigo-900/30 min-w-0 overflow-hidden">
                                             <p className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
-                                              <Activity className="h-3 w-3" />
-                                              Productivity Feedback
+                                              <Activity className="h-3.5 w-3.5 shrink-0" />
+                                              <span>Productivity Feedback</span>
                                             </p>
-                                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed italic whitespace-pre-wrap">{rating.productivityDescription}</p>
+                                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed italic whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">{rating.productivityDescription}</p>
                                           </div>
-                                          <div className="bg-amber-50/30 dark:bg-amber-900/10 rounded-xl p-3 border border-amber-100/50 dark:border-amber-900/30">
+                                          <div className="bg-amber-50/30 dark:bg-amber-900/10 rounded-xl p-3 border border-amber-100/50 dark:border-amber-900/30 min-w-0 overflow-hidden">
                                             <p className="text-xs font-bold text-amber-600 dark:text-amber-400 uppercase tracking-widest mb-1.5 flex items-center gap-1.5">
-                                              <Award className="h-3 w-3" />
-                                              Quality Assessment
+                                              <Award className="h-3.5 w-3.5 shrink-0" />
+                                              <span>Quality Assessment</span>
                                             </p>
-                                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed italic whitespace-pre-wrap">{rating.qualityDescription}</p>
+                                            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed italic whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">{rating.qualityDescription}</p>
                                           </div>
                                         </div>
                                       )}
@@ -970,24 +1019,22 @@ export default function Reports() {
           </TabsContent>
 
           <TabsContent value="department" className="mt-0 outline-none">
-            <div className="bg-white dark:bg-slate-900 rounded-xl border-2 border-[#000000] shadow-sm overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                <div>
-                  <h2 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="tracking-tight">Department Overview</h2>
-                  <p style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="mt-0.5">Comparative analytics and cross-department efficiency metrics</p>
+            <div className="bg-white dark:bg-slate-900 rounded-xl border-2 border-[#000000] dark:border-slate-700 shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b-2 border-[#000000] dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold tracking-tight text-black dark:text-white">Department Overview</h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">Comparative analytics and cross-department efficiency metrics</p>
                 </div>
                 <Button
                   onClick={() => openExportDialog()}
-                  variant="outline"
-
-                  className="h-8 text-xs font-medium gap-1.5"
+                  className="h-9 px-4 text-sm font-bold gap-1.5 bg-[#2563EB] hover:bg-[#1d4ed8] text-white border-2 border-black rounded-lg shadow-sm transition-colors shrink-0"
                 >
-                  <Download className="h-5 w-5" />
-                  Export
+                  <Download className="h-4 w-4 text-white" />
+                  <span>Export</span>
                 </Button>
               </div>
               <div className="p-4 pb-10">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {departmentMetrics
                     .filter((dept) => {
                       // Filter for Core Departments (case-insensitive)
@@ -996,66 +1043,87 @@ export default function Reports() {
                     .slice((deptPage - 1) * ITEMS_PER_PAGE_DEPT, deptPage * ITEMS_PER_PAGE_DEPT)
                     .map((dept) => {
                       const badge = getPerformanceBadge(dept.performanceScore);
+                      const deptTheme = getDepartmentCardTheme(dept.department);
                       return (
                         <div
                           key={dept.department}
-                          className="bg-slate-50/50 dark:bg-slate-800/30 rounded-lg border border-slate-100 dark:border-slate-800/50 p-4 hover:border-blue-200 dark:hover:border-blue-800 transition-all"
+                          className={cn(
+                            "rounded-xl p-5 transition-all duration-300 shadow-sm hover:shadow-md min-w-0 overflow-hidden",
+                            deptTheme.cardBorder,
+                            deptTheme.cardBg
+                          )}
                         >
-                          <div className="flex items-center justify-between mb-4">
-                            <div className="flex items-center gap-3">
-                              <div className="p-2 bg-purple-50 dark:bg-purple-900/30 rounded-lg">
-                                <Users className="h-5 w-5 text-purple-600 dark:text-purple-400" />
+                          <div className="flex items-center justify-between gap-2 mb-4 min-w-0">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className={cn("p-2.5 rounded-xl shadow-2xs shrink-0", deptTheme.iconBg)}>
+                                <Users className={cn("h-5 w-5", deptTheme.iconColor)} />
                               </div>
-                              <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }} className="truncate max-w-[150px]">{dept.department}</h3>
+                              <h3 className="text-base font-bold text-black dark:text-white truncate tracking-tight">{dept.department}</h3>
                             </div>
-                            <span className={cn("h-6 text-xs uppercase font-bold tracking-tighter", getPerformanceColor(dept.performanceScore))} style={{ background: "transparent" }}>
+                            <span
+                              className={cn(
+                                "px-2.5 py-0.5 text-xs uppercase font-extrabold tracking-wider rounded-full border shadow-2xs shrink-0",
+                                dept.performanceScore >= 80 ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800" :
+                                dept.performanceScore >= 60 ? "bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800" :
+                                dept.performanceScore >= 40 ? "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800" :
+                                "bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800"
+                              )}
+                            >
                               {badge.text}
                             </span>
                           </div>
 
                           <div className="space-y-3">
-                            <div className="flex justify-between items-center px-3 py-2.5 bg-white dark:bg-slate-900 rounded-lg border border-slate-100/50 dark:border-slate-800/50 shadow-sm">
+                            <div className={cn(
+                              "flex justify-between items-center px-3.5 py-2.5 rounded-lg border shadow-xs bg-white/90 dark:bg-slate-900/90",
+                              deptTheme.memberBoxBorder
+                            )}>
                               <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="font-bold flex items-center gap-2">
-                                <Users className="h-5 w-5" />
+                                <Users className={cn("h-4 w-4", deptTheme.iconColor)} />
                                 Department Members
                               </span>
-                              <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px", fontWeight: "bold" }}>{dept.totalEmployees}</span>
+                              <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "15px", fontWeight: "bold" }}>{dept.totalEmployees}</span>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="p-2.5 bg-purple-50/50 dark:bg-purple-900/10 rounded-md">
-                                <p style={{ color: "#000000", fontSize: "12px" }} className="uppercase font-black tracking-widest mb-1">Productivity</p>
-                                <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div className="p-2.5 bg-purple-50/80 dark:bg-purple-950/30 rounded-lg border border-purple-200/70 dark:border-purple-800/40 shadow-2xs">
+                                <p style={{ color: "#000000", fontSize: "11px" }} className="uppercase font-black tracking-widest mb-1 opacity-75">Productivity</p>
+                                <p style={{ color: "#000000", fontSize: "22px", fontWeight: "bold" }}>
                                   {dept.avgProductivity}%
                                 </p>
                               </div>
-                              <div className="p-2.5 bg-blue-50/50 dark:bg-blue-900/10 rounded-md">
-                                <p style={{ color: "#000000", fontSize: "12px" }} className="uppercase font-black tracking-widest mb-1">Attendance</p>
-                                <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>
+                              <div className="p-2.5 bg-blue-50/80 dark:bg-blue-950/30 rounded-lg border border-blue-200/70 dark:border-blue-800/40 shadow-2xs">
+                                <p style={{ color: "#000000", fontSize: "11px" }} className="uppercase font-black tracking-widest mb-1 opacity-75">Attendance</p>
+                                <p style={{ color: "#000000", fontSize: "22px", fontWeight: "bold" }}>
                                   {dept.avgAttendance}%
                                 </p>
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2">
-                              <div className="p-2.5 bg-emerald-50/50 dark:bg-emerald-900/10 rounded-md">
-                                <p style={{ color: "#000000", fontSize: "12px" }} className="uppercase font-black tracking-widest mb-1">Completed</p>
-                                <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{dept.tasksCompleted}</p>
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div className="p-2.5 bg-emerald-50/80 dark:bg-emerald-950/30 rounded-lg border border-emerald-200/70 dark:border-emerald-800/40 shadow-2xs">
+                                <p style={{ color: "#000000", fontSize: "11px" }} className="uppercase font-black tracking-widest mb-1 opacity-75">Completed</p>
+                                <p style={{ color: "#000000", fontSize: "22px", fontWeight: "bold" }}>{dept.tasksCompleted}</p>
                               </div>
-                              <div className="p-2.5 bg-amber-50/50 dark:bg-amber-900/10 rounded-md">
-                                <p style={{ color: "#000000", fontSize: "12px" }} className="uppercase font-black tracking-widest mb-1">Pending</p>
-                                <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{dept.tasksPending}</p>
+                              <div className="p-2.5 bg-amber-50/80 dark:bg-amber-950/30 rounded-lg border border-amber-200/70 dark:border-amber-800/40 shadow-2xs">
+                                <p style={{ color: "#000000", fontSize: "11px" }} className="uppercase font-black tracking-widest mb-1 opacity-75">Pending</p>
+                                <p style={{ color: "#000000", fontSize: "22px", fontWeight: "bold" }}>{dept.tasksPending}</p>
                               </div>
                             </div>
 
                             <div className="pt-2">
                               <div className="flex justify-between items-center mb-1.5">
-                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }} className="font-black uppercase tracking-widest">Efficiency Score</span>
+                                <span style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "13px" }} className="font-black uppercase tracking-widest">Efficiency Score</span>
                                 <span style={{ color: "#000000", fontSize: "16px", fontWeight: "bold" }}>
                                   {dept.performanceScore}%
                                 </span>
                               </div>
-                              <Progress value={dept.performanceScore} className="h-1 bg-slate-100 dark:bg-slate-800" />
+                              <div className="w-full bg-slate-200/80 dark:bg-slate-700/80 h-2 rounded-full overflow-hidden">
+                                <div
+                                  className={cn("h-full rounded-full transition-all duration-500", deptTheme.progressFill)}
+                                  style={{ width: `${Math.min(100, Math.max(0, dept.performanceScore))}%` }}
+                                />
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1093,6 +1161,7 @@ export default function Reports() {
                       disabled={deptPage === Math.ceil(departmentMetrics.filter(dept => CORE_DEPARTMENTS.some(core => core.toLowerCase() === dept.department.toLowerCase())).length / ITEMS_PER_PAGE_DEPT)}
                       className="h-8 w-8 p-0"
                     >
+                      <ChevronRight className="h-4 w-4" />
                     </Button>
                   </div>
                 )}
@@ -1178,28 +1247,28 @@ export default function Reports() {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-6 mt-3 md:mt-0 w-full md:w-auto">
+                            <div className="flex flex-col md:flex-row items-stretch md:items-center gap-4 md:gap-6 mt-3 md:mt-0 w-full md:w-auto">
                               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 flex-1">
                                 <div className="text-center">
-                                  <p style={{ color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-tighter mb-1">TASKS</p>
-                                  <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{performer.taskCompletionScore || 0}%</p>
+                                  <p className="text-xs font-bold uppercase tracking-tighter mb-1 text-black dark:text-slate-200">TASKS</p>
+                                  <p className="text-2xl font-bold text-black dark:text-white">{performer.taskCompletionScore || 0}%</p>
                                 </div>
-                                <div className="text-center">
-                                  <p style={{ color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-tighter mb-1">ATTENDANCE</p>
-                                  <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{performer.attendanceScore || 0}%</p>
+                                <div className="text-center md:border-l md:border-slate-200 md:dark:border-slate-800 md:pl-4">
+                                  <p className="text-xs font-bold uppercase tracking-tighter mb-1 text-black dark:text-slate-200">ATTENDANCE</p>
+                                  <p className="text-2xl font-bold text-black dark:text-white">{performer.attendanceScore || 0}%</p>
                                 </div>
-                                <div className="text-center border-l border-slate-200 dark:border-slate-800 pl-4">
-                                  <p style={{ color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-tighter mb-1">DONE</p>
-                                  <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{performer.completedTasks || 0}</p>
+                                <div className="text-center md:border-l md:border-slate-200 md:dark:border-slate-800 md:pl-4">
+                                  <p className="text-xs font-bold uppercase tracking-tighter mb-1 text-black dark:text-slate-200">DONE</p>
+                                  <p className="text-2xl font-bold text-black dark:text-white">{performer.completedTasks || 0}</p>
                                 </div>
-                                <div className="text-center border-l border-slate-200 dark:border-slate-800 pl-4">
-                                  <p style={{ color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-tighter mb-1">EFFECTIVITY</p>
-                                  <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }}>{performer.taskEfficiency || 0}</p>
+                                <div className="text-center md:border-l md:border-slate-200 md:dark:border-slate-800 md:pl-4">
+                                  <p className="text-xs font-bold uppercase tracking-tighter mb-1 text-black dark:text-slate-200">EFFECTIVITY</p>
+                                  <p className="text-2xl font-bold text-black dark:text-white">{performer.taskEfficiency || 0}</p>
                                 </div>
                               </div>
-                              <div className="pl-6 border-l border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center min-w-[90px]">
-                                <p style={{ color: "#000000", fontSize: "12px" }} className="font-bold uppercase tracking-widest mb-1.5">RATING</p>
-                                <p style={{ color: "#000000", fontSize: "24px", fontWeight: "bold" }} className="leading-none">{performer.score || 0}</p>
+                              <div className="pt-3 md:pt-0 border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 md:pl-6 flex flex-col items-center justify-center min-w-[90px]">
+                                <p className="text-xs font-bold uppercase tracking-widest mb-1.5 text-black dark:text-slate-200">RATING</p>
+                                <p className="text-2xl font-bold text-black dark:text-white leading-none">{performer.score || 0}</p>
                               </div>
                             </div>
                           </div>
@@ -1219,49 +1288,46 @@ export default function Reports() {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   {executiveSummary && (
                     <>
-                      <div className="bg-blue-50/50 dark:bg-blue-900/10 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/30">
+                      <div className="bg-blue-50/50 dark:bg-blue-900/10 p-5 rounded-2xl border border-blue-100 dark:border-blue-900/30 min-w-0 overflow-hidden">
                         <div className="flex items-center gap-2.5 mb-4">
-                          <BarChart3 className="h-5 w-5 text-blue-600" />
-                          <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="tracking-tight">Key Findings</h3>
+                          <BarChart3 className="h-5 w-5 shrink-0 text-blue-600" />
+                          <h3 className="text-base font-bold tracking-tight text-black dark:text-white">Key Findings</h3>
                         </div>
                         <ul className="space-y-3">
                           {executiveSummary.keyFindings?.slice(0, 3).map((finding: string, i: number) => (
-                            <li key={i} className="flex gap-2.5 leading-relaxed"
-                              style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <li key={i} className="flex gap-2.5 leading-relaxed text-sm text-black dark:text-slate-200 min-w-0">
                               <span className="text-blue-500 font-black shrink-0">·</span>
-                              <span>{finding}</span>
+                              <span className="break-words [overflow-wrap:anywhere] min-w-0">{finding}</span>
                             </li>
                           ))}
                         </ul>
                       </div>
 
-                      <div className="bg-purple-50/50 dark:bg-purple-900/10 p-5 rounded-2xl border border-purple-100 dark:border-purple-900/30">
+                      <div className="bg-purple-50/50 dark:bg-purple-900/10 p-5 rounded-2xl border border-purple-100 dark:border-purple-900/30 min-w-0 overflow-hidden">
                         <div className="flex items-center gap-2.5 mb-4">
-                          <Target className="h-5 w-5 text-purple-600" />
-                          <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="tracking-tight">Recommendations</h3>
+                          <Target className="h-5 w-5 shrink-0 text-purple-600" />
+                          <h3 className="text-base font-bold tracking-tight text-black dark:text-white">Recommendations</h3>
                         </div>
                         <ul className="space-y-3">
                           {executiveSummary.recommendations?.slice(0, 3).map((rec: string, i: number) => (
-                            <li key={i} className="flex gap-2.5 leading-relaxed"
-                              style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <li key={i} className="flex gap-2.5 leading-relaxed text-sm text-black dark:text-slate-200 min-w-0">
                               <span className="text-purple-500 font-black shrink-0">·</span>
-                              <span>{rec}</span>
+                              <span className="break-words [overflow-wrap:anywhere] min-w-0">{rec}</span>
                             </li>
                           ))}
                         </ul>
                       </div>
 
-                      <div className="bg-emerald-50/50 dark:bg-emerald-900/10 p-5 rounded-2xl border border-emerald-100 dark:border-emerald-900/30">
+                      <div className="bg-emerald-50/50 dark:bg-emerald-900/10 p-5 rounded-2xl border border-emerald-100 dark:border-emerald-900/30 min-w-0 overflow-hidden">
                         <div className="flex items-center gap-2.5 mb-4">
-                          <FileText className="h-5 w-5 text-emerald-600" />
-                          <h3 style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "16px", fontWeight: "bold" }} className="tracking-tight">Action Items</h3>
+                          <FileText className="h-5 w-5 shrink-0 text-emerald-600" />
+                          <h3 className="text-base font-bold tracking-tight text-black dark:text-white">Action Items</h3>
                         </div>
                         <ul className="space-y-3">
                           {executiveSummary.actionItems?.slice(0, 3).map((item: string, i: number) => (
-                            <li key={i} className="flex gap-2.5 leading-relaxed"
-                              style={{ fontFamily: "Inter, system-ui, -apple-system, sans-serif", color: "#000000", fontSize: "14px" }}>
+                            <li key={i} className="flex gap-2.5 leading-relaxed text-sm text-black dark:text-slate-200 min-w-0">
                               <span className="text-emerald-500 font-black shrink-0">·</span>
-                              <span>{item}</span>
+                              <span className="break-words [overflow-wrap:anywhere] min-w-0">{item}</span>
                             </li>
                           ))}
                         </ul>
